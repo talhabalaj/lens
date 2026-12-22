@@ -11,6 +11,7 @@ use mail_core::Status;
 use crate::{
     Change, Mail,
     command::Command,
+    links,
     mailbox::{Mailbox, Message},
     motion::Travel,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph},
@@ -260,6 +261,7 @@ impl Mail {
             hints.push(("K", "Previous", Command::Previous));
             if self.reading {
                 hints.push(("Space", "Scroll", Command::ScrollDown));
+                hints.push(links::HINT);
             } else if self.mailbox.signed_out() {
                 hints.push(("Cmd I", "Sign in", Command::SignIn));
             }
@@ -1615,6 +1617,11 @@ impl Mail {
             .flex()
             .items_center()
             .pr(layout.margin());
+        let is_open = self.reading && self.opening.is_none() && self.overlay.is_none();
+        if is_open && let Some(says) = self.render_says(look) {
+            let start = if layout == Layout::Wide { 20. } else { 24. };
+            return Some(foot.pl(px(start)).child(says));
+        }
         if layout == Layout::Narrow {
             let bar = foot.pl(px(24.)).justify_between();
             if let Some(hints) = self.overlay_hints() {

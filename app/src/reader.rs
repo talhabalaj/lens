@@ -37,6 +37,9 @@ impl Mail {
                 .when(self.hides_images(), |this| {
                     this.child(self.render_images_bar(look, cx))
                 })
+                .when(!self.files.list().is_empty(), |this| {
+                    this.child(self.render_files_bar(look, cx))
+                })
                 .child(div().flex_1().min_h_0().child(self.webview.clone()))
         } else {
             sheet
@@ -104,6 +107,37 @@ impl Mail {
                         bar(10., 0.96, 14.),
                     ]),
             )
+    }
+
+    /// What the bottom row says while something is going on: where the link under the mouse leads,
+    /// what the letters wait for, or what became of a file. It is outside the page, so that no
+    /// message can write there.
+    pub fn render_says(&self, look: Look) -> Option<Div> {
+        let colors = look.colors;
+        let row = div().flex_1().min_w_0().flex().gap(px(16.)).set(text::META);
+        if let Some(says) = self.letters_say() {
+            let cancel = div()
+                .flex()
+                .gap(px(4.))
+                .child(bold("Esc").text_color(colors.gold))
+                .child("cancel");
+            return Some(row.child(says).child(cancel.text_color(colors.muted)));
+        }
+        if let Some(link) = self.links.hovered() {
+            let (address, host) = link.shown();
+            let strong = HighlightStyle {
+                color: Some(colors.text),
+                font_weight: Some(FontWeight::BOLD),
+                ..Default::default()
+            };
+            let address = StyledText::new(address).with_highlights([(host, strong)]);
+            return Some(
+                row.text_color(colors.text_soft)
+                    .child(div().min_w_0().truncate().child(address)),
+            );
+        }
+        let says = self.files.says()?.clone();
+        Some(row.child(div().min_w_0().truncate().child(says)))
     }
 
     /// Images on the web tell the sender that the message was opened, so they wait for a yes.

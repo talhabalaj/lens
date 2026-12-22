@@ -1,6 +1,7 @@
 //! The few Gmail REST calls that reading needs, with token refresh and retries.
 
 use std::{
+    collections::HashMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -11,14 +12,14 @@ use ureq::Agent;
 
 use crate::{
     Error, Result,
-    message::{Content, Message, Resource},
+    message::{Content, Message, Resource, Source, decode, sources},
     oauth::{Client, Login, USE_MAIL},
 };
 
 const ATTEMPTS: u32 = 6;
 /// A dead network should be reported, not waited out.
 const NETWORK_ATTEMPTS: u32 = 2;
-/// Gmail accepts mail up to 25 MB, and attachments are not part of these responses.
+/// Gmail takes in mail up to 50 MB, which includes the third that attachments grow by on the way.
 const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
 
 /// Made once in the user's Cloud project, with the Pub/Sub API enabled:
@@ -459,9 +460,30 @@ impl Gmail {
         let found: Vec<Resource> = self.batch(
             "messages",
             ids,
-            "format=full&fields=id,payload(mimeType,filename,body/data,parts)",
+            "format=full&fields=id,payload(partId,mimeType,filename,body,parts)",
         )?;
         Ok(found.into_iter().map(Into::into).collect())
+    }
+
+    /// How to get the files of a message, by the part they are.
+    pub(crate) fn sources(&self, message: &str) -> Result<HashMap<String, Source>> {
+        let query = [
+            ("format", "full"),
+            ("fields", "id,payload(partId,body,parts)"),
+        ];
+        let found: Resource = self.get(&format!("/messages/{message}"), &query)?;
+        Ok(sources(found))
+    }
+
+    pub(crate) fn attachment(&self, message: &str, id: &str) -> Result<Vec<u8>> {
+        #[derive(Deserialize)]
+        struct Attachment {
+            #[serde(default)]
+            data: String,
+        }
+        let path = format!("/messages/{message}/attachments/{id}");
+        let found: Attachment = self.get(&path, &[("fields", "data")])?;
+        decode(&found.data).ok_or_else(|| Error::Other("Gmail sent a broken file".into()))
     }
 
     /// `None` if `since` is too old for Gmail to remember, which takes about a week.

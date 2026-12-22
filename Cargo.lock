@@ -342,6 +342,8 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
+ "serde_json",
+ "url",
  "wry",
 ]
 
@@ -4900,6 +4902,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "keyring",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

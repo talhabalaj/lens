@@ -10,7 +10,7 @@ use std::{
 };
 
 use fake::{Fake, Line, REFRESH, message};
-use mail_core::{Config, Engine, Event, Status, Store, Summary};
+use mail_core::{Config, Engine, Event, Images, Status, Store, Summary};
 
 struct Running {
     engine: Engine,
@@ -601,4 +601,92 @@ fn conversations_have_what_was_sent_and_archived() {
     wait(&[&["m3", "m8"], &["m4", "m7"], &["m1", "m2", "m5"]]);
     let ids = |parts: Vec<Summary>| parts.into_iter().map(|part| part.id).collect::<Vec<_>>();
     assert_eq!(ids(run.store.conversation("b").unwrap()), ["m4", "m7"]);
+}
+
+#[test]
+fn files_come_from_gmail_when_somebody_wants_them() {
+    let png = b"\x89PNG not really";
+    let fake = mailbox(1);
+    let mut mail = message(
+        "files",
+        9_000_000,
+        "Priya Shah <priya@x.example>",
+        "Two files",
+        &["INBOX"],
+        Some("<img src='cid:logo'><img src='cid:photo'>"),
+        "Two files",
+    );
+    fake::attach(&mut mail, "logo.png", "image/png", Some("logo"), png);
+    fake::attach(&mut mail, "photo.png", "image/png", Some("photo"), png);
+    fake::attach(
+        &mut mail,
+        "../../plan.pdf",
+        "application/pdf",
+        Some("x"),
+        b"%PDF",
+    );
+    fake.state().add(mail);
+    let database = database("files");
+    let run = run(&fake, &database, Some(REFRESH));
+    let images = Images::new(database.with_file_name("images"), true);
+    let attachments = run.engine.attachments(&images);
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.bodies();
+    let (_, files) = run.store.details("files").unwrap();
+    let described: Vec<_> = files
+        .iter()
+        .map(|file| (&*file.name, &*file.part, file.shown_as.as_deref()))
+        .collect();
+    assert_eq!(
+        described,
+        [
+            ("report.html", "2", None),
+            ("logo.png", "3", Some("logo")),
+            ("photo.png", "4", Some("photo")),
+            ("plan.pdf", "5", None),
+        ]
+    );
+    let get = |part: &str| {
+        let (send, answer) = channel();
+        attachments.get("files".into(), part.into(), move |file| {
+            send.send(file).unwrap()
+        });
+        answer.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    let picture = |part: &str| {
+        let (send, answer) = channel();
+        let answered = move |image: Option<mail_core::Image>| send.send(image).unwrap();
+        attachments.picture("files".into(), part.into(), "image/png".into(), answered);
+        let image = answer.recv_timeout(Duration::from_secs(20)).unwrap();
+        image.map(|image| (image.kind, image.bytes))
+    };
+    let whole = "/me/messages/files";
+    // Nothing was downloaded ahead of time.
+    let calls = std::mem::take(&mut fake.state().calls);
+    assert!(!calls.keys().any(|path| path.contains("/attachments/")));
+
+    let shown = Some(("image/png".to_owned(), png.to_vec()));
+    assert_eq!(picture("3"), shown);
+    assert_eq!(picture("4"), shown);
+    assert_eq!(fake.state().calls[whole], 1);
+    // The ids from that answer are worth nothing by now.
+    {
+        let mut state = fake.state();
+        state.oldest_round = state.round + 1;
+    }
+    assert_eq!(*get("5").unwrap(), b"%PDF");
+    assert_eq!(fake.state().calls[whole], 2);
+    // Small files are in the message itself.
+    assert_eq!(*get("2").unwrap(), b"ATTACHMENT");
+    assert!(get("9").is_err());
+
+    fake.state().calls.clear();
+    // Again, also without a login: pictures stay with their message.
+    run.engine.sign_out();
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    assert_eq!(picture("3"), shown);
+    assert!(matches!(get("5"), Err(mail_core::Error::SignedOut)));
+    images.clear();
+    assert_eq!(picture("3"), None);
+    assert!(!fake.state().calls.contains_key(whole));
 }

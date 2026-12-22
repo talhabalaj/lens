@@ -78,6 +78,13 @@ CREATE INDEX messages_by_thread ON messages (thread_id);
 PRAGMA user_version = 6;
 ";
 
+/// Files were stored without the part of the message they are, and pictures of the text not at all.
+/// This gets those messages again; until then they can be read as before.
+const ADD_PARTS: &str = "
+UPDATE bodies SET files = NULL WHERE files != '[]' OR html LIKE '%cid:%';
+PRAGMA user_version = 7;
+";
+
 /// The messages of the conversations in the inbox. Drafts are not messages yet.
 const IN_CONVERSATIONS: &str = "
     m.thread_id IN (
@@ -157,6 +164,9 @@ impl Store {
         }
         if version < 6 {
             create.execute_batch(ADD_THREADS)?;
+        }
+        if version < 7 {
+            create.execute_batch(ADD_PARTS)?;
         }
         create.commit()?;
         Ok(Self { db })
@@ -589,6 +599,41 @@ mod tests {
         assert_eq!(store.meta("history").unwrap(), None);
         assert!(!store.is_current("a").unwrap());
         assert_eq!(store.without_body(9).unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn files_from_an_older_version_are_described_again() {
+        let db = Connection::open_in_memory().unwrap();
+        let steps = [
+            SCHEMA,
+            ADD_READ_HERE,
+            ADD_DETAILS,
+            ADD_PRIMARY_TAB,
+            DROP_UNSORTED,
+            ADD_THREADS,
+        ];
+        db.execute_batch(&steps.concat()).unwrap();
+        for (id, html, files) in [
+            ("files", "", r#"[{"name":"a.pdf","bytes":1}]"#),
+            ("picture", "<img src='CID:a'>", "[]"),
+            ("neither", "<b>", "[]"),
+        ] {
+            db.execute(
+                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet)
+                 VALUES (?1, ?1, 1, '', '', '', '')",
+                [id],
+            )
+            .unwrap();
+            insert_labels(&db, id, &["INBOX".into()]).unwrap();
+            db.execute(
+                "INSERT INTO bodies (message_id, html, files) VALUES (?1, ?2, ?3)",
+                [id, html, files],
+            )
+            .unwrap();
+        }
+        let store = Store::prepare(db).unwrap();
+        assert_eq!(store.without_body(9).unwrap(), ["picture", "files"]);
+        assert!(store.body("files").unwrap().is_some());
     }
 
     #[test]

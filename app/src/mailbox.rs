@@ -8,7 +8,8 @@ use std::{
 use gpui_kit::*;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mail_core::{
-    Client, Config, Engine, Event, File, Images, Person, Recipients, Status, Store, Summary,
+    Attachments, Client, Config, Engine, Event, File, Image, Images, Person, Recipients, Status,
+    Store, Summary, files::Opened,
 };
 
 use crate::{
@@ -147,11 +148,34 @@ fn first_name(name: &str) -> &str {
 
 /// Gives a page for the webview.
 pub type Pages = Arc<dyn Fn(&Page) -> Option<String> + Send + Sync>;
+/// Gets a picture that a message shows, by the message and the part of it.
+pub type Pictures = Arc<dyn Fn(&str, &str, Box<dyn FnOnce(Option<Image>) + Send>) + Send + Sync>;
+
+/// All that the webview can load.
+pub struct Sources {
+    pub pages: Pages,
+    pub pictures: Pictures,
+    /// From the web.
+    pub images: Arc<Images>,
+}
+
+/// A file in a conversation.
+#[derive(Clone)]
+pub struct Attached {
+    /// The key of its message, and who sent that.
+    pub message: SharedString,
+    pub sender: SharedString,
+    pub file: File,
+}
+
+type GotFile = Box<dyn FnOnce(mail_core::Result<Arc<Vec<u8>>>) + Send>;
 
 pub struct Live {
     store: Arc<Mutex<Store>>,
     images: Arc<Images>,
+    attachments: Arc<Attachments>,
     engine: Engine,
+    opened: PathBuf,
     pub status: Status,
     /// The day the times in the list were written for.
     day: Date,
@@ -273,7 +297,8 @@ impl Mailbox {
             );
         }
         let Self::Live(live) = self else {
-            return ("To you".into(), String::new());
+            let files = fixtures::files(&message.key);
+            return ("To you".into(), describe_files(&files));
         };
         let key = &message.parts[0].key;
         let store = live.store.lock().unwrap();
@@ -283,6 +308,69 @@ impl Mailbox {
             describe_recipients(&recipients, &me),
             describe_files(&files),
         )
+    }
+
+    pub fn sources(&self) -> Sources {
+        Sources {
+            pages: self.pages(),
+            pictures: self.pictures(),
+            images: self.images(),
+        }
+    }
+
+    fn pictures(&self) -> Pictures {
+        match self {
+            Self::Live(live) => {
+                let (store, attachments) = (live.store.clone(), live.attachments.clone());
+                Arc::new(move |key, part, answer| {
+                    let details = store.lock().unwrap().details(key);
+                    let mut files = details.map(|(_, files)| files).unwrap_or_default();
+                    files.retain(|file| file.part == part && file.shown_as.is_some());
+                    match files.pop() {
+                        Some(file) => attachments.picture(key.into(), file.part, file.kind, answer),
+                        None => answer(None),
+                    }
+                })
+            }
+            _ => Arc::new(|key, part, answer| answer(fixtures::picture(key, part))),
+        }
+    }
+
+    /// What is attached to the messages of a conversation, without the pictures that they show.
+    pub fn files(&self, message: &Message) -> Vec<Attached> {
+        let files = |part: &Part| match self {
+            Self::Live(live) => {
+                let details = live.store.lock().unwrap().details(&part.key);
+                details.map(|(_, files)| files).unwrap_or_default()
+            }
+            _ => fixtures::files(&part.key),
+        };
+        let attached = message.parts.iter().flat_map(|part| {
+            let files = files(part).into_iter();
+            files.map(|file| Attached {
+                message: part.key.clone(),
+                sender: part.sender.clone(),
+                file,
+            })
+        });
+        attached.filter(|it| it.file.shown_as.is_none()).collect()
+    }
+
+    /// Gets a file from Gmail. Answers from another thread.
+    pub fn get_file(&self, attached: &Attached, answer: GotFile) {
+        let (key, part) = (attached.message.to_string(), attached.file.part.clone());
+        match self {
+            Self::Live(live) => live.attachments.get(key, part, answer),
+            _ => answer(Ok(Arc::new(fixtures::file(&key, &part)))),
+        }
+    }
+
+    /// Where files are while other apps show them.
+    pub fn opened(&self) -> Opened {
+        Opened::new(match self {
+            Self::Live(live) => live.opened.clone(),
+            _ => std::env::temp_dir().join(format!("lens-opened-{}", std::process::id())),
+        })
     }
 
     /// Fetches images from the web for the messages of this mailbox.
@@ -322,6 +410,7 @@ impl Mailbox {
         if let Self::Live(live) = self {
             live.engine.sign_out();
             live.images.clear();
+            live.attachments.clear();
         }
     }
 
@@ -381,12 +470,14 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
         }
     };
     let store = Arc::new(Mutex::new(Store::open(&config.database)?));
+    let opened = config.database.with_file_name("opened");
     let images = config.database.with_file_name("images");
     let images = Arc::new(Images::new(images, is_fake));
     let (send, events) = async_channel::unbounded();
     let engine = Engine::start(config, move |event| {
         let _ = send.send_blocking(event);
     });
+    let attachments = Arc::new(engine.attachments(&images));
     let events = cx.spawn(async move |mail, cx| {
         while let Ok(event) = events.recv().await {
             let handled = mail.update(cx, |mail, cx| match event {
@@ -410,7 +501,9 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
     Ok(Live {
         store,
         images,
+        attachments,
         engine,
+        opened,
         status: Status::Starting,
         day: today(),
         synced: None,
@@ -511,17 +604,27 @@ fn describe_recipients(recipients: &Recipients, me: &str) -> String {
     }
 }
 
-fn describe_files(files: &[File]) -> String {
-    let size = |bytes: u64| match bytes {
+pub fn describe_size(bytes: u64) -> String {
+    match bytes {
         0..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
         _ => format!("{:.1} MB", bytes as f64 / 1e6),
-    };
-    match files {
+    }
+}
+
+/// What is attached, without the pictures that the message shows itself.
+pub fn describe_files(files: &[File]) -> String {
+    let files = files.iter().filter(|file| file.shown_as.is_none());
+    match &files.collect::<Vec<_>>()[..] {
         [] => String::new(),
-        [file] => format!("{}, {}", file.name, size(file.bytes)),
+        [file] => format!("{}, {}", file.name, describe_size(file.bytes)),
         [first, rest @ ..] => {
-            let total = files.iter().map(|file| file.bytes).sum();
-            format!("{} and {} more, {}", first.name, rest.len(), size(total))
+            let total = first.bytes + rest.iter().map(|file| file.bytes).sum::<u64>();
+            format!(
+                "{} and {} more, {}",
+                first.name,
+                rest.len(),
+                describe_size(total)
+            )
         }
     }
 }
@@ -529,7 +632,10 @@ fn describe_files(files: &[File]) -> String {
 /// A message on its own.
 fn message_page(store: &Store, key: &str) -> Option<String> {
     Some(match store.body(key).ok()? {
-        Some((Some(html), _)) => email_view::html_page(&html),
+        Some((Some(html), _)) => {
+            let (_, files) = store.details(key).ok()?;
+            email_view::html_page(&email_view::with_pictures(&html, key, &files))
+        }
         Some((None, Some(text))) => email_view::text_page(&text),
         Some((None, None)) => email_view::text_page(NO_TEXT),
         // Not shown: the app says that it is on its way.
@@ -759,11 +865,16 @@ mod tests {
         let file = |bytes| File {
             name: "plan.pdf".into(),
             bytes,
+            ..File::default()
         };
         assert_eq!(describe_files(&[file(1_258_291)]), "plan.pdf, 1.3 MB");
         assert_eq!(
             describe_files(&[file(100), file(4_000)]),
             "plan.pdf and 1 more, 5 KB"
         );
+        let mut logo = file(9_000);
+        logo.shown_as = Some("logo".into());
+        assert_eq!(describe_files(&[logo.clone(), file(100)]), "plan.pdf, 1 KB");
+        assert_eq!(describe_files(&[logo]), "");
     }
 }

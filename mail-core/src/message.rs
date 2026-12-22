@@ -1,11 +1,15 @@
 //! Turns Gmail's message format into what the app stores.
 
+use std::{collections::HashMap, ops::Range};
+
 use base64::{
     Engine as _,
     alphabet::URL_SAFE,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
 use serde::{Deserialize, Serialize};
+
+use crate::files::safe_name;
 
 /// Gmail pads its base64url, but that is not documented, so accept both.
 const BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -33,6 +37,7 @@ pub struct Resource {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Part {
+    part_id: String,
     mime_type: String,
     filename: String,
     headers: Vec<Header>,
@@ -48,8 +53,10 @@ struct Header {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+#[serde(rename_all = "camelCase")]
 struct Body {
     data: Option<String>,
+    attachment_id: Option<String>,
     size: u64,
 }
 
@@ -123,11 +130,21 @@ pub struct Person {
     pub address: String,
 }
 
-/// Something attached to a message. Only described so far, not downloaded.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Something attached to a message. Only described here: downloading it takes another question.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct File {
+    /// Made safe, so not always what the sender called it.
     pub name: String,
     pub bytes: u64,
+    /// Which part of the message it is. Gmail's own id for the file is a new one every time.
+    #[serde(default)]
+    pub part: String,
+    /// Such as `image/png`, as the sender says.
+    #[serde(default)]
+    pub kind: String,
+    /// What the HTML calls this picture, if it shows it itself.
+    #[serde(default)]
+    pub shown_as: Option<String>,
 }
 
 impl From<Resource> for Content {
@@ -135,9 +152,16 @@ impl From<Resource> for Content {
         let (mut html, mut text, mut files) = (vec![], vec![], vec![]);
         collect(&resource.payload, &mut html, &mut text, &mut files);
         let join = |parts: Vec<String>| (!parts.is_empty()).then(|| parts.join("\n"));
+        let html = join(html);
+        // Many mail apps give every file an id. Only what the text really shows is no attachment.
+        let shown = places_of_pictures(html.as_deref().unwrap_or_default());
+        for file in &mut files {
+            let is_shown = |id: &mut String| shown.iter().any(|(_, name)| name == id);
+            file.shown_as = file.shown_as.take_if(is_shown);
+        }
         Self {
             id: resource.id,
-            html: join(html),
+            html,
             text: join(text),
             files,
         }
@@ -145,20 +169,23 @@ impl From<Resource> for Content {
 }
 
 fn collect(part: &Part, html: &mut Vec<String>, text: &mut Vec<String>, files: &mut Vec<File>) {
-    // A named part is an attachment, even when it is text. A picture with an id is one that
-    // the HTML places itself.
-    if !part.filename.is_empty() {
-        let placed = part.mime_type.starts_with("image/")
-            && part
-                .headers
-                .iter()
-                .any(|header| header.name.eq_ignore_ascii_case("Content-ID"));
-        if !placed {
-            files.push(File {
-                name: part.filename.clone(),
-                bytes: part.body.size,
-            });
-        }
+    // A named part is an attachment, even when it is text. A picture that the HTML places itself
+    // often has no name.
+    let header = |name: &str| {
+        let mut headers = part.headers.iter();
+        let found = headers.find(|header| header.name.eq_ignore_ascii_case(name));
+        found.map(|header| header.value.trim())
+    };
+    let kind = picture_kind(&part.mime_type, &part.filename);
+    let id = header("Content-ID").filter(|_| kind.is_some());
+    if !part.filename.is_empty() || part.body.attachment_id.is_some() {
+        files.push(File {
+            name: safe_name(&part.filename),
+            bytes: part.body.size,
+            part: part.part_id.clone(),
+            kind: kind.unwrap_or_else(|| part.mime_type.clone()),
+            shown_as: id.map(|id| id.trim_matches(['<', '>']).to_owned()),
+        });
     } else if let Some(data) = part.body.data.as_deref().filter(|data| !data.is_empty())
         && let Ok(bytes) = BASE64.decode(data)
     {
@@ -172,6 +199,86 @@ fn collect(part: &Part, html: &mut Vec<String>, text: &mut Vec<String>, files: &
     for part in &part.parts {
         collect(part, html, text, files);
     }
+}
+
+/// The kind of picture a part is, or `None` if it is none. Some senders only say so in the name.
+fn picture_kind(kind: &str, name: &str) -> Option<String> {
+    let kind = kind.to_ascii_lowercase();
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '+' | '.');
+    if kind.starts_with("image/") && kind.chars().all(is_plain) {
+        return Some(kind);
+    }
+    let ending = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let kind = match ending.as_str() {
+        "jpg" => "jpeg",
+        "svg" => "svg+xml",
+        "png" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "tiff" => &ending,
+        _ => return None,
+    };
+    Some(format!("image/{kind}"))
+}
+
+/// Where HTML refers to pictures in the same message (`cid:`), with the name it uses for each.
+pub fn places_of_pictures(html: &str) -> Vec<(Range<usize>, String)> {
+    // The same length, so places in one are places in the other.
+    let lower = html.to_ascii_lowercase();
+    let mut found = vec![];
+    for (start, scheme) in lower.match_indices("cid:") {
+        let before = lower[..start].trim_end();
+        let begins = ["\"", "'", "(", "=", "&quot;", "&#39;", "&#34;"];
+        if !begins.iter().any(|begin| before.ends_with(begin)) {
+            continue;
+        }
+        let rest = &lower[start..];
+        let end =
+            rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '<' | '>'));
+        let Some(mut end) = end else { continue };
+        for quote in ["&quot;", "&#39;", "&#34;"] {
+            end = end.min(rest.find(quote).unwrap_or(end));
+        }
+        let name = html[start + scheme.len()..start + end].replace("&amp;", "&");
+        found.push((start..start + end, decode_percent(&name)));
+    }
+    found
+}
+
+fn decode_percent(text: &str) -> String {
+    let mut bytes = vec![];
+    let mut rest = text.as_bytes();
+    while let [first, after @ ..] = rest {
+        let code = after.get(..2).filter(|_| *first == b'%');
+        let code =
+            code.and_then(|code| u8::from_str_radix(std::str::from_utf8(code).ok()?, 16).ok());
+        bytes.push(code.unwrap_or(*first));
+        rest = &after[if code.is_some() { 2 } else { 0 }..];
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// How to get a file: Gmail's id for it, or the file itself when it is small.
+pub(crate) enum Source {
+    Id(String),
+    Here(Vec<u8>),
+}
+
+/// The files of a message by the part they are.
+pub(crate) fn sources(resource: Resource) -> HashMap<String, Source> {
+    let mut found = HashMap::new();
+    let mut parts = vec![resource.payload];
+    while let Some(part) = parts.pop() {
+        let source = match (part.body.attachment_id, part.body.data) {
+            (Some(id), _) => Some(Source::Id(id)),
+            (None, Some(data)) => decode(&data).map(Source::Here),
+            _ => None,
+        };
+        found.extend(source.map(|source| (part.part_id, source)));
+        parts.extend(part.parts);
+    }
+    found
+}
+
+pub(crate) fn decode(data: &str) -> Option<Vec<u8>> {
+    BASE64.decode(data).ok()
 }
 
 /// Splits a `To` or `Cc` header, whose names may hold commas inside quotes.
@@ -294,5 +401,72 @@ mod tests {
             "Hello there"
         );
         assert_eq!(unescape("&amp;lt;"), "&lt;");
+    }
+
+    #[test]
+    fn pictures_in_the_message() {
+        let names = |html: &str| -> Vec<String> {
+            let places = places_of_pictures(html).into_iter();
+            places
+                .map(|(place, name)| {
+                    assert!(html[place].to_lowercase().starts_with("cid:"));
+                    name
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(
+                r#"é<IMG SRC="CID:Logo@x.example"><img src = 'cid:a%20b&amp;c'><img src=cid:d>
+                <td style="background:url(cid:e)"><p style="background:url(&quot;cid:f&quot;)">"#
+            ),
+            ["Logo@x.example", "a b&c", "d", "e", "f"]
+        );
+        assert!(names("acid: rain, cid:1 <a title=\"placid:x\">").is_empty());
+        assert_eq!(decode_percent("100%é%4"), "100%é%4");
+    }
+
+    #[test]
+    fn attachments_and_pictures() {
+        let part = |id: &str, kind: &str, name: &str, cid: Option<&str>| {
+            let headers = cid.map(|cid| serde_json::json!({ "name": "Content-Id", "value": cid }));
+            serde_json::json!({
+                "partId": id, "mimeType": kind, "filename": name,
+                "headers": Vec::from_iter(headers), "body": { "attachmentId": "x", "size": 7 },
+            })
+        };
+        let html = BASE64.encode(r#"<img src="cid:logo"><img src="cid:photo">"#);
+        let message = serde_json::json!({ "id": "a", "payload": { "parts": [
+            { "partId": "0", "mimeType": "text/html", "body": { "data": html } },
+            part("1", "image/png", "logo.png", Some("<logo>")),
+            part("2", "application/octet-stream", "photo.JPG", Some("<photo>")),
+            part("3", "image/png", "scan.png", Some("<not in the text>")),
+            part("4", "application/pdf", "../plan\u{202e}.pdf", Some("<logo>")),
+            part("5", "image/gif", "", Some("<logo>")),
+            part("6", "message/rfc822", "", None),
+        ]}});
+        let content = Content::from(serde_json::from_value::<Resource>(message).unwrap());
+        let files: Vec<_> = content
+            .files
+            .iter()
+            .map(|file| {
+                (
+                    &*file.part,
+                    &*file.name,
+                    &*file.kind,
+                    file.shown_as.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("1", "logo.png", "image/png", Some("logo")),
+                ("2", "photo.JPG", "image/jpeg", Some("photo")),
+                ("3", "scan.png", "image/png", None),
+                ("4", "plan.pdf", "application/pdf", None),
+                ("5", "Untitled", "image/gif", Some("logo")),
+                ("6", "Untitled", "message/rfc822", None),
+            ]
+        );
     }
 }

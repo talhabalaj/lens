@@ -1,18 +1,22 @@
 //! Reads Gmail into a local SQLite database. No UI. The only change it makes to the mailbox is
 //! to mark messages as read, although `gmail.modify` would allow more.
 
+mod attachments;
 mod engine;
+pub mod files;
 mod gmail;
 mod images;
 mod message;
 mod oauth;
+mod pool;
 mod session;
 mod store;
 mod sync;
 
+pub use attachments::Attachments;
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use images::{Image, Images};
-pub use message::{File, Person, Recipients};
+pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;
 pub use store::{Store, Summary};
 

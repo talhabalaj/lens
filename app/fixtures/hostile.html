@@ -4,7 +4,8 @@ body{margin:0;padding:28px 32px;font:15px/1.6 -apple-system,sans-serif;color:#22
 #bg{height:20px;background:url("{{ORIGIN}}/css-bg.png")}#ff{font-family:probe}
 #status{padding:14px;border-radius:6px;background:#d8f3dc}</style>
 <link rel="stylesheet" href="{{ORIGIN}}/link.css"><link rel="prefetch" href="{{ORIGIN}}/prefetch"><link rel="preconnect" href="{{ORIGIN}}">
-<meta http-equiv="refresh" content="1;url={{ORIGIN}}/meta-refresh"></head>
+<meta http-equiv="refresh" content="1;url={{ORIGIN}}/meta-refresh"><meta http-equiv="refresh" content="1;url={{LAUNDERED}}">
+<base href="{{ORIGIN}}/base/" target="_blank"></head>
 <body onload="new Image().src='{{ORIGIN}}/js-onload'"><h2>You have won a parcel</h2>
 <p id="status">SCRIPT DID NOT RUN</p>
 <script>document.getElementById("status").textContent="SCRIPT RAN";document.getElementById("status").style.background="#ffb3b3";new Image().src="{{ORIGIN}}/js-inline";fetch("{{ORIGIN}}/js-fetch").catch(()=>{});</script>
@@ -16,5 +17,21 @@ body{margin:0;padding:28px 32px;font:15px/1.6 -apple-system,sans-serif;color:#22
 <iframe src="{{ORIGIN}}/iframe" width="200" height="40"></iframe><video poster="{{ORIGIN}}/poster.png" src="{{ORIGIN}}/video.mp4" width="100" height="40" autoplay muted></video>
 <object data="{{ORIGIN}}/object" width="50" height="20"></object><svg width="50" height="20"><image href="{{ORIGIN}}/svg-image.png" width="50" height="20"/></svg>
 <p><a href="{{ORIGIN}}/link-click">A link</a></p>
+<p><a href="https://parcel-desk.example@{{ORIGIN_HOST}}/dressed-up">https://parcel-desk.example/</a>
+<a href="{{ORIGIN}}/ping-link" ping="{{ORIGIN}}/ping">Pings</a>
+<a href="{{ORIGIN}}/top" target="_top">Top</a>
+<a href="{{ORIGIN}}/self" target="_self">Self</a>
+<a href="{{ORIGIN}}/download" download>Download</a>
+<a href="{{LAUNDERED}}" target="_self">Through our own images</a>
+<a href="javascript:void(new Image().src='{{ORIGIN}}/js-link')" target="_self">javascript:</a>
+<a href="data:text/html,<img src={{ORIGIN}}/data-link>" target="_self">data:</a>
+<a href="file:///etc/hosts" target="_self">file:</a>
+<a href="lens-probe://link" target="_self">An app</a>
+<a href="relative" target="_self">Relative</a>
+<a href="{{ORIGIN}}/focus" autofocus tabindex="1" accesskey="v">Focus</a>
+<a href="mailto:bo@parcel-desk.example?subject=Hi&attach=/etc/hosts">Email</a>
+<img src="cid:badge@parcel-desk.example" alt="[own picture missing]" width="24" height="24"></p>
+<a href="{{ORIGIN}}/form-in-link">Form in a link<form name="elementFromPoint"><input type="hidden" name="getClientRects"><input type="hidden" name="closest"></form></a>
+<img name="querySelectorAll"><img name="createElement"><img name="body"><img name="documentElement"><img name="fonts">
 <form action="{{ORIGIN}}/form-submit"><button>Submit form</button></form>
 <svg width="1" height="1" onload="new Image().src='{{ORIGIN}}/js-svg-onload'"></svg></body></html>

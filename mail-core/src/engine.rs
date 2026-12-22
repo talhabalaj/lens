@@ -11,7 +11,8 @@ use std::{
 };
 
 use crate::{
-    Client, Error, Result, Store,
+    Attachments, Client, Error, Images, Result, Store,
+    attachments::Connection,
     gmail::{self, Endpoints, Gmail},
     oauth::Login,
     session::Session,
@@ -168,6 +169,7 @@ enum Request {
 pub struct Engine {
     requests: Sender<Request>,
     wanted: Wanted,
+    connection: Connection,
 }
 
 impl Drop for Engine {
@@ -183,14 +185,29 @@ impl Engine {
         let again = requests.clone();
         let wanted = Wanted::default();
         let worker_wanted = wanted.clone();
+        let connection = Connection::default();
+        let worker_connection = connection.clone();
         std::thread::Builder::new()
             .name("mail-sync".into())
             .spawn(move || match Store::open(&config.database) {
-                Ok(store) => Worker::new(config, store, on_event, again, worker_wanted).run(&inbox),
+                Ok(store) => {
+                    let mut worker = Worker::new(config, store, on_event, again, worker_wanted);
+                    worker.connection = worker_connection;
+                    worker.run(&inbox)
+                }
                 Err(error) => on_event(Event::Status(Status::Failed(error.to_string()))),
             })
             .expect("failed to start the sync thread");
-        Self { requests, wanted }
+        Self {
+            requests,
+            wanted,
+            connection,
+        }
+    }
+
+    /// Downloads attachments with this login, and keeps pictures of messages next to the images.
+    pub fn attachments(&self, images: &Images) -> Attachments {
+        Attachments::new(self.connection.clone(), images.kept())
     }
 
     /// Also restarts a sign-in that is already waiting for the browser.
@@ -233,6 +250,7 @@ struct Worker {
     /// For the push thread, to ask for a sync.
     requests: Sender<Request>,
     wanted: Wanted,
+    connection: Connection,
     watched: Option<Instant>,
     failures: u32,
 }
@@ -253,6 +271,7 @@ impl Worker {
             on_event,
             requests,
             wanted,
+            connection: Connection::default(),
             watched: None,
             failures: 0,
         }
@@ -329,12 +348,14 @@ impl Worker {
             self.on_event.clone(),
         );
         *self.wanted.lock().unwrap() = Some(session.wanted.clone());
+        *self.connection.lock().unwrap() = Some(session.gmail.clone());
         self.session = Some(session);
     }
 
     fn disconnect(&mut self) {
         self.session = None;
         *self.wanted.lock().unwrap() = None;
+        *self.connection.lock().unwrap() = None;
     }
 
     /// Mail stays readable, and signing in again carries on from here.

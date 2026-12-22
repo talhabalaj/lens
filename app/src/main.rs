@@ -2,8 +2,10 @@ extern crate gpui_kit as gpui;
 
 mod command;
 mod email_view;
+mod files;
 mod fixtures;
 mod lens;
+mod links;
 mod mac;
 mod mailbox;
 mod motion;
@@ -21,7 +23,10 @@ use gpui_kit::*;
 use gpui_webview::WebView;
 
 use command::{Command, Overlay};
-use email_view::{LoadLog, Page};
+use email_view::{Gate, LoadLog, Page};
+use files::{Act, Files};
+use links::Links;
+use mac::Pointer;
 use mailbox::{Mailbox, Message};
 use motion::{Motion, Opening, Rows, Travel};
 use theme::{Layout, Look, Typeset as _, colors};
@@ -51,6 +56,11 @@ actions!(
         Unfold,
         ShowImages,
         AlwaysImages,
+        LetterLinks,
+        ShowFiles,
+        OpenFile,
+        SaveFile,
+        SaveFileIn,
         NextSplit,
         PreviousSplit,
         OverlayNext,
@@ -101,6 +111,9 @@ struct Mail {
     notifications_off: bool,
     focus: FocusHandle,
     webview: Entity<WebView>,
+    gate: Gate,
+    links: Links,
+    files: Files,
     page_shown: bool,
     /// The conversations whose images the user asked for.
     with_images: HashSet<SharedString>,
@@ -114,6 +127,7 @@ struct Mail {
     loads: Rc<RefCell<LoadLog>>,
     positions: async_channel::Sender<String>,
     _page_loads: Task<()>,
+    _pointer: Task<()>,
     _scrolling: [Task<()>; 2],
     _appearance: Subscription,
     _activation: Subscription,
@@ -126,18 +140,25 @@ impl Mail {
             let mut mailbox = mailbox::open(cx);
             let loads = Rc::new(RefCell::new(LoadLog::default()));
             let (page_loaded, page_loads) = async_channel::unbounded();
+            let gate = Gate::default();
             let webview = cx.new(|cx| {
                 let loaded = move |finished| {
                     let _ = page_loaded.try_send(finished);
                 };
-                let images = mailbox.images();
-                let view =
-                    email_view::build(mailbox.pages(), loads.clone(), images, loaded, window, cx)
-                        .expect("failed to create the email webview");
+                let view = email_view::build(
+                    mailbox.sources(),
+                    loads.clone(),
+                    gate.clone(),
+                    loaded,
+                    window,
+                    cx,
+                )
+                .expect("failed to create the email webview");
                 let _ = view.set_visible(false);
                 let _ = view.set_theme(theme::webview_theme());
                 view
             });
+            let files = Files::new(mailbox.opened());
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let appearance = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
@@ -151,7 +172,8 @@ impl Mail {
                     this.check_notifications(cx);
                 }
             });
-            let (positions, scrolling) = Self::follow_scrolling(window, cx);
+            let (points, pointer) = async_channel::unbounded();
+            let (positions, scrolling) = Self::follow_scrolling(points, window, cx);
             let page_loads = cx.spawn(async move |mail, cx| {
                 while let Ok(finished) = page_loads.recv().await {
                     if mail
@@ -188,12 +210,16 @@ impl Mail {
                 notifications_off: false,
                 focus,
                 webview,
+                gate,
+                links: Links::default(),
+                files,
                 page_shown: false,
                 loaded: None,
                 details: Default::default(),
                 loads,
                 positions,
                 _page_loads: page_loads,
+                _pointer: links::follow_pointer(pointer, cx),
                 _scrolling: scrolling,
                 _appearance: appearance,
                 _activation: activation,
@@ -223,12 +249,19 @@ impl Mail {
     /// Asks the page where it is after anything that may have scrolled it. Its own scripts are
     /// off, so it cannot tell.
     fn follow_scrolling(
+        points: async_channel::Sender<Pointer>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (async_channel::Sender<String>, [Task<()>; 2]) {
         let (moved, moves) = async_channel::bounded(1);
-        mac::watch_scrolling(move || {
-            let _ = moved.try_send(());
+        mac::watch_input(move |pointer| {
+            // Only moving over the page scrolls nothing.
+            if !matches!(pointer, Some(Pointer::Over(_))) {
+                let _ = moved.try_send(());
+            }
+            if let Some(pointer) = pointer {
+                let _ = points.try_send(pointer);
+            }
         });
         let ask = cx.spawn(async move |mail, cx| {
             while moves.recv().await.is_ok() {
@@ -264,9 +297,7 @@ impl Mail {
         }
         let send = self.positions.clone();
         let _ = self.webview.read(cx).raw().evaluate_script_with_callback(
-            "scrollY + ' ' + (document.documentElement.scrollHeight - innerHeight) + ' ' +
-                [self, ...[...document.querySelectorAll('iframe')].map(it => it.contentWindow)]
-                    .some(it => String(it.getSelection()))",
+            &email_view::position(),
             move |answer| {
                 let _ = send.try_send(answer);
             },
@@ -469,6 +500,10 @@ impl Mail {
         let message = &self.messages[ix];
         let wanted = Some((message.key.clone(), message.parts.len()));
         if self.loaded != wanted {
+            let same = self.loaded.as_ref().map(|(key, _)| key) == Some(&message.key);
+            if !same {
+                self.files.forget();
+            }
             self.loaded = wanted;
             self.load_page(cx);
             self.load_details();
@@ -496,6 +531,7 @@ impl Mail {
 
     fn reload_with_images(&mut self, cx: &mut Context<Self>) {
         if self.in_conversation() {
+            self.gate.allow_images();
             let page = self.webview.read(cx);
             let _ = page.raw().evaluate_script(&email_view::show_images());
         } else {
@@ -524,12 +560,14 @@ impl Mail {
                 };
                 !part.is_text && pages(&page).is_some_and(|html| email_view::has_web_images(&html))
             });
+            self.files.set(self.mailbox.files(&self.messages[ix]));
             let (first, second) = self.mailbox.details(&self.messages[ix]);
             self.details = (first.into(), second.into());
         }
     }
 
-    fn load_page(&self, cx: &mut Context<Self>) {
+    fn load_page(&mut self, cx: &mut Context<Self>) {
+        self.links.forget();
         let Some(ix) = self.current() else { return };
         let message = &self.messages[ix];
         let images = self.shows_images(message);
@@ -544,7 +582,11 @@ impl Mail {
                 images,
             },
         };
-        let url = page.url();
+        self.show_in_webview(&page, cx);
+    }
+
+    fn show_in_webview(&self, page: &Page, cx: &mut Context<Self>) {
+        let url = self.gate.open(page);
         self.match_page_background(cx);
         self.loads.borrow_mut().request(&url);
         self.webview.update(cx, |view, _| view.load_url(&url));
@@ -671,6 +713,10 @@ impl Mail {
         if std::mem::replace(&mut self.page_shown, show) != show {
             self.webview
                 .update(cx, |view, _| if show { view.show() } else { view.hide() });
+            if !show {
+                self.stop_letters(cx);
+                self.links.forget();
+            }
         }
     }
 
@@ -803,6 +849,8 @@ impl Mail {
             Command::ScrollUp => self.scroll_page(-1., cx),
             Command::Images => self.show_images(cx),
             Command::AlwaysImages => self.switch_images(cx),
+            Command::Links => self.letter_links(cx),
+            Command::Files => self.open_overlay(command::Kind::Files, window, cx),
             Command::Down => self.arrow(true, cx),
             Command::Up => self.arrow(false, cx),
             Command::TogglePart => self.in_page(email_view::TOGGLE_PART, cx),
@@ -814,7 +862,10 @@ impl Mail {
                     self.mailbox.sign_in()
                 }
             }
-            Command::SignOut => self.mailbox.sign_out(),
+            Command::SignOut => {
+                self.files.sign_out();
+                self.mailbox.sign_out()
+            }
             Command::Sync => self.mailbox.sync(),
             Command::Notifications => cx.open_url(mac::NOTIFICATION_SETTINGS),
             Command::Back => self.close_message(cx),
@@ -868,12 +919,22 @@ impl Render for Mail {
             .font_family(text::FAMILY)
             .set(text::ROW)
             // Letter shortcuts must not fire while the overlay's input has the keyboard.
-            .key_context(if self.overlay.is_some() {
+            .key_context(if self.files.is_asking() || self.links.has_letters() {
+                // Has no shortcuts. These take the keys as they come.
+                "MailKeys"
+            } else if self.overlay.is_some() {
                 "MailOverlay"
             } else {
                 "Mail"
             })
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.files.is_asking() {
+                    this.answer(event, window, cx)
+                } else {
+                    this.type_letter(event, cx)
+                }
+            }))
             .on_action::<SelectNext>(command!(Command::Next))
             .on_action::<SelectPrevious>(command!(Command::Previous))
             .on_action::<ScrollUp>(command!(Command::ScrollUp))
@@ -884,13 +945,24 @@ impl Render for Mail {
                 false => this.move_to(0, cx),
             }))
             .on_action(cx.listener(|this, _: &Last, _, cx| match this.reading {
-                true => this.scroll("scrollTo(0, document.documentElement.scrollHeight)", cx),
+                true => this.scroll("scrollTo(0, 1e9)", cx),
                 false => this.move_to(usize::MAX, cx),
             }))
             .on_action::<ScrollDown>(command!(Command::ScrollDown))
             .on_action::<Unfold>(command!(Command::Unfold))
             .on_action::<ShowImages>(command!(Command::Images))
             .on_action::<AlwaysImages>(command!(Command::AlwaysImages))
+            .on_action::<LetterLinks>(command!(Command::Links))
+            .on_action::<ShowFiles>(command!(Command::Files))
+            .on_action::<OpenFile>(
+                cx.listener(|this, _, window, cx| this.act_on_highlighted(Act::Open, window, cx)),
+            )
+            .on_action::<SaveFile>(
+                cx.listener(|this, _, window, cx| this.act_on_highlighted(Act::Save, window, cx)),
+            )
+            .on_action::<SaveFileIn>(
+                cx.listener(|this, _, window, cx| this.act_on_highlighted(Act::SaveIn, window, cx)),
+            )
             .on_action::<NextSplit>(command!(Command::NextSplit))
             .on_action::<PreviousSplit>(command!(Command::PreviousSplit))
             .on_action::<Sync>(command!(Command::Sync))
@@ -949,6 +1021,11 @@ fn main() {
                 KeyBinding::new("o", Unfold, mail),
                 KeyBinding::new("i", ShowImages, mail),
                 KeyBinding::new("shift-i", AlwaysImages, mail),
+                KeyBinding::new("v", LetterLinks, mail),
+                KeyBinding::new("d", ShowFiles, mail),
+                KeyBinding::new("cmd-enter", OpenFile, overlay),
+                KeyBinding::new("cmd-s", SaveFile, overlay),
+                KeyBinding::new("cmd-shift-s", SaveFileIn, overlay),
                 KeyBinding::new("shift-space", ScrollUp, mail),
                 KeyBinding::new("tab", NextSplit, mail),
                 KeyBinding::new("shift-tab", PreviousSplit, mail),

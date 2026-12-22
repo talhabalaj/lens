@@ -7,8 +7,10 @@ use mail_core::Status;
 
 use crate::{
     Mail,
+    files::{self, Act},
     fixtures::LABELS,
     lens::{bold, key_column},
+    mailbox::Attached,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph},
     tokens::{size, text},
 };
@@ -31,6 +33,10 @@ pub enum Command {
     Images,
     /// Shows them in all messages from now on, or no longer.
     AlwaysImages,
+    /// Puts letters on the links, to open one from the keyboard.
+    Links,
+    /// The attached files.
+    Files,
     Done,
     Star,
     Unread,
@@ -57,13 +63,14 @@ impl Command {
 pub enum Kind {
     Commands,
     Labels,
+    Files,
 }
 
 pub struct Overlay {
     kind: Kind,
-    input: Entity<InputState>,
-    highlighted: usize,
-    scroll: ScrollHandle,
+    pub input: Entity<InputState>,
+    pub highlighted: usize,
+    pub scroll: ScrollHandle,
     _typing: Subscription,
 }
 
@@ -71,6 +78,8 @@ pub struct Overlay {
 enum Choice {
     Run(Command),
     ToggleLabel(&'static str),
+    /// Looks at a file, by its place among those of the conversation.
+    File(usize),
 }
 
 struct Entry {
@@ -100,11 +109,55 @@ impl Mail {
         let mut entries = match overlay.kind {
             Kind::Labels => self.label_entries(),
             Kind::Commands => self.command_entries(),
+            Kind::Files => self.file_entries(),
         };
         let count = entries.len();
         let query = overlay.query(cx);
         entries.retain(|entry| entry.name.to_lowercase().contains(&query));
         (entries, count)
+    }
+
+    fn file_entries(&self) -> Vec<Entry> {
+        let files = self.files.list().iter().enumerate();
+        let entry = |(ix, attached): (usize, &Attached)| Entry {
+            group: "",
+            name: attached.file.name.clone(),
+            shortcut: "",
+            checked: false,
+            choice: Choice::File(ix),
+        };
+        files.map(entry).collect()
+    }
+
+    /// The files that match what is typed.
+    pub fn shown_files(&self, cx: &App) -> Vec<usize> {
+        let overlay = self.overlay.as_ref().filter(|it| it.kind == Kind::Files);
+        let entries = overlay.map(|overlay| self.entries(overlay, cx).0);
+        let place = |entry: Entry| match entry.choice {
+            Choice::File(ix) => Some(ix),
+            _ => None,
+        };
+        entries.into_iter().flatten().filter_map(place).collect()
+    }
+
+    pub fn highlighted_file(&self, cx: &App) -> Option<usize> {
+        let highlighted = self.overlay.as_ref()?.highlighted;
+        self.shown_files(cx).get(highlighted).copied()
+    }
+
+    pub fn highlight(&mut self, position: usize) {
+        if let Some(overlay) = &mut self.overlay {
+            overlay.highlighted = position;
+        }
+    }
+
+    /// Gives the keyboard back to what is typed in the overlay.
+    pub fn focus_overlay(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(overlay) = &self.overlay {
+            overlay
+                .input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     fn label_entries(&self) -> Vec<Entry> {
@@ -139,6 +192,7 @@ impl Mail {
                 add(this, "Back to the list", "Esc", Command::Back);
                 add(this, "Scroll down", "Space", Command::ScrollDown);
                 add(this, "Scroll up", "Shift Space", Command::ScrollUp);
+                add(this, "Open a link", "V", Command::Links);
                 if self.hides_images() {
                     add(this, "Download images", "I", Command::Images);
                 }
@@ -151,6 +205,9 @@ impl Mail {
                 }
             } else {
                 add(this, "Open", "Enter", Command::Open);
+            }
+            if !self.files.list().is_empty() {
+                add(this, "Attached files", "D", Command::Files);
             }
             add(this, "Done", "E", Command::Done);
             let star = if message.starred {
@@ -211,12 +268,14 @@ impl Mail {
     }
 
     pub fn open_overlay(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        if kind == Kind::Labels && self.current().is_none() {
+        if kind == Kind::Labels && self.current().is_none()
+            || kind == Kind::Files && self.files.list().is_empty()
+        {
             return;
         }
         let placeholder = match kind {
             Kind::Commands => "Type a command",
-            Kind::Labels => "Type to filter",
+            Kind::Labels | Kind::Files => "Type to filter",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -240,6 +299,7 @@ impl Mail {
     }
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.stop_asking();
         if self.overlay.take().is_some() {
             self.focus.focus(window, cx);
             cx.notify();
@@ -269,6 +329,7 @@ impl Mail {
                 self.close_overlay(window, cx);
                 self.run(command, window, cx)
             }
+            Choice::File(ix) => self.act_on_file(ix, Act::Look, window, cx),
             // Stays open, for messages that need more than one.
             Choice::ToggleLabel(label) => self.change(self.selected, cx, |message| {
                 if let Some(at) = message.labels.iter().position(|name| *name == label) {
@@ -286,13 +347,15 @@ impl Mail {
         Some(match self.overlay.as_ref()?.kind {
             Kind::Commands => COMMAND_KEYS,
             Kind::Labels => LABEL_KEYS,
+            Kind::Files if self.files.is_asking() => &[("Y", "Open"), ("Esc", "Don't")],
+            Kind::Files => files::KEYS,
         })
     }
 
     /// The line while a command is typed. Choosing labels leaves the message on it.
     pub fn render_command_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let overlay = self.overlay.as_ref()?;
-        if overlay.kind == Kind::Labels {
+        if overlay.kind != Kind::Commands {
             return None;
         }
         let Look { colors, layout } = look;
@@ -402,6 +465,9 @@ impl Mail {
     /// What can be chosen, in place of the rows below the line.
     pub fn render_results(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
+        if overlay.kind == Kind::Files {
+            return self.render_files(look, cx);
+        }
         let Look { colors, layout } = look;
         let (entries, count) = self.entries(overlay, cx);
         let query = overlay.query(cx);
@@ -431,7 +497,7 @@ impl Mail {
                     );
                 match overlay.kind {
                     Kind::Commands => command_row(row, &entry, first, &query, look),
-                    Kind::Labels => label_row(row, &entry, &query, &colors),
+                    _ => label_row(row, &entry, &query, &colors),
                 }
             })
             .collect();

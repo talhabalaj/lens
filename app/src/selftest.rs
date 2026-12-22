@@ -84,10 +84,21 @@ impl Mail {
 const PAGE_STATE: &str = "(() => { \
     const frame = document.querySelector('iframe[title=Message]'); \
     const page = frame ? frame.contentDocument : document; \
+    const get = (name) => Object.getOwnPropertyDescriptor(Document.prototype, name).get.call(page); \
     return JSON.stringify({url: page.location.href, \
-        frame: frame && [frame.clientHeight, page.documentElement.scrollHeight], \
+        frame: frame && [frame.clientHeight, get('documentElement').scrollHeight], \
         status: page.getElementById('status')?.textContent, \
-        images: [...page.images].map(i => [i.src.slice(0, 40), i.naturalWidth])}) })()";
+        images: [...get('images')].filter(i => i.src).map(i => [i.src.slice(0, 40), i.naturalWidth])}) })()";
+
+/// Clicks and submits all there is, as a script in the page would. None of it is a person, so
+/// nothing may open.
+const PRESS_ALL: &str = "(() => { \
+    const frame = document.querySelector('iframe[title=Message]'); \
+    const page = frame ? frame.contentDocument : document; \
+    const all = [...Document.prototype.querySelectorAll.call(page, 'WHAT')]; \
+    const press = (it, after) => setTimeout(() => it.WAY(), after); \
+    all.forEach((it, ix) => press(it, ix * 40)); \
+    return all.length })()";
 
 fn blocking(mail: Entity<Mail>, cx: &mut App) {
     cx.spawn(async move |cx| {
@@ -110,36 +121,40 @@ fn blocking(mail: Entity<Mail>, cx: &mut App) {
         timers.timer(Duration::from_secs(1)).await;
         // Framed in a conversation and on its own, first without images from the web.
         for (alone, images) in [(false, false), (true, false), (false, true), (true, true)] {
-        println!("alone: {alone}, images: {images}");
-        mail.update(cx, |mail, cx| {
-            mail.open_fixture("hostile", cx);
-            if alone && let Some(ix) = mail.current() {
-                let url = email_view::Page::Message {
-                    key: mail.messages[ix].key.to_string(),
-                    images,
+            println!("alone: {alone}, images: {images}");
+            mail.update(cx, |mail, cx| {
+                mail.open_fixture("hostile", cx);
+                if alone && let Some(ix) = mail.current() {
+                    let page = email_view::Page::Message {
+                        key: mail.messages[ix].key.to_string(),
+                        images,
+                    };
+                    mail.show_in_webview(&page, cx);
                 }
-                .url();
-                let _ = mail.webview.read(cx).raw().load_url(&url);
+            });
+            timers.timer(Duration::from_millis(700)).await;
+            run(cx, "after load", PAGE_STATE);
+            if images && !alone {
+                mail.update(cx, |mail, cx| mail.show_images(cx));
             }
-        });
-        timers.timer(Duration::from_millis(700)).await;
-        run(cx, "after load", PAGE_STATE);
-        // The fixture's meta refresh fires after one second.
-        timers.timer(Duration::from_millis(1500)).await;
-        run(cx, "after meta refresh", PAGE_STATE);
-        run(
-            cx,
-            "click link",
-            "(document.querySelector('iframe[title=Message]')?.contentDocument ?? document).querySelector('a')?.click(); 'sent'",
-        );
-        timers.timer(Duration::from_millis(700)).await;
-        run(
-            cx,
-            "submit form",
-            "(document.querySelector('iframe[title=Message]')?.contentDocument ?? document).querySelector('form')?.submit(); 'sent'",
-        );
-        timers.timer(Duration::from_millis(700)).await;
-        run(cx, "at the end", PAGE_STATE);
+            // The fixture's meta refresh fires after one second.
+            timers.timer(Duration::from_millis(1500)).await;
+            run(cx, "after meta refresh", PAGE_STATE);
+            run(
+                cx,
+                "click links",
+                &PRESS_ALL.replace("WHAT", "a").replace("WAY", "click"),
+            );
+            timers.timer(Duration::from_millis(1500)).await;
+            run(
+                cx,
+                "submit form",
+                &PRESS_ALL
+                    .replace("WHAT", "form[action]")
+                    .replace("WAY", "submit"),
+            );
+            timers.timer(Duration::from_millis(700)).await;
+            run(cx, "at the end", PAGE_STATE);
         }
         timers.timer(Duration::from_millis(500)).await;
         println!("selftest done");
