@@ -1,0 +1,79 @@
+# Lens
+
+A fast, keyboard-driven Gmail client for the Mac, in Rust. The message you are on stays in one
+place, enlarged between two gold lines, and the mail moves through it. Website:
+[lens.apps.balaj.me](https://lens.apps.balaj.me).
+
+![Lens showing an inbox with sample mail](site/public/images/app.webp)
+
+- **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1, with mail bodies in a locked-down webview.
+- **Local first:** your newest mail is kept in SQLite on your Mac. There is no server.
+- **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
+
+> **Early days.** Lens reads mail and marks it as read. It cannot open links, archive, search or
+> reply yet. See the [roadmap](ROADMAP.md).
+
+## Run
+
+You need macOS 14 or later, Xcode, and Rust through [rustup](https://rustup.rs).
+
+```sh
+# Sample mail, no account needed
+MAIL_DEMO=1 cargo run -p app
+
+# target/Lens.app, signed with your Apple Development certificate
+app/macos/bundle.sh
+```
+
+Signing keeps the login in the keychain usable after a rebuild, and notifications need the bundle.
+Set `SIGN_IDENTITY` to use another certificate.
+
+## Your own Gmail
+
+Google reviews every app that offers Gmail access to the public, and Lens has not been through
+that. So you make a sign-in client in your own Google Cloud project:
+
+1. Create a project and turn on the Gmail API and the Pub/Sub API.
+2. Set up the OAuth consent screen as *External*, and add your own address as a test user. While the
+   app is in testing, Google ends the login every 7 days.
+3. Create an OAuth client of type *Desktop app*, download its JSON file and save it as
+   `~/.config/mail-client/oauth_client.json`. Never commit it.
+4. For new mail to arrive at once, create the topic and the subscription. Without them Lens checks
+   every 20 seconds.
+
+   ```sh
+   gcloud pubsub topics create gmail-inbox
+   gcloud pubsub topics add-iam-policy-binding gmail-inbox --role=roles/pubsub.publisher \
+       --member=serviceAccount:gmail-api-push@system.gserviceaccount.com
+   gcloud pubsub subscriptions create quillbox-mac --topic=gmail-inbox \
+       --ack-deadline=10 --message-retention-duration=10m --expiration-period=never
+   ```
+
+   (`quillbox-mac` is left over from an earlier name.)
+
+Mail is stored in `~/Library/Application Support/mail-client`. Signing out in Lens deletes it.
+
+## Layout
+
+```
+app/         GPUI app: the line, the list, the reader, commands
+app/macos/   Info.plist, icon, bundle script
+mail-core/   Gmail, sync and SQLite, no UI. examples/fake_gmail.rs is a stand-in server
+site/        lens.apps.balaj.me (Cloudflare Worker)
+```
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`.github/workflows/ci.yml` runs them on every push. `site-deploy.yml` deploys `site/` from `main` once
+the repository has the variables `CLOUDFLARE_CI_ENABLED=true` and `CLOUDFLARE_ACCOUNT_ID`, and the
+secret `CLOUDFLARE_API_TOKEN`.
+
+## License
+
+[MIT](LICENSE). Not affiliated with Google. Gmail is a trademark of Google LLC.

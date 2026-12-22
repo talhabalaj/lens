@@ -1,0 +1,248 @@
+//! Copies the list of the newest messages in each inbox tab, then follows Gmail's change history. The
+//! messages themselves come later, from `bodies`, so that a slow line shows the inbox soon.
+
+use std::collections::HashSet;
+
+use crate::{Result, gmail::Gmail, message::Message, store::Store};
+
+/// How much of each tab the first sync downloads. Counted per tab, so that a busy one does not
+/// leave the others almost empty.
+pub const RECENT: usize = 200;
+/// The parts of the inbox, by their names in Gmail's search. The first is the one to show first.
+const TABS: [&str; 5] = ["primary", "updates", "promotions", "social", "forums"];
+/// How far back to ask what is in the primary tab.
+const PRIMARY: usize = 500;
+/// Small, so that something shows up quickly.
+const FIRST_BATCH: usize = 25;
+/// Google advises against more calls than this in one request.
+const BATCH: usize = 50;
+
+const HISTORY: &str = "history";
+const COMPLETE: &str = "complete";
+/// How many more times to ask what is in the primary tab. Twice after a change, because Gmail's
+/// search can be a moment behind.
+const ASK_PRIMARY: &str = "ask_primary";
+
+/// What a sync did.
+#[derive(Default)]
+pub struct Outcome {
+    pub changed: bool,
+    /// Unread mail that arrived since the last sync.
+    pub new: Vec<Message>,
+}
+
+/// Calls `progress` with how many of how many messages of a first sync are in.
+pub fn sync(gmail: &Gmail, store: &mut Store, progress: &dyn Fn(usize, usize)) -> Result<Outcome> {
+    let mut started_over = false;
+    loop {
+        let first = store.meta(COMPLETE)?.is_none();
+        if first {
+            full(gmail, store, progress)?;
+        }
+        match follow(gmail, store)? {
+            Some(mut outcome) => {
+                // Not worth failing for: the mail is here, and the next sync asks again.
+                outcome.changed |= sort_primary(gmail, store).unwrap_or(false);
+                if first {
+                    outcome.changed = true;
+                    outcome.new.clear();
+                }
+                return Ok(outcome);
+            }
+            // Gmail has forgotten our place in its history.
+            None if !started_over => {
+                started_over = true;
+                store.mark_all_stale()?;
+                store.clear_meta(HISTORY)?;
+                store.clear_meta(COMPLETE)?;
+            }
+            None => return Ok(Outcome::default()),
+        }
+    }
+}
+
+/// Asks which mail is in the primary tab, if that may have changed.
+fn sort_primary(gmail: &Gmail, store: &mut Store) -> Result<bool> {
+    let left: u32 = store
+        .meta(ASK_PRIMARY)?
+        .and_then(|left| left.parse().ok())
+        .unwrap_or_default();
+    if left == 0 {
+        return Ok(false);
+    }
+    let (ids, all) = newest(gmail, TABS[0], PRIMARY)?;
+    let moved = store.set_primary(&ids, all)?;
+    store.set_meta(ASK_PRIMARY, &(left - 1).to_string())?;
+    Ok(moved)
+}
+
+/// The newest mail in a tab, and whether that is all of it.
+fn newest(gmail: &Gmail, tab: &str, most: usize) -> Result<(Vec<String>, bool)> {
+    let mut ids = vec![];
+    let mut page = None;
+    loop {
+        let list = gmail.tab(tab, most - ids.len(), page.as_deref())?;
+        ids.extend(list.messages.into_iter().map(|message| message.id));
+        page = list.next_page_token;
+        if page.is_none() || ids.len() >= most {
+            return Ok((ids, page.is_none()));
+        }
+    }
+}
+
+/// Lists the newest messages. Picks up where it stopped if the app was closed halfway.
+fn full(gmail: &Gmail, store: &mut Store, progress: &dyn Fn(usize, usize)) -> Result<()> {
+    // Saved before the download, so that whatever changes meanwhile is caught up on after.
+    if store.meta(HISTORY)?.is_none() {
+        let profile = gmail.profile()?;
+        store.set_meta("account", &profile.email_address)?;
+        store.set_meta(HISTORY, &profile.history_id)?;
+    }
+
+    // At the same time, which matters on a slow line.
+    let tabs = std::thread::scope(|scope| {
+        TABS.map(|tab| scope.spawn(move || newest(gmail, tab, RECENT)))
+            .map(|list| list.join().expect("listing a tab panicked"))
+    });
+    let mut primary = None;
+    let mut ids: Vec<String> = vec![];
+    let mut listed = HashSet::new();
+    for tab in tabs {
+        let tab = tab?;
+        let new = tab.0.iter().filter(|id| listed.insert((*id).clone()));
+        ids.extend(new.cloned());
+        primary.get_or_insert(tab);
+    }
+    let (primary, all) = primary.expect("there are tabs");
+
+    let total = ids.len();
+    let mut missing = vec![];
+    for id in ids {
+        if !store.is_current(&id)? {
+            missing.push(id);
+        }
+    }
+    store.set_primary(&primary, all)?;
+    let mut done = total - missing.len();
+    progress(done, total);
+    let (first, rest) = missing.split_at(missing.len().min(FIRST_BATCH));
+    for batch in std::iter::once(first).chain(rest.chunks(BATCH)) {
+        save(gmail, store, &gmail.summaries(batch)?)?;
+        store.set_primary(&primary, all)?;
+        done += batch.len();
+        progress(done, total);
+    }
+    store.delete_stale()?;
+    store.set_meta(ASK_PRIMARY, "1")?;
+    store.set_meta(COMPLETE, "1")
+}
+
+/// Applies what happened since the last sync. `None` if Gmail no longer knows.
+fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
+    let since = store.meta(HISTORY)?.unwrap_or_default();
+    let mut history = vec![];
+    let mut page = None;
+    let latest = loop {
+        let Some(answer) = gmail.history(&since, page.as_deref())? else {
+            return Ok(None);
+        };
+        history.extend(answer.history);
+        page = answer.next_page_token;
+        if page.is_none() {
+            break answer.history_id;
+        }
+    };
+
+    let mut outcome = Outcome {
+        changed: !history.is_empty(),
+        new: vec![],
+    };
+    // Not here yet, but perhaps in the inbox now.
+    let mut unknown: Vec<String> = vec![];
+    let mut labels = vec![];
+    for entry in history {
+        for change in entry.messages_added {
+            if !store.is_current(&change.message.id)? && !unknown.contains(&change.message.id) {
+                unknown.push(change.message.id);
+            }
+        }
+        for change in entry.labels_added {
+            if store.is_current(&change.message.id)? {
+                store.add_labels(&change.message.id, &change.label_ids)?;
+                labels.extend(change.label_ids);
+            } else if change.label_ids.iter().any(|label| label == "INBOX")
+                && !unknown.contains(&change.message.id)
+            {
+                unknown.push(change.message.id);
+            }
+        }
+        for change in entry.labels_removed {
+            store.remove_labels(&change.message.id, &change.label_ids)?;
+        }
+        for change in entry.messages_deleted {
+            store.delete(&change.message.id)?;
+            unknown.retain(|id| *id != change.message.id);
+        }
+    }
+    learn_labels(gmail, store, &labels)?;
+    for batch in unknown.chunks(BATCH) {
+        let mut messages = gmail.summaries(batch)?;
+        // Answers sent from elsewhere belong to the conversations that are here.
+        let mut wanted = vec![];
+        for message in messages.drain(..) {
+            if has(&message, "INBOX") || store.has_thread(&message.thread_id)? {
+                wanted.push(message);
+            }
+        }
+        save(gmail, store, &wanted)?;
+        messages = wanted;
+        messages.retain(|message| has(message, "INBOX") && has(message, "UNREAD"));
+        outcome.new.extend(messages);
+    }
+    if outcome.changed {
+        store.set_meta(ASK_PRIMARY, "2")?;
+    }
+    // Last, so that a failure above repeats the work instead of skipping it.
+    store.set_meta(HISTORY, &latest)?;
+    Ok(Some(outcome))
+}
+
+fn has(message: &Message, label: &str) -> bool {
+    message.labels.iter().any(|id| id == label)
+}
+
+/// Gets the rest of some conversations in the inbox: what was sent from here or archived.
+/// Tells whether there was more. `None` if they are all complete.
+pub fn complete_threads(gmail: &Gmail, store: &mut Store, limit: usize) -> Result<Option<bool>> {
+    let ids = store.partial_threads(limit)?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let messages = gmail.threads(&ids)?;
+    let mut more = false;
+    for message in &messages {
+        more |= !store.is_current(&message.id)?;
+    }
+    save(gmail, store, &messages)?;
+    store.set_whole(&ids)?;
+    Ok(Some(more))
+}
+
+fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
+    let labels: Vec<_> = messages
+        .iter()
+        .flat_map(|message| message.labels.iter().cloned())
+        .collect();
+    learn_labels(gmail, store, &labels)?;
+    store.save(messages)
+}
+
+/// Asks for the names of the user's labels, but only when there is a new one.
+fn learn_labels(gmail: &Gmail, store: &mut Store, labels: &[String]) -> Result<()> {
+    for label in labels.iter().filter(|label| label.starts_with("Label_")) {
+        if !store.knows_label(label)? {
+            return store.set_label_names(&gmail.labels()?);
+        }
+    }
+    Ok(())
+}

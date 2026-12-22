@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8"><title>hostile</title>
+<style>@import url("{{ORIGIN}}/import.css");@font-face{font-family:probe;src:url("{{ORIGIN}}/font.woff2")}
+body{margin:0;padding:28px 32px;font:15px/1.6 -apple-system,sans-serif;color:#222;background:#fff}
+#bg{height:20px;background:url("{{ORIGIN}}/css-bg.png")}#ff{font-family:probe}
+#status{padding:14px;border-radius:6px;background:#d8f3dc}</style>
+<link rel="stylesheet" href="{{ORIGIN}}/link.css"><link rel="prefetch" href="{{ORIGIN}}/prefetch"><link rel="preconnect" href="{{ORIGIN}}">
+<meta http-equiv="refresh" content="1;url={{ORIGIN}}/meta-refresh"></head>
+<body onload="new Image().src='{{ORIGIN}}/js-onload'"><h2>You have won a parcel</h2>
+<p id="status">SCRIPT DID NOT RUN</p>
+<script>document.getElementById("status").textContent="SCRIPT RAN";document.getElementById("status").style.background="#ffb3b3";new Image().src="{{ORIGIN}}/js-inline";fetch("{{ORIGIN}}/js-fetch").catch(()=>{});</script>
+<script src="{{ORIGIN}}/external.js"></script>
+<p>Remote image: <img src="{{ORIGIN}}/pixel.png" width="120" height="60" alt="[remote image blocked]" onerror="new Image().src='{{ORIGIN}}/js-onerror'"></p>
+<picture><source srcset="{{ORIGIN}}/srcset.png"><img src="{{ORIGIN}}/picture.png" alt="[picture blocked]"></picture>
+<p>Inline (data:) image, should show: <img alt="inline missing" width="60" height="60" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCI+PGNpcmNsZSBjeD0iMzAiIGN5PSIzMCIgcj0iMjgiIGZpbGw9IiMyYTlkOGYiLz48L3N2Zz4="></p>
+<div id="bg"></div><p id="ff">Text in a remote font.</p>
+<iframe src="{{ORIGIN}}/iframe" width="200" height="40"></iframe><video poster="{{ORIGIN}}/poster.png" src="{{ORIGIN}}/video.mp4" width="100" height="40" autoplay muted></video>
+<object data="{{ORIGIN}}/object" width="50" height="20"></object><svg width="50" height="20"><image href="{{ORIGIN}}/svg-image.png" width="50" height="20"/></svg>
+<p><a href="{{ORIGIN}}/link-click">A link</a></p>
+<form action="{{ORIGIN}}/form-submit"><button>Submit form</button></form>
+<svg width="1" height="1" onload="new Image().src='{{ORIGIN}}/js-svg-onload'"></svg></body></html>

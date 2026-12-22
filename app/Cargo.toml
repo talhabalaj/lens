@@ -1,0 +1,27 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gpui-kit.workspace = true
+gpui-webview.workspace = true
+wry.workspace = true
+mail-core = { path = "../mail-core" }
+async-channel = "2.5.0"
+jiff = "1.1.1"
+
+# What GPUI does not wrap: the notification permission, and scrolling inside the page. The
+# versions are the ones GPUI already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "block2", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
+objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
+
+[features]
+# Lets a script drive the window in debug builds, without taking focus. See `gpui_kit::driver`.
+driver = ["gpui-kit/driver"]

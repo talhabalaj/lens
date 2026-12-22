@@ -1,0 +1,509 @@
+//! Runs login and sync on a thread of its own, and tells the app what happens.
+
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
+    time::{Duration, Instant},
+};
+
+use crate::{
+    Client, Error, Result, Store,
+    gmail::{self, Endpoints, Gmail},
+    oauth::Login,
+    session::Session,
+    sync,
+};
+
+/// How often to ask Gmail for changes when it can and cannot tell us about them itself.
+const POLL_WITH_PUSH: Duration = Duration::from_secs(300);
+const POLL: Duration = Duration::from_secs(20);
+/// Gmail stops reporting changes after seven days unless it is asked again.
+const WATCH_AGAIN: Duration = Duration::from_secs(24 * 3600);
+
+/// Google does this on its own, weekly while the app is in testing.
+const LOGIN_ENDED: &str = "Google ended the login. Sign in again to get new mail";
+const KEYCHAIN_SERVICE: &str = "mail-client";
+const KEYCHAIN_ENTRY: &str = "google-login";
+
+/// Where the login is kept between runs.
+pub enum TokenStore {
+    Keychain,
+    /// For tests.
+    Memory(Mutex<Option<String>>),
+}
+
+impl TokenStore {
+    fn entry() -> Result<keyring::v1::Entry> {
+        keyring::v1::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ENTRY).map_err(keychain)
+    }
+
+    fn load(&self) -> Result<Option<String>> {
+        match self {
+            Self::Memory(token) => Ok(token.lock().unwrap().clone()),
+            Self::Keychain => match Self::entry()?.get_password() {
+                Ok(token) => Ok(Some(token)),
+                Err(keyring::v1::Error::NoEntry) => Ok(None),
+                Err(error) => Err(keychain(error)),
+            },
+        }
+    }
+
+    fn save(&self, token: &str) -> Result<()> {
+        match self {
+            Self::Memory(saved) => {
+                *saved.lock().unwrap() = Some(token.into());
+                Ok(())
+            }
+            Self::Keychain => Self::entry()?.set_password(token).map_err(keychain),
+        }
+    }
+
+    fn delete(&self) -> Result<()> {
+        match self {
+            Self::Memory(token) => {
+                *token.lock().unwrap() = None;
+                Ok(())
+            }
+            Self::Keychain => match Self::entry()?.delete_credential() {
+                Ok(()) | Err(keyring::v1::Error::NoEntry) => Ok(()),
+                Err(error) => Err(keychain(error)),
+            },
+        }
+    }
+}
+
+fn keychain(error: keyring::v1::Error) -> Error {
+    Error::Other(format!("Keychain: {error}"))
+}
+
+pub struct Config {
+    pub client: Client,
+    pub database: PathBuf,
+    pub tokens: TokenStore,
+    endpoints: Endpoints,
+    backoff: Duration,
+    /// The first wait before trying a failed sync again; doubles up to a minute.
+    retry: Duration,
+}
+
+impl Config {
+    pub fn new(client: Client, database: PathBuf) -> Self {
+        Self {
+            client,
+            database,
+            tokens: TokenStore::Keychain,
+            endpoints: Endpoints::google(),
+            backoff: Duration::from_secs(1),
+            retry: Duration::from_secs(5),
+        }
+    }
+
+    /// Talks to a fake Gmail and never touches the keychain.
+    pub fn fake(origin: &str, database: PathBuf, token: Option<&str>) -> Self {
+        Self {
+            client: Client {
+                client_id: "fake-client".into(),
+                client_secret: "fake-secret".into(),
+                project_id: "fake-project".into(),
+            },
+            database,
+            tokens: TokenStore::Memory(Mutex::new(token.map(Into::into))),
+            endpoints: Endpoints::at(origin),
+            backoff: Duration::from_millis(5),
+            retry: Duration::from_millis(200),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Starting,
+    /// `note` says why, when it was not the user's choice.
+    SignedOut {
+        note: Option<String>,
+    },
+    WaitingForBrowser,
+    Syncing {
+        done: usize,
+        total: usize,
+    },
+    UpToDate,
+    /// The last sync failed. It is tried again on its own.
+    Failed(String),
+}
+
+pub enum Event {
+    Status(Status),
+    /// The inbox in the database is different now.
+    MailChanged,
+    /// The text of these messages is here now, as HTML if `true`.
+    BodiesArrived(Vec<(String, bool)>),
+    /// Unread mail arrived, newest last. Not sent for what a first sync finds.
+    NewMail(Vec<NewMail>),
+    /// Show this page in the system browser.
+    OpenUrl(String),
+}
+
+pub struct NewMail {
+    pub id: String,
+    pub sender: String,
+    pub subject: String,
+    pub snippet: String,
+}
+
+enum Request {
+    /// Tell Gmail what was read here.
+    SendRead,
+    Stop,
+    SignIn,
+    SignOut,
+    Sync,
+}
+
+/// Stops when dropped, after what it is doing.
+pub struct Engine {
+    requests: Sender<Request>,
+    wanted: Wanted,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Request::Stop);
+    }
+}
+
+impl Engine {
+    pub fn start(config: Config, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let (requests, inbox) = channel();
+        let on_event = Arc::new(on_event);
+        let again = requests.clone();
+        let wanted = Wanted::default();
+        let worker_wanted = wanted.clone();
+        std::thread::Builder::new()
+            .name("mail-sync".into())
+            .spawn(move || match Store::open(&config.database) {
+                Ok(store) => Worker::new(config, store, on_event, again, worker_wanted).run(&inbox),
+                Err(error) => on_event(Event::Status(Status::Failed(error.to_string()))),
+            })
+            .expect("failed to start the sync thread");
+        Self { requests, wanted }
+    }
+
+    /// Also restarts a sign-in that is already waiting for the browser.
+    pub fn sign_in(&self) {
+        let _ = self.requests.send(Request::SignIn);
+    }
+
+    /// Forgets the login and deletes the local copy of the mail.
+    pub fn sign_out(&self) {
+        let _ = self.requests.send(Request::SignOut);
+    }
+
+    pub fn sync(&self) {
+        let _ = self.requests.send(Request::Sync);
+    }
+
+    /// Tells Gmail about messages marked read in the store.
+    pub fn send_read(&self) {
+        let _ = self.requests.send(Request::SendRead);
+    }
+
+    /// Downloads the text of these messages next, because the user is looking at them.
+    pub fn want_bodies(&self, ids: Vec<String>) {
+        // Not a request to the worker, which may be busy with a sync.
+        if let Some(wanted) = &*self.wanted.lock().unwrap() {
+            let _ = wanted.send(ids);
+        }
+    }
+}
+
+/// Takes the ids of messages to download first, while signed in.
+type Wanted = Arc<Mutex<Option<Sender<Vec<String>>>>>;
+
+struct Worker {
+    config: Config,
+    store: Store,
+    agent: ureq::Agent,
+    session: Option<Session>,
+    on_event: Arc<dyn Fn(Event) + Send + Sync>,
+    /// For the push thread, to ask for a sync.
+    requests: Sender<Request>,
+    wanted: Wanted,
+    watched: Option<Instant>,
+    failures: u32,
+}
+
+impl Worker {
+    fn new(
+        config: Config,
+        store: Store,
+        on_event: Arc<dyn Fn(Event) + Send + Sync>,
+        requests: Sender<Request>,
+        wanted: Wanted,
+    ) -> Self {
+        Self {
+            config,
+            store,
+            agent: gmail::agent(),
+            session: None,
+            on_event,
+            requests,
+            wanted,
+            watched: None,
+            failures: 0,
+        }
+    }
+
+    fn status(&self, status: Status) {
+        (self.on_event)(Event::Status(status));
+    }
+
+    fn run(mut self, requests: &Receiver<Request>) {
+        match self.config.tokens.load() {
+            Ok(Some(token)) => self.connect(self.gmail(token)),
+            Ok(None) => self.status(Status::SignedOut { note: None }),
+            Err(error) => self.status(Status::SignedOut {
+                note: Some(error.to_string()),
+            }),
+        }
+        let mut waiting: VecDeque<_> = self.session.iter().map(|_| Request::Sync).collect();
+        loop {
+            let request = match waiting.pop_front() {
+                Some(request) => request,
+                None => match requests.recv_timeout(self.pause()) {
+                    Ok(request) => request,
+                    Err(RecvTimeoutError::Timeout) => Request::Sync,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+            };
+            match request {
+                Request::Sync => {
+                    // One look at Gmail answers everyone who asked for it by now.
+                    waiting.extend(requests.try_iter());
+                    waiting.retain(|request| !matches!(request, Request::Sync));
+                    self.sync();
+                }
+                Request::SendRead => {
+                    self.send_read();
+                }
+                Request::SignOut => self.sign_out(),
+                Request::SignIn => waiting.extend(self.sign_in(requests)),
+                Request::Stop => return,
+            }
+        }
+    }
+
+    /// How long to leave Gmail alone if nobody asks for anything.
+    fn pause(&self) -> Duration {
+        if self.failures > 0 {
+            let wait = self.config.retry * 2u32.pow(self.failures.min(5) - 1);
+            return wait.min(Duration::from_secs(60));
+        }
+        match &self.session {
+            Some(session) if session.is_pushed() => POLL_WITH_PUSH,
+            _ => POLL,
+        }
+    }
+
+    fn gmail(&self, refresh_token: String) -> Gmail {
+        Gmail::new(
+            self.agent.clone(),
+            self.config.endpoints.clone(),
+            self.config.client.clone(),
+            refresh_token,
+            self.config.backoff,
+        )
+    }
+
+    fn connect(&mut self, gmail: Gmail) {
+        self.watched = None;
+        let session = Session::start(
+            gmail,
+            self.config.database.clone(),
+            // A minute, because Gmail's limits are for each minute.
+            self.config.backoff * 60,
+            self.on_event.clone(),
+        );
+        *self.wanted.lock().unwrap() = Some(session.wanted.clone());
+        self.session = Some(session);
+    }
+
+    fn disconnect(&mut self) {
+        self.session = None;
+        *self.wanted.lock().unwrap() = None;
+    }
+
+    /// Mail stays readable, and signing in again carries on from here.
+    fn end_login(&mut self, note: &str) {
+        self.disconnect();
+        self.failures = 0;
+        let _ = self.config.tokens.delete();
+        self.status(Status::SignedOut {
+            note: Some(note.into()),
+        });
+    }
+
+    /// What does not get through now goes with the next sync.
+    fn send_read(&mut self) {
+        let Some(session) = &self.session else { return };
+        let ids = self.store.read_here().unwrap_or_default();
+        // The most that Gmail takes at once.
+        for ids in ids.chunks(1000) {
+            match session.gmail.mark_read(ids) {
+                Ok(()) => {
+                    let _ = self.store.forget_read_here(ids);
+                }
+                Err(Error::SignedOut) => return self.end_login(LOGIN_ENDED),
+                // A login from before the app asked for this permission.
+                Err(Error::Gmail {
+                    status: 403,
+                    message,
+                }) if message.contains("insufficientPermissions") => {
+                    return self.end_login("Sign in again so opened mail is marked read in Gmail");
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn sync(&mut self) {
+        self.send_read();
+        let Some(session) = &self.session else { return };
+        let on_event = &self.on_event;
+        let result = sync::sync(&session.gmail, &mut self.store, &|done, total| {
+            on_event(Event::Status(Status::Syncing { done, total }));
+            on_event(Event::MailChanged);
+        });
+        match result {
+            Ok(outcome) => {
+                self.failures = 0;
+                if outcome.changed {
+                    on_event(Event::MailChanged);
+                }
+                if !outcome.new.is_empty() {
+                    let new = outcome.new.into_iter().map(|message| NewMail {
+                        id: message.id,
+                        sender: message.sender,
+                        subject: message.subject,
+                        snippet: message.snippet,
+                    });
+                    on_event(Event::NewMail(new.collect()));
+                }
+                session.prefetch();
+                self.status(Status::UpToDate);
+                self.watch();
+            }
+            Err(Error::SignedOut) => self.end_login(LOGIN_ENDED),
+            Err(error) => {
+                self.failures += 1;
+                self.status(Status::Failed(error.to_string()));
+            }
+        }
+    }
+
+    /// Has Gmail tell us about changes. If it will not, polling still works.
+    fn watch(&mut self) {
+        let Some(session) = &self.session else { return };
+        if self.watched.is_some_and(|at| at.elapsed() < WATCH_AGAIN) {
+            return;
+        }
+        let first = self.watched.is_none();
+        let result = session.gmail.watch();
+        if matches!(result, Err(Error::Network(_))) {
+            return;
+        }
+        self.watched = Some(Instant::now());
+        if result.is_ok() && first {
+            let requests = self.requests.clone();
+            session.listen(self.config.retry, move || {
+                let _ = requests.send(Request::Sync);
+            });
+        }
+    }
+
+    fn sign_out(&mut self) {
+        if let Ok(Some(token)) = self.config.tokens.load() {
+            gmail::revoke(&self.agent, &self.config.endpoints, &token);
+        }
+        self.disconnect();
+        self.failures = 0;
+        let result = self.config.tokens.delete().and(self.store.clear());
+        (self.on_event)(Event::MailChanged);
+        self.status(Status::SignedOut {
+            note: result.err().map(|error| error.to_string()),
+        });
+    }
+
+    /// Returns what to do next.
+    fn sign_in(&mut self, requests: &Receiver<Request>) -> Vec<Request> {
+        self.disconnect();
+        let interrupted = Mutex::new(None);
+        match self.log_in(requests, &interrupted) {
+            Ok(true) => {
+                // Asking for the page again is moot now, and would end this login.
+                let mut next: Vec<_> = requests.try_iter().collect();
+                next.retain(|request| {
+                    !matches!(request, Request::SignIn | Request::Sync | Request::SendRead)
+                });
+                next.push(Request::Sync);
+                next
+            }
+            Ok(false) => Vec::from_iter(interrupted.into_inner().unwrap()),
+            Err(error) => {
+                self.status(Status::SignedOut {
+                    note: Some(error.to_string()),
+                });
+                vec![]
+            }
+        }
+    }
+
+    fn log_in(
+        &mut self,
+        requests: &Receiver<Request>,
+        interrupted: &Mutex<Option<Request>>,
+    ) -> Result<bool> {
+        let login = Login::start(&self.config.client, &self.config.endpoints.auth)?;
+        self.status(Status::WaitingForBrowser);
+        (self.on_event)(Event::OpenUrl(login.url.clone()));
+        let code = login.wait(|| match requests.try_recv() {
+            Ok(Request::Sync | Request::SendRead) | Err(std::sync::mpsc::TryRecvError::Empty) => {
+                false
+            }
+            Ok(request) => {
+                *interrupted.lock().unwrap() = Some(request);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+        })?;
+        let Some(code) = code else { return Ok(false) };
+        self.status(Status::Starting);
+        let token = gmail::finish_login(
+            &self.agent,
+            &self.config.endpoints,
+            &self.config.client,
+            &login,
+            &code,
+        )
+        .map_err(|error| match error {
+            Error::SignedOut => {
+                Error::Other("Google did not accept the sign-in. Try again.".into())
+            }
+            other => other,
+        })?;
+        let gmail = self.gmail(token.clone());
+        // Never mix two mailboxes in one database.
+        let account = gmail.profile()?.email_address;
+        if self.store.account()?.is_some_and(|known| known != account) {
+            self.store.clear()?;
+            (self.on_event)(Event::MailChanged);
+        }
+        self.config.tokens.save(&token)?;
+        self.connect(gmail);
+        Ok(true)
+    }
+}

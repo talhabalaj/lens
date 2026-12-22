@@ -1,0 +1,149 @@
+//! Serves a made-up mailbox for trying the app without a Google account:
+//!
+//!     cargo run -p mail-core --example fake_gmail 8765
+//!     MAIL_FAKE_GMAIL=http://127.0.0.1:8765 MAIL_FAKE_DATABASE=/tmp/fake/mail.db cargo run
+//!
+//! The app prints the login page's address instead of opening it. Enter adds a new message.
+
+#[allow(dead_code)]
+#[path = "../tests/fake/mod.rs"]
+mod fake;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fake::{Fake, Line, message};
+
+type Sample = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    Option<&'static str>,
+    &'static str,
+);
+
+const SAMPLES: &[Sample] = &[
+    (
+        "Priya Shah <priya@northlight.example>",
+        "Room booked for Thursday",
+        &["INBOX", "UNREAD"],
+        None,
+        "Hi,\r\n\r\nThe room is booked for 10:30 & it's ours until noon.\r\n\r\nhttps://northlight.example/rooms/a-very-long-address-that-has-no-place-to-break-0123456789012345678901234567890123456789\r\n\r\nPriya",
+    ),
+    (
+        "\"Rivera, Tomás\" <tomas@rivera.example>",
+        "Dinner on the 27th?",
+        &["INBOX", "STARRED", "Label_1"],
+        Some(
+            "<div dir=ltr>Eight of us so far.<div><br></div><div>Bring nothing except an opinion about <b>dessert</b>.</div></div>",
+        ),
+        "Eight of us so far. Bring nothing except an opinion about dessert.",
+    ),
+    (
+        "Fieldnotes <letters@fieldnotes.example>",
+        "Letters from the quiet season",
+        &["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"],
+        Some(include_str!("../../app/fixtures/newsletter.html")),
+        "Slow gardens, tide tables, and three night trains.",
+    ),
+    (
+        "Eastside Power <billing@eastside.example>",
+        "Your meter reading is in",
+        &["INBOX", "CATEGORY_UPDATES", "Label_1"],
+        Some(
+            "<table width=600><tr><td><h2>Reading received</h2><p>We have recorded 41,207 kWh.</td></tr></table>",
+        ),
+        "We have recorded 41,207 kWh.",
+    ),
+    (
+        "Harbour Climbing <club@harbour.example>",
+        "Closed on the 25th and 26th",
+        &["INBOX", "CATEGORY_SOCIAL"],
+        None,
+        "The wall is closed on both days.",
+    ),
+];
+
+fn sample(ix: usize, date: i64) -> serde_json::Value {
+    let (from, subject, labels, html, text) = SAMPLES[ix % SAMPLES.len()];
+    message(&format!("f{ix}"), date, from, subject, labels, html, text)
+}
+
+/// Two conversations: one with an answer of the user's and an archived message, and one with
+/// more messages than are shown at first.
+fn conversations(now: i64) -> Vec<serde_json::Value> {
+    let hour = 3_600_000;
+    let part = |id: &str, thread: &str, hours: i64, from: &str, labels: &[&str], html| {
+        let text = format!("Message {id} of this conversation.\n\nIt has two paragraphs.");
+        let subject = format!("About the {thread}");
+        let mut message = message(id, now - hours * hour, from, &subject, labels, html, &text);
+        message["threadId"] = thread.into();
+        message
+    };
+    let (kofi, priya) = (
+        "Kofi Mensah <kofi@x.example>",
+        "Priya Raman <priya@x.example>",
+    );
+    let me = "Me <me@personal.example>";
+    let html = Some("<div style='padding:20px'><h2>Agenda</h2><p>An HTML message.</div>");
+    let mut found = vec![
+        part("p1", "plan", 9, kofi, &[], None),
+        part("p2", "plan", 8, me, &["SENT"], None),
+        part("p3", "plan", 1, kofi, &["INBOX", "UNREAD"], html),
+        part("p4", "plan", 0, priya, &["INBOX", "UNREAD"], None),
+    ];
+    for ix in 0..8 {
+        let from = [kofi, priya, me][ix % 3];
+        let labels: &[&str] = if from == me { &["SENT"] } else { &["INBOX"] };
+        let html = html.filter(|_| ix % 2 == 1);
+        found.push(part(
+            &format!("q{ix}"),
+            "offer",
+            20 - ix as i64,
+            from,
+            labels,
+            html,
+        ));
+    }
+    found
+}
+
+fn main() {
+    let port = std::env::args().nth(1).map_or(0, |port| {
+        port.parse().expect("the argument is a port number")
+    });
+    // `fake_gmail PORT 600 6` is a line with 600 ms round trips and 6 kB per second.
+    let slow: Vec<u64> = std::env::args().skip(2).flat_map(|n| n.parse()).collect();
+    let now = || {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        now.as_millis() as i64
+    };
+    let fake = Fake::start(port);
+    let count = 300;
+    fake.state().messages = (0..count)
+        .rev()
+        .map(|ix| sample(ix, now() - ix as i64 * 2 * 3_600_000))
+        .chain(conversations(now()))
+        .collect();
+    if let [round_trip, kilobytes] = slow[..] {
+        fake.state().line = Some(Line {
+            round_trip: Duration::from_millis(round_trip),
+            bytes_per_second: kilobytes as usize * 1000,
+        });
+    }
+    println!("{}", fake.origin);
+    let mut next = count;
+    loop {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+            // Without a terminal, serve until stopped.
+            std::thread::park();
+        }
+        // Every other one is an answer in the first conversation.
+        let mut new = sample(next, now());
+        if next % 2 == 0 {
+            new["threadId"] = "plan".into();
+        }
+        fake.deliver(new);
+        next += 1;
+    }
+}

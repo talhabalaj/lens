@@ -1,0 +1,505 @@
+//! A small stand-in for Gmail and Google's login, on localhost. All mail in it is made up.
+
+use std::{
+    collections::HashMap,
+    io::{BufRead as _, BufReader, Read as _, Write as _},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use base64::{Engine as _, prelude::*};
+use flate2::{Compression, write::GzEncoder};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use url::Url;
+
+pub const REFRESH: &str = "refresh-1";
+
+#[derive(Default)]
+pub struct State {
+    pub account: String,
+    /// Oldest first.
+    pub messages: Vec<Value>,
+    pub history: Vec<Value>,
+    /// History before this is forgotten.
+    pub oldest_history: usize,
+    pub login_valid: bool,
+    pub scope: String,
+    /// Refuse this many API calls with a rate limit first.
+    pub rate_limited: usize,
+    /// The same, for conversations only.
+    pub threads_limited: usize,
+    /// Only the current one works; changing it makes clients refresh.
+    pub access: String,
+    pub calls: HashMap<String, usize>,
+    /// Pretends that the network is this slow.
+    pub line: Option<Line>,
+    /// Bytes sent to the client.
+    pub sent: usize,
+    pub watched: bool,
+    /// Pushes that wait for the client.
+    pub pushes: usize,
+    /// Refuse to change mail, like for a login without permission.
+    pub read_only: bool,
+    /// Refuse to push, like for a login without permission.
+    pub no_push: bool,
+    challenge: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Line {
+    pub round_trip: Duration,
+    pub bytes_per_second: usize,
+}
+
+#[derive(Clone)]
+pub struct Fake {
+    pub origin: String,
+    state: Arc<Mutex<State>>,
+    pushed: Arc<Condvar>,
+    /// All downloads share one line.
+    wire: Arc<Mutex<()>>,
+}
+
+impl Fake {
+    pub fn start(port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let fake = Self {
+            origin: format!("http://{}", listener.local_addr().unwrap()),
+            state: Arc::new(Mutex::new(State {
+                account: "me@personal.example".into(),
+                login_valid: true,
+                scope: "https://www.googleapis.com/auth/gmail.modify".into(),
+                access: "access-1".into(),
+                ..Default::default()
+            })),
+            pushed: Default::default(),
+            wire: Default::default(),
+        };
+        let server = fake.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let server = server.clone();
+                std::thread::spawn(move || server.serve(stream));
+            }
+        });
+        fake
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    /// New mail, announced like Gmail does.
+    pub fn deliver(&self, message: Value) {
+        let mut state = self.state();
+        state.add(message);
+        if state.watched {
+            state.pushes += 1;
+            self.pushed.notify_all();
+        }
+    }
+
+    /// Waits for a push for up to a second; Google waits longer.
+    fn pull(&self) -> Value {
+        let state = self.state();
+        let (mut state, _) = self
+            .pushed
+            .wait_timeout_while(state, Duration::from_secs(1), |state| state.pushes == 0)
+            .unwrap();
+        let received: Vec<_> = (0..state.pushes)
+            .map(|ix| json!({ "ackId": ix.to_string(), "message": {} }))
+            .collect();
+        state.pushes = 0;
+        match received.is_empty() {
+            true => json!({}),
+            false => json!({ "receivedMessages": received }),
+        }
+    }
+
+    fn batch(&self, body: &str, token: &str) -> String {
+        let mut answer = String::new();
+        for part in body.split("--mail-client-batch\r\n").skip(1) {
+            let id = part.split_once("Content-ID: <").unwrap().1;
+            let id = id.split_once('>').unwrap().0;
+            let path = part.split_once("GET ").unwrap().1.lines().next().unwrap();
+            let url = Url::parse(&self.origin).unwrap().join(path).unwrap();
+            let query = url.query_pairs().into_owned().collect();
+            let (status, content) = self.answer(url.path(), &query, &HashMap::new(), token);
+            answer += &format!(
+                "--batch_fake\r\nContent-Type: application/http\r\nContent-ID: <response-{id}>\r\n\r\n\
+                 HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\n\r\n{content}\r\n"
+            );
+        }
+        answer + "--batch_fake--\r\n"
+    }
+
+    fn send(&self, stream: &mut TcpStream, head: &str, body: &[u8]) -> Option<()> {
+        let line = self.state().line;
+        self.state().sent += body.len();
+        let head = format!("{head}Content-Length: {}\r\n\r\n", body.len());
+        let Some(line) = line else {
+            stream.write_all(head.as_bytes()).ok()?;
+            return stream.write_all(body).ok();
+        };
+        std::thread::sleep(line.round_trip);
+        stream.write_all(head.as_bytes()).ok()?;
+        for piece in body.chunks(1400) {
+            let _wire = self.wire.lock().unwrap();
+            std::thread::sleep(Duration::from_secs_f64(
+                piece.len() as f64 / line.bytes_per_second as f64,
+            ));
+            stream.write_all(piece).ok()?;
+        }
+        Some(())
+    }
+
+    fn serve(&self, stream: TcpStream) -> Option<()> {
+        let mut reader = BufReader::new(stream.try_clone().ok()?);
+        let mut stream = stream;
+        loop {
+            let mut first = String::new();
+            if reader.read_line(&mut first).ok()? == 0 {
+                return None;
+            }
+            let (mut length, mut token, mut gzip) = (0, String::new(), false);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).ok()?;
+                let line = line.trim();
+                if line.is_empty() {
+                    break;
+                }
+                let (name, value) = line.split_once(':')?;
+                match name.to_lowercase().as_str() {
+                    "content-length" => length = value.trim().parse().ok()?,
+                    "authorization" => token = value.trim().trim_start_matches("Bearer ").into(),
+                    // Google only compresses for clients that name gzip here.
+                    "user-agent" => gzip = value.contains("gzip"),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).ok()?;
+            let url = Url::parse(&self.origin)
+                .ok()?
+                .join(first.split(' ').nth(1)?)
+                .ok()?;
+            let pairs = |text: &str| -> HashMap<String, String> {
+                url::form_urlencoded::parse(text.as_bytes())
+                    .into_owned()
+                    .collect()
+            };
+            let query = pairs(url.query().unwrap_or_default());
+            if url.path() == "/auth" {
+                // Stands in for the person clicking "Allow".
+                self.state().challenge = query["code_challenge"].clone();
+                let back = format!(
+                    "{}/?state={}&code=good-code",
+                    query["redirect_uri"], query["state"]
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 302 Found\r\nLocation: {back}\r\nContent-Length: 0\r\n\r\n"
+                )
+                .ok()?;
+                continue;
+            }
+            let text = String::from_utf8_lossy(&body);
+            let authorized = token == self.state().access;
+            let mut kind = "application/json";
+            let (status, answer) = match url.path() {
+                "/batch" if authorized => {
+                    *self.state().calls.entry("/batch".into()).or_default() += 1;
+                    kind = "multipart/mixed; boundary=batch_fake";
+                    (200, self.batch(&text, &token))
+                }
+                "/me/messages/batchModify" if authorized && !self.state().read_only => {
+                    let change: Value = serde_json::from_str(&text).ok()?;
+                    let mut state = self.state();
+                    for id in change["ids"].as_array()? {
+                        state.mark_read(id.as_str()?);
+                    }
+                    (204, String::new())
+                }
+                path if path.ends_with(":pull") && authorized && !self.state().no_push => {
+                    (200, self.pull().to_string())
+                }
+                path => {
+                    let (status, answer) = self.answer(path, &query, &pairs(&text), &token);
+                    let answer = match status {
+                        204 => String::new(),
+                        _ => answer.to_string(),
+                    };
+                    (status, answer)
+                }
+            };
+            let mut head = format!("HTTP/1.1 {status} Status\r\nContent-Type: {kind}\r\n");
+            let mut answer = answer.into_bytes();
+            if gzip && !answer.is_empty() {
+                let mut packer = GzEncoder::new(vec![], Compression::default());
+                packer.write_all(&answer).ok()?;
+                answer = packer.finish().ok()?;
+                head += "Content-Encoding: gzip\r\n";
+            }
+            self.send(&mut stream, &head, &answer)?;
+        }
+    }
+
+    fn answer(
+        &self,
+        path: &str,
+        query: &HashMap<String, String>,
+        form: &HashMap<String, String>,
+        token: &str,
+    ) -> (u16, Value) {
+        let mut state = self.state();
+        *state.calls.entry(path.to_owned()).or_default() += 1;
+        let error = |status: u16, reason: &str| {
+            let errors = json!([{ "reason": reason }]);
+            (
+                status,
+                json!({ "error": { "message": reason, "errors": errors } }),
+            )
+        };
+        match path {
+            "/token" => {
+                let known = match form["grant_type"].as_str() {
+                    "refresh_token" => form["refresh_token"] == REFRESH && state.login_valid,
+                    _ => {
+                        let proof =
+                            BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&form["code_verifier"]));
+                        form["code"] == "good-code" && proof == state.challenge
+                    }
+                };
+                if !known {
+                    return (400, json!({ "error": "invalid_grant" }));
+                }
+                let answer = json!({
+                    "access_token": state.access, "refresh_token": REFRESH,
+                    "expires_in": 3599, "scope": state.scope,
+                });
+                return (200, answer);
+            }
+            "/revoke" => {
+                state.login_valid = false;
+                return (200, json!({}));
+            }
+            _ => {}
+        }
+        if token != state.access {
+            return error(401, "authError");
+        }
+        if state.rate_limited > 0 {
+            state.rate_limited -= 1;
+            return error(403, "rateLimitExceeded");
+        }
+        if path.contains("/threads/") && state.threads_limited > 0 {
+            state.threads_limited -= 1;
+            return error(403, "rateLimitExceeded");
+        }
+        if path.ends_with("/batchModify") {
+            return error(403, "insufficientPermissions");
+        }
+        if path.ends_with(":pull") {
+            return error(403, "forbidden");
+        }
+        if path.ends_with(":acknowledge") {
+            return (200, json!({}));
+        }
+        let number = |name: &str| query.get(name).and_then(|n| n.parse::<usize>().ok());
+        match path.strip_prefix("/me").unwrap_or(path) {
+            "/watch" => {
+                state.watched = true;
+                (200, json!({ "historyId": "1", "expiration": "1" }))
+            }
+            "/profile" => (
+                200,
+                json!({ "emailAddress": state.account, "historyId": state.history.len().to_string() }),
+            ),
+            "/labels" => (
+                200,
+                json!({ "labels": [
+                    { "id": "INBOX", "name": "INBOX", "type": "system" },
+                    { "id": "Label_1", "name": "Receipts", "type": "user" },
+                ]}),
+            ),
+            "/messages" => {
+                // Pages of 100 at most, to exercise paging.
+                let limit = number("maxResults").unwrap().min(100);
+                let from = number("pageToken").unwrap_or(0);
+                let inbox: Vec<_> = state
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter(|message| has_label(message, "INBOX"))
+                    .filter(|message| in_tab(message, &query["q"]))
+                    .map(|message| json!({ "id": message["id"] }))
+                    .collect();
+                let page: Vec<_> = inbox.iter().skip(from).take(limit).collect();
+                if page.is_empty() {
+                    // Gmail does this when none of the requested fields has a value.
+                    return (204, Value::Null);
+                }
+                let mut answer = json!({ "messages": page });
+                if from + limit < inbox.len() {
+                    answer["nextPageToken"] = (from + limit).to_string().into();
+                }
+                (200, answer)
+            }
+            "/history" => {
+                let since = number("startHistoryId").unwrap();
+                if since < state.oldest_history {
+                    return error(404, "notFound");
+                }
+                (
+                    200,
+                    json!({ "history": state.history[since..], "historyId": state.history.len().to_string() }),
+                )
+            }
+            path if path.starts_with("/threads/") => {
+                let id = path.trim_start_matches("/threads/");
+                let messages = state.messages.iter();
+                let found: Vec<_> = messages
+                    .filter(|message| message["threadId"] == id)
+                    .map(without_content)
+                    .collect();
+                match found.is_empty() {
+                    true => error(404, "notFound"),
+                    false => (200, json!({ "messages": found })),
+                }
+            }
+            path => match path.strip_prefix("/messages/").and_then(|id| {
+                state
+                    .messages
+                    .iter()
+                    .find(|message| message["id"] == id)
+                    .cloned()
+            }) {
+                Some(mut message) => {
+                    if query
+                        .get("format")
+                        .is_some_and(|format| format == "metadata")
+                    {
+                        message = without_content(&message);
+                    } else if query.contains_key("fields") {
+                        message["payload"]["headers"] = json!([]);
+                    }
+                    (200, message)
+                }
+                None => error(404, "notFound"),
+            },
+        }
+    }
+}
+
+/// What Gmail sends for `format=metadata`.
+fn without_content(message: &Value) -> Value {
+    let mut message = message.clone();
+    message["payload"]["parts"] = json!([]);
+    let headers = message["payload"]["headers"].as_array_mut().unwrap();
+    headers.retain(|header| header["name"] != "DKIM-Signature");
+    message
+}
+
+/// Like Gmail, puts mail in its primary tab for reasons that the labels do not show.
+fn in_tab(message: &Value, search: &str) -> bool {
+    let search = search.strip_prefix("in:inbox category:").unwrap();
+    let tab = search.trim_end_matches(" -category:primary");
+    let labeled = |tab: &str| has_label(message, &format!("CATEGORY_{}", tab.to_uppercase()));
+    let primary =
+        message["primary"] == true || !["updates", "promotions", "social"].into_iter().any(labeled);
+    match tab {
+        "primary" => primary,
+        tab => labeled(tab) && !(primary && search != tab),
+    }
+}
+
+fn has_label(message: &Value, label: &str) -> bool {
+    message["labelIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == label)
+}
+
+impl State {
+    pub fn add(&mut self, message: Value) {
+        self.history
+            .push(json!({ "messagesAdded": [{ "message": { "id": message["id"] } }] }));
+        self.messages.push(message);
+    }
+
+    pub fn delete(&mut self, id: &str) {
+        self.messages.retain(|message| message["id"] != id);
+        self.history
+            .push(json!({ "messagesDeleted": [{ "message": { "id": id } }] }));
+    }
+
+    fn mark_read(&mut self, id: &str) {
+        let Some(message) = self.messages.iter().find(|message| message["id"] == id) else {
+            return;
+        };
+        let mut labels: Vec<_> = message["labelIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|label| label.as_str().unwrap().to_owned())
+            .collect();
+        labels.retain(|label| label != "UNREAD");
+        let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+        self.relabel(id, &labels);
+    }
+
+    pub fn relabel(&mut self, id: &str, labels: &[&str]) {
+        let message = self
+            .messages
+            .iter_mut()
+            .find(|message| message["id"] == id)
+            .unwrap();
+        let before = std::mem::replace(&mut message["labelIds"], json!(labels));
+        let after = message["labelIds"].clone();
+        let missing_in = |all: &Value, other: &Value| -> Vec<Value> {
+            let other = other.as_array().unwrap();
+            let all = all.as_array().unwrap().iter();
+            all.filter(|label| !other.contains(label))
+                .cloned()
+                .collect()
+        };
+        let change = |labels| json!([{ "message": { "id": id }, "labelIds": labels }]);
+        self.history.push(json!({
+            "labelsRemoved": change(missing_in(&before, &after)),
+            "labelsAdded": change(missing_in(&after, &before)),
+        }));
+    }
+}
+
+/// `date` is in milliseconds since 1970.
+pub fn message(
+    id: &str,
+    date: i64,
+    from: &str,
+    subject: &str,
+    labels: &[&str],
+    html: Option<&str>,
+    text: &str,
+) -> Value {
+    let part = |kind: &str, content: &str| json!({ "mimeType": kind, "filename": "", "body": { "data": BASE64_URL_SAFE.encode(content) } });
+    let mut parts = vec![part("text/plain", text)];
+    parts.extend(html.map(|html| part("text/html", html)));
+    parts.push(json!({
+        "mimeType": "text/html", "filename": "report.html",
+        "body": { "size": 1_258_291, "data": BASE64_URL_SAFE.encode("ATTACHMENT") },
+    }));
+    json!({
+        "id": id, "threadId": id, "labelIds": labels, "internalDate": date.to_string(),
+        "snippet": text.replace('&', "&amp;").replace('\'', "&#39;").replace('\n', " "),
+        "payload": {
+            "mimeType": "multipart/mixed", "filename": "",
+            "headers": [{ "name": "From", "value": from }, { "name": "subject", "value": subject },
+                { "name": "To", "value": "Me <me@personal.example>, \"Shah, Bo\" <bo@x.example>" }],
+            "body": {}, "parts": parts,
+        },
+    })
+}

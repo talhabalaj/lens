@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eeeeec" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#151514" media="(prefers-color-scheme: dark)">
+<title>Lens: your inbox, one message in focus</title><meta name="description" content="A fast, keyboard-driven Gmail client for the Mac. Your mail stays on your Mac. Written in Rust, open source.">
+<meta property="og:title" content="Lens: your inbox, one message in focus"><meta property="og:description" content="A fast, keyboard-driven Gmail client for the Mac. Written in Rust, open source."><meta property="og:type" content="website"><meta property="og:url" content="https://lens.apps.balaj.me/"><meta property="og:image" content="https://lens.apps.balaj.me/images/app.webp">
+<link rel="canonical" href="https://lens.apps.balaj.me/"><link rel="icon" href="/icon.png" type="image/png"><link rel="stylesheet" href="/styles.css"><script type="module" src="/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header shell"><a class="wordmark" href="/" aria-label="Lens home"><img src="/icon.png" width="34" height="34" alt=""><span>Lens</span></a><nav aria-label="Main navigation"><a href="#features">Features</a><a href="#faq">FAQ</a><a href="https://github.com/talhabalaj/lens">GitHub</a></nav></header>
+<main id="main">
+<section class="hero" aria-labelledby="hero-title">
+<div class="lines above" aria-hidden="true">
+<p><b>Harbour Rail</b><span>Your seat for 14 January</span><time>16:10</time></p>
+<p class="new"><b>Tomás Rivera</b><span>Dinner on the 27th?</span><time>14:15</time></p>
+</div>
+<div class="band"><div class="shell">
+<h1 id="hero-title">Your inbox, one message in focus.</h1>
+<p class="lede">Lens is a fast Gmail client for the Mac, driven from the keyboard. Your mail is kept on your Mac, so it opens at once, even offline.</p>
+<div class="actions"><a class="button primary" href="https://github.com/talhabalaj/lens">Get the source</a><a class="button" href="#demo">Try it here</a></div>
+</div></div>
+<div class="lines below" aria-hidden="true">
+<p class="new"><b>Amara Okafor</b><span>Signed copy attached</span><time>13:52</time></p>
+<p><b>Mei Tanaka</b><span>Icons are in the shared folder</span><time>12:43</time></p>
+</div>
+<p class="notice shell" role="note"><strong>Early days.</strong> Lens is for reading so far. Opening links, archiving, search and replying are <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">next on the roadmap</a>. There is no download yet: you build it yourself.</p>
+</section>
+<figure class="shot shell" id="demo"><div class="demo" data-demo tabindex="0" role="group" aria-label="Interactive preview of Lens with sample mail. J and K move, Enter opens, Escape goes back, left and right arrows change the group.">
+<noscript><img src="/images/app.webp" width="1600" height="1032" alt="Lens showing an inbox, with the current message enlarged between two gold lines."></noscript></div>
+<p class="sr" aria-live="polite" data-demo-says></p>
+<figcaption>A live preview with sample mail. Click it, then use <kbd>J</kbd> <kbd>K</kbd> <kbd>Enter</kbd> and <kbd>Esc</kbd>.</figcaption></figure>
+<section class="features shell" id="features" aria-labelledby="features-title"><h2 id="features-title">Built to be read.</h2><div class="grid">
+<article><div class="stage s-lens" aria-hidden="true"><div class="track"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="glass"><div class="big"><i></i><i></i><i></i><i></i><i></i><i></i></div></div></div><h3>The mail moves, your eyes don’t</h3><p>The current message always sits in the same place, larger than the rest. You see who wrote and what about before you open it.</p></article>
+<article><div class="stage s-keys" aria-hidden="true"><kbd style="--d:0s">J</kbd><kbd style="--d:.8s">K</kbd><kbd style="--d:1.6s" class="wide">Enter</kbd><kbd style="--d:2.4s">N</kbd><kbd style="--d:3.2s">P</kbd><kbd style="--d:4s" class="wide">Esc</kbd></div><h3>No mouse needed</h3><p>Move, open, fold and scroll with single keys. The ones that work right now are shown beside the message, and <kbd>Cmd</kbd> <kbd>K</kbd> lists them all.</p></article>
+<article><div class="stage s-local" aria-hidden="true"><span class="net"><b class="on">Online</b><b class="off">Offline</b></span><div class="sheet"><i style="--w:38%"></i><i style="--w:82%"></i><i style="--w:74%"></i><i style="--w:56%"></i></div></div><h3>Already on your Mac</h3><p>Your newest mail is downloaded ahead of time. Opening a message reads from the disk, not the network, so a slow connection makes no difference.</p></article>
+<article><div class="stage s-fold" aria-hidden="true"><div class="part p1"><b>Priya</b><i></i></div><div class="part p2"><b>You</b><i></i></div><div class="part p3"><b>Priya</b><i></i><i></i><i></i></div></div><h3>Whole conversations</h3><p>Replies are grouped as in Gmail, your own included. Older messages fold to one line, and the newest is open.</p></article>
+<article><div class="stage s-block" aria-hidden="true"><div class="mail"><i></i><i></i><span class="pic"></span></div><span class="pixel p1">1×1</span><span class="pixel p2">1×1</span><span class="pixel p3">script</span></div><h3>Senders can’t watch you read</h3><p>Scripts never run, and nothing loads from the web until you ask for a message’s images. Tracking pixels stay blind until then.</p></article>
+<article><div class="stage s-notify" aria-hidden="true"><div class="banner"><img src="/icon.png" alt=""><div><strong>Lena Fischer</strong><span>Release moved to Monday</span></div></div><div class="arrive"><i></i><i></i><i></i></div></div><h3>New mail as it lands</h3><p>Google tells your Mac the moment something arrives, so there is no waiting for the next check. A native notification follows.</p></article>
+</div></section>
+<section class="split shell" aria-labelledby="run-title"><div><h2 id="run-title">Run it yourself.</h2>
+<p>You need a Mac with Rust and Xcode. These commands open Lens with sample mail. No account needed.</p>
+<pre><code>git clone https://github.com/talhabalaj/lens
+cd lens
+MAIL_DEMO=1 cargo run -p app</code></pre>
+<p>For your own Gmail, create a Google sign-in client in your own Google Cloud project. The <a href="https://github.com/talhabalaj/lens#your-own-gmail">README</a> has the steps.</p></div></section>
+<section class="faq shell" id="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2><div class="questions">
+<details><summary>Can it replace Gmail today?</summary><p>No. Lens reads your inbox and marks what you open as read in Gmail. You can’t open links, archive, search or reply in it yet. The <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> says what comes in which order.</p></details>
+<details><summary>Where is my mail stored?</summary><p>On your Mac only, in <code>~/Library/Application Support/mail-client</code>. Your Google login is in the macOS keychain. There is no Lens server: the app talks to Google directly.</p></details>
+<details><summary>Why do I need my own Google client?</summary><p>Google reviews every app that offers Gmail access to the public, and Lens has not been through that. With a client in your own Google Cloud project, you are the only one who grants and holds the access.</p></details>
+<details><summary>Is it made by Google?</summary><p>No. Lens is an independent project and is not affiliated with Google.</p></details>
+<details><summary>What does my Mac need?</summary><p>macOS 14 or later. Windows and Linux are planned for later.</p></details>
+<details><summary>Is it free?</summary><p>Yes, free and open source under the MIT licence.</p></details>
+</div></section>
+<section class="closing" aria-labelledby="closing-title"><div class="band"><div class="shell"><img src="/icon.png" width="96" height="96" alt="" loading="lazy"><h2 id="closing-title">Take a closer look.</h2><a class="button primary" href="https://github.com/talhabalaj/lens">Get the source</a></div></div></section>
+</main>
+<footer class="site-footer shell"><span class="wordmark">Lens</span><a href="https://github.com/talhabalaj/lens">Source on GitHub</a><a href="/privacy">Privacy</a><p class="legal">Gmail is a trademark of Google LLC. Lens is not affiliated with, endorsed by or sponsored by Google.</p></footer>
+</body></html>

@@ -1,0 +1,604 @@
+//! The whole engine against a fake Gmail.
+
+#[allow(dead_code)]
+mod fake;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, channel},
+    time::{Duration, Instant},
+};
+
+use fake::{Fake, Line, REFRESH, message};
+use mail_core::{Config, Engine, Event, Status, Store, Summary};
+
+struct Running {
+    engine: Engine,
+    events: Receiver<Event>,
+    store: Store,
+}
+
+fn database(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("mail-core-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder.join("mail.db")
+}
+
+fn run(fake: &Fake, database: &Path, token: Option<&str>) -> Running {
+    let (send, events) = channel();
+    // Before the engine, like the app does: only one connection can create the file.
+    let store = Store::open(database).unwrap();
+    let config = Config::fake(&fake.origin, database.to_owned(), token);
+    Running {
+        engine: Engine::start(config, move |event| {
+            let _ = send.send(event);
+        }),
+        events,
+        store,
+    }
+}
+
+impl Running {
+    /// Waits for a status that is not a step on the way, answering the browser if asked.
+    fn settle(&self) -> Status {
+        loop {
+            match self.events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Event::Status(
+                    Status::Starting | Status::WaitingForBrowser | Status::Syncing { .. },
+                ) => {}
+                Event::Status(status) => return status,
+                // Follows the redirect back to the app, like a browser.
+                Event::OpenUrl(url) => {
+                    ureq::get(&url).call().unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn sync(&self) -> Status {
+        self.engine.sync();
+        self.settle()
+    }
+
+    fn wait_for<T>(&self, find: impl Fn(Event) -> Option<T>) -> T {
+        loop {
+            let event = self.events.recv_timeout(Duration::from_secs(20)).unwrap();
+            if let Some(found) = find(event) {
+                return found;
+            }
+        }
+    }
+
+    /// Waits until all bodies are here.
+    fn bodies(&self) -> Vec<Summary> {
+        let start = Instant::now();
+        loop {
+            let inbox = self.store.inbox().unwrap();
+            if inbox.iter().all(|message| message.has_body) {
+                return inbox;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let inbox = self.store.inbox().unwrap();
+        inbox.into_iter().map(|message| message.id).collect()
+    }
+}
+
+fn plain(ix: usize) -> serde_json::Value {
+    message(
+        &format!("m{ix}"),
+        ix as i64 * 1000,
+        "Priya Shah <priya@x.example>",
+        &format!("Subject {ix}"),
+        &["INBOX", "UNREAD"],
+        None,
+        "It's here & now",
+    )
+}
+
+fn mailbox(count: usize) -> Fake {
+    let fake = Fake::start(0);
+    fake.state().messages = (0..count).map(plain).collect();
+    fake
+}
+
+#[test]
+fn signs_in_and_reads_the_newest_mail() {
+    let fake = mailbox(520);
+    fake.state().add(message(
+        "rich",
+        9_000_000,
+        "\"Shah, Priya\" <priya@x.example>",
+        "Grüße 日本",
+        &["INBOX", "STARRED", "Label_1"],
+        Some("<b>Grüße</b>"),
+        "Grüße",
+    ));
+    let run = run(&fake, &database("sign-in"), None);
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    run.engine.sign_in();
+    assert_eq!(run.settle(), Status::UpToDate);
+
+    let inbox = run.store.inbox().unwrap();
+    assert_eq!(inbox.len(), 200);
+    assert_eq!(run.store.account().unwrap().unwrap(), "me@personal.example");
+    assert_eq!(inbox[0].id, "rich");
+    assert_eq!(inbox[0].sender, "Shah, Priya");
+    assert_eq!(inbox[0].subject, "Grüße 日本");
+    assert_eq!(inbox[0].labels, ["Receipts"]);
+    let inbox = run.bodies();
+    assert!(inbox[0].has_html && !inbox[1].has_html);
+    assert_eq!(inbox[1].id, "m519");
+    assert_eq!(inbox[1].snippet, "It's here & now");
+    // The attached report.html is not part of the message.
+    let body = run.store.body("rich").unwrap().unwrap();
+    assert_eq!(body, (Some("<b>Grüße</b>".into()), Some("Grüße".into())));
+    let (recipients, files) = run.store.details("rich").unwrap();
+    let to: Vec<_> = recipients.to.iter().map(|to| to.name.as_str()).collect();
+    assert_eq!(to, ["Me", "Shah, Bo"]);
+    assert_eq!(
+        (files[0].name.as_str(), files[0].bytes),
+        ("report.html", 1_258_291)
+    );
+}
+
+#[test]
+fn follows_changes_without_downloading_everything_again() {
+    let fake = mailbox(30);
+    let run = run(&fake, &database("changes"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.bodies().len(), 30);
+    {
+        let mut state = fake.state();
+        state.calls.clear();
+        state.add(plain(100));
+        state.add(plain(101));
+        state.delete("m101");
+        state.delete("m5");
+        state.relabel("m6", &["INBOX"]);
+        state.relabel("m7", &["STARRED"]);
+        // Mail that was never in the inbox, such as something sent.
+        let mut sent = plain(102);
+        sent["labelIds"] = serde_json::json!(["SENT"]);
+        state.add(sent);
+    }
+    assert_eq!(run.sync(), Status::UpToDate);
+    let ids = run.ids();
+    assert_eq!(ids.len(), 29);
+    assert_eq!(ids[0], "m100");
+    for gone in ["m5", "m7", "m101", "m102"] {
+        assert!(!ids.iter().any(|id| id == gone), "{gone}");
+    }
+    let inbox = run.store.inbox().unwrap();
+    let read = inbox.iter().find(|message| message.id == "m6").unwrap();
+    assert_eq!(read.label_ids, ["INBOX"]);
+    let state = fake.state();
+    // Only to ask what is in the primary tab.
+    assert_eq!(state.calls["/me/messages"], 1);
+    // Known messages are changed in place.
+    for known in ["m6", "m7", "m8"] {
+        assert_eq!(state.calls.get(&format!("/me/messages/{known}")), None);
+    }
+}
+
+#[test]
+fn starts_over_when_gmail_forgot_the_history() {
+    let fake = mailbox(30);
+    let run = run(&fake, &database("expired"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    {
+        let mut state = fake.state();
+        state.add(plain(100));
+        state.delete("m5");
+        state.relabel("m6", &["INBOX"]);
+        state.oldest_history = 2;
+    }
+    assert_eq!(run.sync(), Status::UpToDate);
+    let inbox = run.store.inbox().unwrap();
+    assert_eq!(inbox.len(), 30);
+    assert_eq!(inbox[0].id, "m100");
+    assert!(inbox.iter().all(|message| message.id != "m5"));
+    let read = inbox.iter().find(|message| message.id == "m6").unwrap();
+    assert_eq!(read.label_ids, ["INBOX"]);
+}
+
+#[test]
+fn survives_rate_limits_and_expired_access() {
+    let fake = mailbox(60);
+    fake.state().rate_limited = 4;
+    let run = run(&fake, &database("limits"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.ids().len(), 60);
+    {
+        let mut state = fake.state();
+        state.access = "access-2".into();
+        state.add(plain(100));
+    }
+    assert_eq!(run.sync(), Status::UpToDate);
+    assert_eq!(run.ids()[0], "m100");
+}
+
+#[test]
+fn keeps_mail_when_google_ends_the_login() {
+    let fake = mailbox(10);
+    let run = run(&fake, &database("ended"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    {
+        let mut state = fake.state();
+        state.login_valid = false;
+        state.access = "access-2".into();
+        state.add(plain(100));
+    }
+    assert!(matches!(run.sync(), Status::SignedOut { note: Some(_) }));
+    assert_eq!(run.ids().len(), 10);
+    fake.state().login_valid = true;
+    run.engine.sign_in();
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.ids().len(), 11);
+}
+
+#[test]
+fn signing_out_or_switching_accounts_removes_the_mail() {
+    let fake = mailbox(10);
+    let run = run(&fake, &database("accounts"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+
+    {
+        let mut state = fake.state();
+        state.account = "other@personal.example".into();
+        state.messages = vec![plain(50)];
+    }
+    run.engine.sign_in();
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.ids(), ["m50"]);
+
+    run.engine.sign_out();
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    assert!(run.ids().is_empty());
+    assert!(run.store.body("m50").unwrap().is_none());
+    assert!(!fake.state().login_valid);
+}
+
+#[test]
+fn refuses_a_login_without_permission_to_read() {
+    let fake = mailbox(10);
+    fake.state().scope = "openid".into();
+    let run = run(&fake, &database("scope"), None);
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    run.engine.sign_in();
+    assert!(matches!(run.settle(), Status::SignedOut { note: Some(_) }));
+    assert!(run.ids().is_empty());
+}
+
+#[test]
+fn ignores_other_programs_on_the_login_port() {
+    let fake = mailbox(1);
+    let run = run(&fake, &database("intruder"), None);
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    run.engine.sign_in();
+    let login = loop {
+        if let Event::OpenUrl(url) = run.events.recv().unwrap() {
+            break url::Url::parse(&url).unwrap();
+        }
+    };
+    let (_, back) = login
+        .query_pairs()
+        .find(|(key, _)| key == "redirect_uri")
+        .unwrap();
+    for query in [
+        "?code=stolen",
+        "?code=stolen&state=guess",
+        "?error=access_denied",
+    ] {
+        assert!(ureq::get(format!("{back}/{query}")).call().is_err());
+    }
+    ureq::get(login.as_str()).call().unwrap();
+    assert_eq!(run.settle(), Status::UpToDate);
+}
+
+#[test]
+fn reports_being_offline() {
+    let database = database("offline");
+    let mut gone = Fake::start(0);
+    gone.origin = "http://127.0.0.1:1".into();
+    let run = run(&gone, &database, Some(REFRESH));
+    assert_eq!(run.settle(), Status::Failed("Can't reach Gmail".into()));
+}
+
+#[test]
+fn hears_about_new_mail_at_once() {
+    let fake = mailbox(10);
+    let run = run(&fake, &database("push"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    // The sync that follows the first contact with the push service.
+    assert_eq!(run.settle(), Status::UpToDate);
+
+    let sent = Instant::now();
+    fake.deliver(plain(100));
+    let mut read = plain(101);
+    read["labelIds"] = serde_json::json!(["INBOX"]);
+    fake.deliver(read);
+    let new = run.wait_for(|event| match event {
+        Event::NewMail(new) => Some(new),
+        Event::Status(_) | Event::MailChanged | Event::BodiesArrived(_) => None,
+        Event::OpenUrl(_) => panic!("no login is needed"),
+    });
+    assert!(sent.elapsed() < Duration::from_secs(2));
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].id, "m100");
+    assert_eq!(new[0].sender, "Priya Shah");
+    assert_eq!(new[0].subject, "Subject 100");
+}
+
+#[test]
+fn works_without_permission_for_pushes() {
+    let fake = mailbox(10);
+    fake.state().no_push = true;
+    let run = run(&fake, &database("no-push"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    fake.deliver(plain(100));
+    assert_eq!(run.sync(), Status::UpToDate);
+    assert_eq!(run.ids()[0], "m100");
+}
+
+#[test]
+fn an_opened_message_comes_before_the_others() {
+    let fake = mailbox(300);
+    fake.state().line = Some(Line {
+        round_trip: Duration::from_millis(100),
+        bytes_per_second: 20_000,
+    });
+    let run = run(&fake, &database("first"), Some(REFRESH));
+    // The list is there, and the sync still going.
+    run.wait_for(|event| matches!(event, Event::MailChanged).then_some(()));
+    run.wait_for(|event| match event {
+        Event::Status(Status::Syncing { done, .. }) if done > 0 => Some(()),
+        _ => None,
+    });
+    let oldest = run.ids().pop().unwrap();
+    run.engine.want_bodies(vec![oldest.clone()]);
+    let first = run.wait_for(|event| match event {
+        Event::BodiesArrived(bodies) => Some(bodies),
+        _ => None,
+    });
+    assert_eq!(first, [(oldest, false)]);
+}
+
+#[test]
+fn picks_up_an_interrupted_first_sync() {
+    let fake = mailbox(190);
+    let path = database("resume");
+    fake.state().line = Some(Line {
+        round_trip: Duration::from_millis(50),
+        bytes_per_second: 50_000,
+    });
+    let interrupted = run(&fake, &path, Some(REFRESH));
+    interrupted.wait_for(|event| match event {
+        Event::Status(Status::Syncing { done, .. }) if done > 0 => Some(()),
+        _ => None,
+    });
+    fake.state().login_valid = false;
+    fake.state().access = "access-2".into();
+    interrupted.wait_for(|event| match event {
+        Event::Status(Status::SignedOut { .. }) => Some(()),
+        _ => None,
+    });
+    let had = interrupted.ids();
+    assert!(!had.is_empty() && had.len() < 190, "{}", had.len());
+    drop(interrupted);
+    {
+        let mut state = fake.state();
+        state.login_valid = true;
+        state.line = None;
+        state.calls.clear();
+        state.relabel("m189", &["INBOX"]);
+    }
+    let run = run(&fake, &path, Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    let inbox = run.bodies();
+    assert_eq!(inbox.len(), 190);
+    assert_eq!(inbox[0].label_ids, ["INBOX"]);
+    // Once for its text; what the list shows was already here.
+    assert_eq!(fake.state().calls["/me/messages/m189"], 1);
+}
+
+#[test]
+fn asking_for_the_login_page_too_late_changes_nothing() {
+    let fake = mailbox(5);
+    let run = run(&fake, &database("twice"), None);
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    fake.state().line = Some(Line {
+        round_trip: Duration::from_millis(200),
+        bytes_per_second: 50_000,
+    });
+    run.engine.sign_in();
+    run.wait_for(|event| match event {
+        Event::OpenUrl(url) => Some(ureq::get(&url).call().unwrap()),
+        _ => None,
+    });
+    run.wait_for(|event| matches!(event, Event::Status(Status::Starting)).then_some(()));
+    run.engine.sign_in();
+    run.wait_for(|event| match event {
+        Event::Status(Status::UpToDate) => Some(()),
+        Event::OpenUrl(_) => panic!("signed in again"),
+        _ => None,
+    });
+    assert_eq!(run.ids().len(), 5);
+}
+
+fn is_unread(run: &Running, id: &str) -> bool {
+    let inbox = run.store.inbox().unwrap();
+    let message = inbox.iter().find(|message| message.id == id).unwrap();
+    message.label_ids.iter().any(|label| label == "UNREAD")
+}
+
+#[test]
+fn marks_opened_mail_read_in_gmail() {
+    let fake = mailbox(10);
+    let mut run = run(&fake, &database("read"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.store.mark_read("m3").unwrap();
+    assert!(!is_unread(&run, "m3"));
+    run.engine.send_read();
+    let start = Instant::now();
+    while fake.state().messages[3]["labelIds"] != serde_json::json!(["INBOX"]) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Read while Gmail refuses calls, then downloaded again before it was told.
+    fake.state().rate_limited = 1;
+    run.store.mark_read("m4").unwrap();
+    fake.state().oldest_history = 100;
+    run.engine.sync();
+    run.settle();
+    assert!(!is_unread(&run, "m3") && !is_unread(&run, "m4"));
+    assert!(is_unread(&run, "m5"));
+}
+
+#[test]
+fn asks_to_sign_in_again_for_permission_to_mark_read() {
+    let fake = mailbox(10);
+    fake.state().read_only = true;
+    let mut run = run(&fake, &database("read-only"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.store.mark_read("m3").unwrap();
+    run.engine.send_read();
+    loop {
+        match run.settle() {
+            Status::SignedOut { note } => break assert!(note.is_some()),
+            status => assert_eq!(status, Status::UpToDate),
+        }
+    }
+    assert!(!is_unread(&run, "m3"));
+    fake.state().read_only = false;
+    run.engine.sign_in();
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(
+        fake.state().messages[3]["labelIds"],
+        serde_json::json!(["INBOX"])
+    );
+}
+
+#[test]
+fn sorts_mail_into_the_same_tabs_as_gmail() {
+    let labeled = |ix: usize, label: &str, primary: bool| {
+        let mut message = plain(ix);
+        message["labelIds"] = serde_json::json!(["INBOX", label]);
+        message["primary"] = primary.into();
+        message
+    };
+    let fake = Fake::start(0);
+    // Old social and forum mail, under more updates than are downloaded.
+    fake.state().messages = (0..30)
+        .map(|ix| match ix {
+            0..5 => labeled(ix, "CATEGORY_FORUMS", true),
+            _ => labeled(ix, "CATEGORY_SOCIAL", false),
+        })
+        .chain((30..330).map(|ix| labeled(ix, "CATEGORY_UPDATES", ix % 2 == 0)))
+        .collect();
+    let run = run(&fake, &database("tabs"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    let count = |label: &str, primary: bool| {
+        let inbox = run.store.inbox().unwrap().into_iter();
+        inbox
+            .filter(|row| row.primary == primary && row.label_ids.iter().any(|id| id == label))
+            .count()
+    };
+    assert_eq!(count("CATEGORY_SOCIAL", false), 25);
+    assert_eq!(count("CATEGORY_FORUMS", false), 0);
+    assert_eq!(count("CATEGORY_UPDATES", true), 150);
+    assert_eq!(count("CATEGORY_UPDATES", false), 150);
+
+    fake.state().add(labeled(900, "CATEGORY_UPDATES", true));
+    fake.state().add(labeled(901, "CATEGORY_UPDATES", false));
+    assert_eq!(run.sync(), Status::UpToDate);
+    assert_eq!(count("CATEGORY_UPDATES", true), 151);
+    assert_eq!(count("CATEGORY_UPDATES", false), 151);
+}
+
+#[test]
+fn asks_again_when_the_search_is_behind() {
+    let fake = mailbox(3);
+    let run = run(&fake, &database("behind"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    let mut late = plain(50);
+    late["labelIds"] = serde_json::json!(["INBOX", "CATEGORY_UPDATES"]);
+    fake.state().add(late);
+    assert_eq!(run.sync(), Status::UpToDate);
+    assert!(!run.store.inbox().unwrap()[0].primary);
+    fake.state().messages.last_mut().unwrap()["primary"] = true.into();
+    assert_eq!(run.sync(), Status::UpToDate);
+    assert!(run.store.inbox().unwrap()[0].primary);
+}
+
+#[test]
+fn completes_conversations_after_a_rate_limit_without_a_sync() {
+    let fake = mailbox(1);
+    let mut answer = plain(2);
+    answer["threadId"] = fake.state().messages[0]["threadId"].clone();
+    answer["labelIds"] = serde_json::json!(["SENT"]);
+    fake.state().messages.push(answer);
+    // More than a few syncs at the start would get past.
+    fake.state().threads_limited = 20;
+    let run = run(&fake, &database("limited"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    for _ in 0..300 {
+        if run.store.conversations().unwrap()[0].len() == 2 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the conversation is still incomplete");
+}
+
+#[test]
+fn conversations_have_what_was_sent_and_archived() {
+    let part = |ix: usize, thread: &str, labels: &[&str]| {
+        let mut message = plain(ix);
+        message["threadId"] = thread.into();
+        message["labelIds"] = serde_json::json!(labels);
+        message
+    };
+    let fake = Fake::start(0);
+    fake.state().messages = vec![
+        part(1, "a", &["INBOX"]),
+        part(2, "a", &["SENT"]),
+        part(3, "gone", &[]),
+        part(4, "b", &["INBOX"]),
+        part(5, "a", &["INBOX", "UNREAD"]),
+        part(6, "a", &["DRAFT"]),
+    ];
+    let run = run(&fake, &database("conversations"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    let found = || -> Vec<Vec<String>> {
+        let found = run.store.conversations().unwrap().into_iter();
+        found
+            .map(|parts| parts.into_iter().map(|part| part.id).collect())
+            .collect()
+    };
+    let wait = |wanted: &[&[&str]]| {
+        for _ in 0..200 {
+            if found() == wanted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(found(), wanted);
+    };
+    wait(&[&["m1", "m2", "m5"], &["m4"]]);
+
+    // An answer sent from elsewhere, and one that brings back an archived conversation.
+    fake.state().add(part(7, "b", &["SENT"]));
+    fake.state().add(part(8, "gone", &["INBOX", "UNREAD"]));
+    fake.state().add(part(9, "other", &["SENT"]));
+    assert_eq!(run.sync(), Status::UpToDate);
+    wait(&[&["m3", "m8"], &["m4", "m7"], &["m1", "m2", "m5"]]);
+    let ids = |parts: Vec<Summary>| parts.into_iter().map(|part| part.id).collect::<Vec<_>>();
+    assert_eq!(ids(run.store.conversation("b").unwrap()), ["m4", "m7"]);
+}

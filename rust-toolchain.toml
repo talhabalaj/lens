@@ -1,0 +1,5 @@
+# gpui-fast 0.1.24 uses std::mem::DropGuard, which Rust 1.99 does not have in stable.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

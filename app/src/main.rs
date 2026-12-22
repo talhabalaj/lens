@@ -1,0 +1,998 @@
+extern crate gpui_kit as gpui;
+
+mod command;
+mod email_view;
+mod fixtures;
+mod lens;
+mod mac;
+mod mailbox;
+mod motion;
+mod notify;
+mod reader;
+mod selftest;
+mod theme;
+#[allow(dead_code)]
+mod tokens;
+
+use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::*;
+use gpui_webview::WebView;
+
+use command::{Command, Overlay};
+use email_view::{LoadLog, Page};
+use mailbox::{Mailbox, Message};
+use motion::{Motion, Opening, Rows, Travel};
+use theme::{Layout, Look, Typeset as _, colors};
+use tokens::{size, text, time};
+
+actions!(
+    mail,
+    [
+        SelectNext,
+        SelectPrevious,
+        Up,
+        Down,
+        First,
+        Last,
+        Open,
+        Back,
+        Done,
+        Star,
+        Unread,
+        Label,
+        Undo,
+        ShowCommands,
+        Sync,
+        SignIn,
+        ScrollDown,
+        ScrollUp,
+        NextPart,
+        PreviousPart,
+        Unfold,
+        ShowImages,
+        AlwaysImages,
+        NextSplit,
+        PreviousSplit,
+        OverlayNext,
+        OverlayPrevious,
+        OverlayConfirm,
+        OverlayClose,
+        Hide,
+        Quit
+    ]
+);
+
+/// What the last change did, and the message as it was before.
+struct Change {
+    summary: SharedString,
+    ix: usize,
+    before: Message,
+}
+
+struct Mail {
+    mailbox: Mailbox,
+    messages: Vec<Message>,
+    /// Indexes into `messages` for the current split, without the ones marked done.
+    visible: Vec<usize>,
+    split: usize,
+    /// Index into `visible`. This message is on the line.
+    selected: usize,
+    /// Rows count from the message above the line upwards, and from the one below it down.
+    above: UniformListScrollHandle,
+    below: UniformListScrollHandle,
+    /// What the list above the line was last measured for.
+    above_size: (Pixels, Pixels),
+    hovered: Option<usize>,
+    motion: Option<Motion>,
+    /// Where that motion is in this frame.
+    travel: Travel,
+    opening: Option<Opening>,
+    /// How far the list is parted for the open message in this frame, from 0 to 1.
+    parted: f32,
+    reading: bool,
+    /// The open message is scrolled, so the line made room for it.
+    scrolled: bool,
+    /// The line shows the progress of the first download instead of a message.
+    first_sync: bool,
+    overlay: Option<Overlay>,
+    last: Option<Change>,
+    /// Runs while the row above the line tells what the last change did.
+    slip: Option<Task<()>>,
+    notifications_off: bool,
+    focus: FocusHandle,
+    webview: Entity<WebView>,
+    page_shown: bool,
+    /// The conversations whose images the user asked for.
+    with_images: HashSet<SharedString>,
+    always_images: bool,
+    /// The current conversation refers to images on the web.
+    has_images: bool,
+    /// The key of the conversation in the webview, and how many messages it had.
+    loaded: Option<(SharedString, usize)>,
+    /// Who the open message went to and what is attached, or who wrote and when.
+    details: (SharedString, SharedString),
+    loads: Rc<RefCell<LoadLog>>,
+    positions: async_channel::Sender<String>,
+    _page_loads: Task<()>,
+    _scrolling: [Task<()>; 2],
+    _appearance: Subscription,
+    _activation: Subscription,
+}
+
+impl Mail {
+    fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        theme::follow(window.appearance(), cx);
+        cx.new(|cx| {
+            let mut mailbox = mailbox::open(cx);
+            let loads = Rc::new(RefCell::new(LoadLog::default()));
+            let (page_loaded, page_loads) = async_channel::unbounded();
+            let webview = cx.new(|cx| {
+                let loaded = move |finished| {
+                    let _ = page_loaded.try_send(finished);
+                };
+                let images = mailbox.images();
+                let view =
+                    email_view::build(mailbox.pages(), loads.clone(), images, loaded, window, cx)
+                        .expect("failed to create the email webview");
+                let _ = view.set_visible(false);
+                let _ = view.set_theme(theme::webview_theme());
+                view
+            });
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let appearance = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+                theme::follow(window.appearance(), cx);
+                this.match_page_background(cx);
+                cx.notify();
+            });
+            // People change the setting in another app, so look again whenever this one is back.
+            let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if window.is_window_active() {
+                    this.check_notifications(cx);
+                }
+            });
+            let (positions, scrolling) = Self::follow_scrolling(window, cx);
+            let page_loads = cx.spawn(async move |mail, cx| {
+                while let Ok(finished) = page_loads.recv().await {
+                    if mail
+                        .update(cx, |mail, cx| mail.fit_page(finished, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+            let mut this = Self {
+                messages: mailbox.messages(),
+                with_images: HashSet::new(),
+                always_images: mailbox.shows_images(),
+                has_images: false,
+                mailbox,
+                visible: vec![],
+                split: 0,
+                selected: 0,
+                reading: false,
+                above: UniformListScrollHandle::new(),
+                above_size: Default::default(),
+                below: UniformListScrollHandle::new(),
+                hovered: None,
+                motion: None,
+                travel: Travel::default(),
+                opening: None,
+                parted: 0.,
+                scrolled: false,
+                first_sync: false,
+                overlay: None,
+                last: None,
+                slip: None,
+                notifications_off: false,
+                focus,
+                webview,
+                page_shown: false,
+                loaded: None,
+                details: Default::default(),
+                loads,
+                positions,
+                _page_loads: page_loads,
+                _scrolling: scrolling,
+                _appearance: appearance,
+                _activation: activation,
+            };
+            this.show_split(0, cx);
+            this.check_notifications(cx);
+            this
+        })
+    }
+
+    fn check_notifications(&self, cx: &mut Context<Self>) {
+        let (send, answer) = async_channel::bounded(1);
+        mac::ask_if_notifications_are_off(move |off| {
+            let _ = send.try_send(off);
+        });
+        cx.spawn(async move |mail, cx| {
+            if let Ok(off) = answer.recv().await {
+                let _ = mail.update(cx, |mail, cx| {
+                    mail.notifications_off = off;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the page where it is after anything that may have scrolled it. Its own scripts are
+    /// off, so it cannot tell.
+    fn follow_scrolling(
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (async_channel::Sender<String>, [Task<()>; 2]) {
+        let (moved, moves) = async_channel::bounded(1);
+        mac::watch_scrolling(move || {
+            let _ = moved.try_send(());
+        });
+        let ask = cx.spawn(async move |mail, cx| {
+            while moves.recv().await.is_ok() {
+                for _ in 0..2 {
+                    if mail.update(cx, |mail, cx| mail.ask_position(cx)).is_err() {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(60))
+                        .await;
+                }
+            }
+        });
+        let (send, answers) = async_channel::unbounded::<String>();
+        let receive = cx.spawn_in(window, async move |mail, cx| {
+            while let Ok(answer) = answers.recv().await {
+                if mail
+                    .update_in(cx, |mail, window, cx| {
+                        mail.receive_position(&answer, window, cx)
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        (send, [ask, receive])
+    }
+
+    fn ask_position(&self, cx: &App) {
+        if !self.page_shown {
+            return;
+        }
+        let send = self.positions.clone();
+        let _ = self.webview.read(cx).raw().evaluate_script_with_callback(
+            "scrollY + ' ' + (document.documentElement.scrollHeight - innerHeight) + ' ' +
+                [self, ...[...document.querySelectorAll('iframe')].map(it => it.contentWindow)]
+                    .some(it => String(it.getSelection()))",
+            move |answer| {
+                let _ = send.try_send(answer);
+            },
+        );
+    }
+
+    fn receive_position(&mut self, answer: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = answer.trim_matches('"');
+        // A click in the page takes the keyboard there. It is only of use to copy something.
+        if answer.ends_with("false") {
+            let page = self.webview.read(cx);
+            let _ = page.raw().focus_parent();
+            if page.focus_handle(cx).is_focused(window) {
+                self.focus.focus(window, cx);
+            }
+        }
+        let mut numbers = answer.split(' ').map(|number| number.parse::<f32>().ok());
+        let (Some(Some(top)), Some(Some(room))) = (numbers.next(), numbers.next()) else {
+            return;
+        };
+        // A shorter line gives the page this much more height. If that left nothing to scroll,
+        // the page would return to its top and bring the tall line back, over and over.
+        let gained = size::LINE_H_NARROW + size::ABOVE_ROWS_H - size::LINE_H_SCROLLED;
+        let scrolled = if self.scrolled {
+            top > 0.
+        } else {
+            top > 24. && room > gained + 24.
+        };
+        if self.reading && scrolled != self.scrolled {
+            self.scrolled = scrolled;
+            cx.notify();
+        }
+    }
+
+    /// The frames of a conversation cannot size themselves.
+    fn fit_page(&self, finished: bool, cx: &App) {
+        if matches!(self.loaded, Some((_, parts)) if parts > 1) {
+            let page = self.webview.read(cx);
+            let script = match finished {
+                true => email_view::fit_frames(),
+                false => email_view::follow_frames(),
+            };
+            let _ = page.raw().evaluate_script(&script);
+            // The key may have come before the page.
+            let message = self.current().map(|ix| &self.messages[ix]);
+            if finished && message.is_some_and(|it| self.shows_images(it)) {
+                let _ = page.raw().evaluate_script(&email_view::show_images());
+            }
+        }
+    }
+
+    fn in_page(&self, script: &str, cx: &App) {
+        if self.page_shown && self.in_conversation() {
+            let page = self.webview.read(cx);
+            let _ = page
+                .raw()
+                .evaluate_script(&email_view::in_conversation(script));
+            self.ask_position(cx);
+        }
+    }
+
+    fn in_conversation(&self) -> bool {
+        self.current()
+            .is_some_and(|ix| self.messages[ix].is_conversation())
+    }
+
+    /// By almost a screen.
+    fn scroll_page(&self, direction: f32, cx: &App) {
+        self.scroll(
+            &format!("scrollBy(0, {direction} * Math.max(innerHeight - 60, 40))"),
+            cx,
+        );
+    }
+
+    fn scroll(&self, script: &str, cx: &App) {
+        if self.page_shown {
+            let _ = self.webview.read(cx).raw().evaluate_script(script);
+            self.ask_position(cx);
+        }
+    }
+
+    fn current(&self) -> Option<usize> {
+        self.visible.get(self.selected).copied()
+    }
+
+    fn refilter(&mut self) {
+        self.visible = (0..self.messages.len())
+            .filter(|&ix| self.messages[ix].split == self.split && !self.messages[ix].done)
+            .collect();
+    }
+
+    fn show_split(&mut self, split: usize, cx: &mut Context<Self>) {
+        self.split = split;
+        self.motion = None;
+        self.refilter();
+        self.close_message(cx);
+        self.select(0, cx);
+    }
+
+    /// Shows the mailbox as it is now, staying on the same message.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let key = self.current().map(|ix| self.messages[ix].key.clone());
+        self.messages = self.mailbox.messages();
+        // It refers to the old list.
+        self.last = None;
+        self.slip = None;
+        self.refilter();
+        let row = self
+            .visible
+            .iter()
+            .position(|&ix| Some(&self.messages[ix].key) == key.as_ref());
+        match row {
+            Some(row) => {
+                self.selected = row;
+                // There may be more messages in the conversation now.
+                self.load_current(cx);
+                if self.reading {
+                    self.mark_read(self.visible[row]);
+                }
+                cx.notify();
+            }
+            // Someone read or archived it elsewhere: back to the list, at the same place.
+            None => {
+                let first_sync = self.first_sync;
+                self.close_message(cx);
+                self.select(self.selected, cx);
+                self.first_sync = first_sync;
+            }
+        }
+    }
+
+    /// Moves the mail through the line by one.
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let row = match (self.first_sync, forward) {
+            (true, _) => 0,
+            (_, true) => self.selected + 1,
+            (_, false) => self.selected.saturating_sub(1),
+        };
+        self.move_to(row, cx);
+    }
+
+    /// Selects a row of the same list, showing which way the mail went.
+    fn move_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        let row = row.min(self.visible.len().saturating_sub(1));
+        if row != self.selected {
+            self.start_motion(row > self.selected, Rows::Both);
+        }
+        self.select(row, cx);
+    }
+
+    fn start_motion(&mut self, forward: bool, rows: Rows) {
+        self.motion = Some(Motion::start(forward, rows, self.motion.as_ref()));
+    }
+
+    /// Selects a row and loads its body right away, so opening it needs no wait.
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.selected = row.min(self.visible.len().saturating_sub(1));
+        self.first_sync = false;
+        self.scrolled = false;
+        self.hovered = None;
+        if !self.reading {
+            // The page is about to show something else, so it cannot stay to fold away.
+            self.opening = None;
+        }
+        self.above.scroll_to_item_strict(0, ScrollStrategy::Bottom);
+        self.below.scroll_to_item_strict(0, ScrollStrategy::Top);
+        cx.notify();
+        let Some(message) = self.current() else {
+            self.close_message(cx);
+            return;
+        };
+        // First, because it unfolds what is unread.
+        self.load_current(cx);
+        if self.reading {
+            self.mark_read(message);
+        }
+    }
+
+    /// Puts the current conversation in the webview, unless it is there already.
+    fn load_current(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current() else { return };
+        let message = &self.messages[ix];
+        let wanted = Some((message.key.clone(), message.parts.len()));
+        if self.loaded != wanted {
+            self.loaded = wanted;
+            self.load_page(cx);
+            self.load_details();
+            self.want_current_bodies();
+        }
+    }
+
+    fn shows_images(&self, message: &Message) -> bool {
+        self.always_images || self.with_images.contains(&message.key)
+    }
+
+    /// The open message has images that are not shown.
+    fn hides_images(&self) -> bool {
+        let message = self.current().map(|ix| &self.messages[ix]);
+        self.reading && self.has_images && message.is_some_and(|it| !self.shows_images(it))
+    }
+
+    fn show_images(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current().filter(|_| self.hides_images()) else {
+            return;
+        };
+        self.with_images.insert(self.messages[ix].key.clone());
+        self.reload_with_images(cx);
+    }
+
+    fn reload_with_images(&mut self, cx: &mut Context<Self>) {
+        if self.in_conversation() {
+            let page = self.webview.read(cx);
+            let _ = page.raw().evaluate_script(&email_view::show_images());
+        } else {
+            self.load_page(cx);
+        }
+        cx.notify();
+    }
+
+    fn switch_images(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.hides_images();
+        self.always_images = !self.always_images;
+        self.mailbox.set_shows_images(self.always_images);
+        if hidden {
+            self.reload_with_images(cx);
+        }
+        cx.notify();
+    }
+
+    fn load_details(&mut self) {
+        if let Some(ix) = self.current() {
+            let pages = self.mailbox.pages();
+            self.has_images = self.messages[ix].parts.iter().any(|part| {
+                let page = Page::Message {
+                    key: part.key.to_string(),
+                    images: false,
+                };
+                !part.is_text && pages(&page).is_some_and(|html| email_view::has_web_images(&html))
+            });
+            let (first, second) = self.mailbox.details(&self.messages[ix]);
+            self.details = (first.into(), second.into());
+        }
+    }
+
+    fn load_page(&self, cx: &mut Context<Self>) {
+        let Some(ix) = self.current() else { return };
+        let message = &self.messages[ix];
+        let images = self.shows_images(message);
+        let page = match &message.parts[..] {
+            [part] => Page::Message {
+                key: part.key.to_string(),
+                images,
+            },
+            _ => Page::Conversation {
+                key: message.key.to_string(),
+                unfold_from: message.unfold_from(),
+                images,
+            },
+        };
+        let url = page.url();
+        self.match_page_background(cx);
+        self.loads.borrow_mut().request(&url);
+        self.webview.update(cx, |view, _| view.load_url(&url));
+    }
+
+    fn want_current_bodies(&self) {
+        let Some(ix) = self.current() else { return };
+        let parts = self.messages[ix].parts.iter();
+        let missing: Vec<_> = parts
+            .filter(|part| !part.has_body)
+            .map(|part| part.key.to_string())
+            .collect();
+        if !missing.is_empty() {
+            self.mailbox.want_bodies(missing);
+        }
+    }
+
+    /// Notes which messages can be read now, and shows the current one if it is among them.
+    fn receive_bodies(&mut self, bodies: &[(String, bool)], cx: &mut Context<Self>) {
+        let loaded = self.loaded.as_ref().map(|(key, _)| key);
+        let (mut shown, mut described) = (false, false);
+        for message in &mut self.messages {
+            for part in &mut message.parts {
+                let Some((_, html)) = bodies.iter().find(|(id, _)| *part.key == **id) else {
+                    continue;
+                };
+                let is_loaded = loaded == Some(&message.key);
+                shown |= is_loaded && !part.has_body;
+                // Also when only the attachments were missing.
+                described |= is_loaded;
+                part.has_body = true;
+                part.is_text = !html;
+            }
+        }
+        if described {
+            self.load_details();
+        }
+        if shown {
+            self.load_page(cx);
+        }
+        cx.notify();
+    }
+
+    fn open_by_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let has = |message: &Message| message.parts.iter().any(|part| part.key == key);
+        let Some(ix) = self.messages.iter().position(has) else {
+            return;
+        };
+        self.close_overlay(window, cx);
+        self.open_index(ix, cx);
+    }
+
+    /// Opens any message, whichever split it is in.
+    fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.split = self.messages[ix].split;
+        self.motion = None;
+        self.refilter();
+        if let Some(row) = self.visible.iter().position(|&other| other == ix) {
+            self.select(row, cx);
+            self.open_message(cx);
+        }
+    }
+
+    /// The color behind the page while it loads or overscrolls. Sender HTML assumes white.
+    fn match_page_background(&self, cx: &App) {
+        let colors = colors(cx);
+        let color = match self.current().map(|ix| &self.messages[ix]) {
+            Some(message) if message.is_conversation() => colors.well,
+            Some(message) if message.is_text() || !message.has_body() => colors.raised,
+            _ => colors.paper,
+        }
+        .to_rgb();
+        let byte = |value: f32| (value * 255.).round() as u8;
+        let _ = self.webview.read(cx).raw().set_background_color((
+            byte(color.r),
+            byte(color.g),
+            byte(color.b),
+            255,
+        ));
+    }
+
+    fn mark_read(&mut self, ix: usize) {
+        let message = &mut self.messages[ix];
+        message.unread = false;
+        let parts = message.parts.iter_mut();
+        let unread: Vec<_> = parts
+            .filter_map(|part| std::mem::take(&mut part.unread).then(|| part.key.clone()))
+            .collect();
+        if !unread.is_empty() {
+            self.mailbox.mark_read(unread.iter());
+        }
+    }
+
+    fn open_message(&mut self, cx: &mut Context<Self>) {
+        let Some(message) = self.current() else {
+            return;
+        };
+        if !self.reading {
+            self.opening = Some(Opening::start(true, self.parted));
+        }
+        self.reading = true;
+        self.first_sync = false;
+        self.scrolled = false;
+        self.mark_read(message);
+        cx.notify();
+    }
+
+    fn close_message(&mut self, cx: &mut Context<Self>) {
+        if self.reading {
+            self.opening = Some(Opening::start(false, self.parted));
+        }
+        self.reading = false;
+        self.scrolled = false;
+        cx.notify();
+    }
+
+    /// The page shows only with something to show and nothing else in its place.
+    fn show_page(&mut self, cx: &mut Context<Self>) {
+        let show = (self.reading || self.parted > 0.)
+            && self.overlay.is_none()
+            && self
+                .current()
+                .is_some_and(|ix| self.messages[ix].has_body());
+        if std::mem::replace(&mut self.page_shown, show) != show {
+            self.webview
+                .update(cx, |view, _| if show { view.show() } else { view.hide() });
+        }
+    }
+
+    /// Changes the message in a row, remembering how to undo it.
+    fn change(
+        &mut self,
+        row: usize,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Message) -> SharedString,
+    ) {
+        let Some(&ix) = self.visible.get(row) else {
+            return;
+        };
+        let before = self.messages[ix].clone();
+        let summary = change(&mut self.messages[ix]);
+        self.last = Some(Change {
+            summary,
+            ix,
+            before,
+        });
+        self.slip = Some(cx.spawn(async move |mail, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(time::SLIP_VISIBLE))
+                .await;
+            let _ = mail.update(cx, |mail, cx| {
+                mail.slip = None;
+                cx.notify();
+            });
+        }));
+        if self.messages[ix].done {
+            self.refilter();
+            // Whatever is on the line stays there. When that is the message that left, the
+            // next one takes its place, so triage can carry on.
+            if row < self.selected {
+                self.selected -= 1;
+            } else if row == self.selected {
+                // After the last one, the message above comes down instead.
+                let forward = row < self.visible.len();
+                self.start_motion(forward, if forward { Rows::Below } else { Rows::Above });
+                self.select(row, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn run_on(&mut self, row: usize, command: Command, cx: &mut Context<Self>) {
+        self.change(row, cx, |message| match command {
+            Command::Done => {
+                message.done = true;
+                "Done".into()
+            }
+            Command::Star => {
+                message.starred = !message.starred;
+                if message.starred {
+                    "Starred"
+                } else {
+                    "Star removed"
+                }
+                .into()
+            }
+            _ => {
+                message.unread = !message.unread;
+                if message.unread {
+                    "Marked unread"
+                } else {
+                    "Marked read"
+                }
+                .into()
+            }
+        });
+    }
+
+    /// Runs a command on a row that may not be the one on the line.
+    fn act_on(
+        &mut self,
+        row: usize,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Command::Label = command {
+            self.move_to(row, cx);
+            self.run(command, window, cx);
+        } else {
+            self.run_on(row, command, cx);
+        }
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(Change { ix, before, .. }) = self.last.take() else {
+            return;
+        };
+        self.slip = None;
+        let was_done = self.messages[ix].done && !before.done;
+        self.messages[ix] = before;
+        let same_split = self.split == self.messages[ix].split;
+        self.split = self.messages[ix].split;
+        self.refilter();
+        let row = self
+            .visible
+            .iter()
+            .position(|&message| message == ix)
+            .unwrap_or(0);
+        if !same_split {
+            self.motion = None;
+            self.select(row, cx);
+        } else if was_done && row == self.selected {
+            // It pushes the message that took its place back down.
+            self.start_motion(false, Rows::Below);
+            self.select(row, cx);
+        } else {
+            self.move_to(row, cx);
+        }
+    }
+
+    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command.changes_mail() && !self.mailbox.can_change() {
+            return;
+        }
+        match command {
+            Command::Open if self.messages.is_empty() && self.mailbox.signed_out() => {
+                self.mailbox.sign_in()
+            }
+            Command::Open if self.first_sync => self.select(0, cx),
+            Command::Open if self.reading => self.in_page(email_view::TOGGLE_PART, cx),
+            Command::Open => self.open_message(cx),
+            Command::Next => self.step(true, cx),
+            Command::Previous => self.step(false, cx),
+            Command::ScrollDown => self.scroll_page(1., cx),
+            Command::ScrollUp => self.scroll_page(-1., cx),
+            Command::Images => self.show_images(cx),
+            Command::AlwaysImages => self.switch_images(cx),
+            Command::NextPart => self.in_page(email_view::NEXT_PART, cx),
+            Command::PreviousPart => self.in_page(email_view::PREVIOUS_PART, cx),
+            Command::TogglePart => self.in_page(email_view::TOGGLE_PART, cx),
+            Command::Unfold => self.in_page(email_view::TOGGLE_FOLDS, cx),
+            Command::NextSplit => self.step_split(1, cx),
+            Command::PreviousSplit => self.step_split(self.mailbox.splits().len() - 1, cx),
+            Command::SignIn => {
+                if self.mailbox.signed_out() {
+                    self.mailbox.sign_in()
+                }
+            }
+            Command::SignOut => self.mailbox.sign_out(),
+            Command::Sync => self.mailbox.sync(),
+            Command::Notifications => cx.open_url(mac::NOTIFICATION_SETTINGS),
+            Command::Back => self.close_message(cx),
+            Command::Done | Command::Star | Command::Unread => {
+                self.run_on(self.selected, command, cx)
+            }
+            Command::Label => self.open_overlay(command::Kind::Labels, window, cx),
+            Command::More => self.open_overlay(command::Kind::Commands, window, cx),
+            Command::Undo => self.undo(cx),
+            Command::Split(split) => self.show_split(split, cx),
+        }
+    }
+
+    fn step_split(&mut self, by: usize, cx: &mut Context<Self>) {
+        self.show_split((self.split + by) % self.mailbox.splits().len(), cx);
+    }
+}
+
+impl Render for Mail {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let still = cx.reduce_motion();
+        let part = self.opening.as_ref().filter(|_| !still);
+        let part = part.and_then(Opening::part);
+        if part.is_none() {
+            self.opening = None;
+        }
+        self.parted = part.unwrap_or(if self.reading { 1. } else { 0. });
+        self.show_page(cx);
+        self.travel = match &self.motion {
+            Some(motion) if !still => motion.travel(),
+            _ => Travel::default(),
+        };
+        if self.travel.left > 0. || self.opening.is_some() {
+            window.request_animation_frame();
+        }
+        let look = Look {
+            colors: colors(cx),
+            layout: Layout::of(window.viewport_size().width),
+        };
+        macro_rules! command {
+            ($command:expr) => {
+                cx.listener(|this, _, window, cx| this.run($command, window, cx))
+            };
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(look.colors.ground)
+            .text_color(look.colors.text)
+            .font_family(text::FAMILY)
+            .set(text::ROW)
+            // Letter shortcuts must not fire while the overlay's input has the keyboard.
+            .key_context(if self.overlay.is_some() {
+                "MailOverlay"
+            } else {
+                "Mail"
+            })
+            .track_focus(&self.focus)
+            .on_action::<SelectNext>(command!(Command::Next))
+            .on_action::<SelectPrevious>(command!(Command::Previous))
+            .on_action::<ScrollUp>(command!(Command::ScrollUp))
+            // In the list these keys move between mail, and in open mail they scroll it.
+            .on_action(cx.listener(|this, _: &Down, _, cx| match this.reading {
+                true => this.scroll("scrollBy(0, 80)", cx),
+                false => this.step(true, cx),
+            }))
+            .on_action(cx.listener(|this, _: &Up, _, cx| match this.reading {
+                true => this.scroll("scrollBy(0, -80)", cx),
+                false => this.step(false, cx),
+            }))
+            .on_action(cx.listener(|this, _: &First, _, cx| match this.reading {
+                true => this.scroll("scrollTo(0, 0)", cx),
+                false => this.move_to(0, cx),
+            }))
+            .on_action(cx.listener(|this, _: &Last, _, cx| match this.reading {
+                true => this.scroll("scrollTo(0, document.documentElement.scrollHeight)", cx),
+                false => this.move_to(usize::MAX, cx),
+            }))
+            .on_action::<ScrollDown>(command!(Command::ScrollDown))
+            .on_action::<Unfold>(command!(Command::Unfold))
+            .on_action::<ShowImages>(command!(Command::Images))
+            .on_action::<AlwaysImages>(command!(Command::AlwaysImages))
+            .on_action::<NextPart>(command!(Command::NextPart))
+            .on_action::<PreviousPart>(command!(Command::PreviousPart))
+            .on_action::<NextSplit>(command!(Command::NextSplit))
+            .on_action::<PreviousSplit>(command!(Command::PreviousSplit))
+            .on_action::<Sync>(command!(Command::Sync))
+            .on_action::<SignIn>(command!(Command::SignIn))
+            .on_action::<Open>(command!(Command::Open))
+            .on_action::<Back>(command!(Command::Back))
+            .on_action::<Done>(command!(Command::Done))
+            .on_action::<Star>(command!(Command::Star))
+            .on_action::<Unread>(command!(Command::Unread))
+            .on_action::<Label>(command!(Command::Label))
+            .on_action::<Undo>(command!(Command::Undo))
+            .on_action::<ShowCommands>(command!(Command::More))
+            .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
+            .on_action::<OverlayPrevious>(
+                cx.listener(|this, _, _, cx| this.move_highlight(false, cx)),
+            )
+            .on_action::<OverlayConfirm>(
+                cx.listener(|this, _, window, cx| this.choose(None, window, cx)),
+            )
+            .on_action::<OverlayClose>(
+                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+            )
+            .child(self.render_title_bar(look, cx))
+            .children(self.render_above(look, cx))
+            .child(self.render_line(look, cx))
+            .child(self.render_below(look, window.viewport_size().height, cx))
+            .children(self.render_foot(look, cx))
+    }
+}
+
+fn main() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            let mail = Some("Mail");
+            // Same depth as the input's own context, and bound later, so these win.
+            let overlay = Some("MailOverlay > Input");
+            cx.bind_keys([
+                KeyBinding::new("down", Down, mail),
+                KeyBinding::new("up", Up, mail),
+                KeyBinding::new("j", SelectNext, mail),
+                KeyBinding::new("k", SelectPrevious, mail),
+                KeyBinding::new("home", First, mail),
+                KeyBinding::new("end", Last, mail),
+                KeyBinding::new("enter", Open, mail),
+                KeyBinding::new("escape", Back, mail),
+                KeyBinding::new("e", Done, mail),
+                KeyBinding::new("s", Star, mail),
+                KeyBinding::new("u", Unread, mail),
+                KeyBinding::new("l", Label, mail),
+                KeyBinding::new("z", Undo, mail),
+                KeyBinding::new("cmd-r", Sync, mail),
+                KeyBinding::new("cmd-i", SignIn, mail),
+                KeyBinding::new("space", ScrollDown, mail),
+                KeyBinding::new("o", Unfold, mail),
+                KeyBinding::new("i", ShowImages, mail),
+                KeyBinding::new("shift-i", AlwaysImages, mail),
+                KeyBinding::new("n", NextPart, mail),
+                KeyBinding::new("p", PreviousPart, mail),
+                KeyBinding::new("shift-space", ScrollUp, mail),
+                KeyBinding::new("tab", NextSplit, mail),
+                KeyBinding::new("shift-tab", PreviousSplit, mail),
+                KeyBinding::new("cmd-k", ShowCommands, mail),
+                KeyBinding::new("down", OverlayNext, overlay),
+                KeyBinding::new("up", OverlayPrevious, overlay),
+                KeyBinding::new("enter", OverlayConfirm, overlay),
+                KeyBinding::new("escape", OverlayClose, overlay),
+                KeyBinding::new("cmd-k", OverlayClose, overlay),
+                KeyBinding::new("cmd-w", Hide, None),
+                KeyBinding::new("cmd-q", Quit, None),
+            ]);
+            cx.on_action(|_: &Hide, cx| cx.hide());
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, size(px(1240.), px(800.)), cx)),
+                window_min_size: Some(size(px(375.), px(420.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Lens".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(20.), px(15.))),
+                }),
+                ..TitleBar::window_options()
+            };
+            let opening = gpui_kit::open_window(options, cx, |window, cx| {
+                // Without a window there would be nobody to notice new mail.
+                if cfg!(target_os = "macos") {
+                    window.on_window_should_close(cx, |_, cx| {
+                        cx.hide();
+                        false
+                    });
+                }
+                Mail::new(window, cx)
+            });
+            cx.spawn(async move |cx| {
+                let (window, mail) = opening.await.expect("failed to open window");
+                cx.update(|cx| {
+                    cx.activate(true);
+                    notify::open_on_click(window, mail.clone(), cx);
+                    selftest::start_if_requested(window, mail, cx);
+                })
+            })
+            .detach();
+        });
+}

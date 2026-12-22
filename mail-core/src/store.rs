@@ -1,0 +1,625 @@
+//! The local copy of the mailbox.
+
+use std::{collections::HashMap, path::Path};
+
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::{
+    Result,
+    gmail::Label,
+    message::{Content, File, Message, Recipients},
+};
+
+const SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    date INTEGER NOT NULL,
+    sender TEXT NOT NULL,
+    address TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    snippet TEXT NOT NULL,
+    stale INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE bodies (
+    message_id TEXT PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+    html TEXT,
+    text TEXT
+);
+CREATE TABLE message_labels (
+    message_id TEXT NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    label_id TEXT NOT NULL,
+    PRIMARY KEY (message_id, label_id)
+) WITHOUT ROWID;
+CREATE INDEX message_labels_by_label ON message_labels (label_id);
+CREATE TABLE labels (id TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID;
+PRAGMA user_version = 1;
+";
+/// Messages opened here that Gmail still has to be told about.
+const ADD_READ_HERE: &str = "
+CREATE TABLE read_here (
+    message_id TEXT PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE
+) WITHOUT ROWID;
+PRAGMA user_version = 2;
+";
+
+/// Recipients and attachments, as JSON. The next sync gets them for mail stored without.
+const ADD_DETAILS: &str = "
+ALTER TABLE messages ADD COLUMN recipients TEXT NOT NULL DEFAULT '{\"to\":[],\"cc\":[]}';
+ALTER TABLE bodies ADD COLUMN files TEXT;
+UPDATE messages SET stale = 1;
+DELETE FROM meta WHERE key IN ('history', 'complete');
+PRAGMA user_version = 3;
+";
+
+/// The mail that Gmail shows in its primary tab. The next sync fills this in, and gets the newest
+/// mail of every tab; copies from before hold the newest mail of the whole inbox.
+const ADD_PRIMARY_TAB: &str = "
+CREATE TABLE primary_tab (
+    message_id TEXT PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE
+) WITHOUT ROWID;
+DELETE FROM meta WHERE key = 'complete';
+PRAGMA user_version = 4;
+";
+
+/// Version 4 got old forum mail without noticing that it belongs in the primary tab.
+const DROP_UNSORTED: &str = "
+DELETE FROM messages WHERE id NOT IN (SELECT message_id FROM primary_tab)
+    AND id IN (SELECT message_id FROM message_labels WHERE label_id = 'CATEGORY_FORUMS');
+DELETE FROM meta WHERE key = 'complete';
+PRAGMA user_version = 5;
+";
+
+/// Conversations of which every message is here, and not only those in the inbox.
+const ADD_THREADS: &str = "
+CREATE TABLE whole_threads (thread_id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE INDEX messages_by_thread ON messages (thread_id);
+PRAGMA user_version = 6;
+";
+
+/// The messages of the conversations in the inbox. Drafts are not messages yet.
+const IN_CONVERSATIONS: &str = "
+    m.thread_id IN (
+        SELECT t.thread_id FROM messages t
+        JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX')
+    AND NOT EXISTS (
+        SELECT 1 FROM message_labels h
+        WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
+
+/// What a list shows of one message.
+pub struct Summary {
+    pub id: String,
+    pub thread_id: String,
+    /// Milliseconds since 1970.
+    pub date: i64,
+    pub sender: String,
+    pub address: String,
+    pub subject: String,
+    pub snippet: String,
+    /// Gmail's own label ids, such as `UNREAD` or `CATEGORY_UPDATES`.
+    pub label_ids: Vec<String>,
+    /// Gmail shows it in the primary tab, whatever its labels say.
+    pub primary: bool,
+    /// The names of the labels the user made.
+    pub labels: Vec<String>,
+    /// The message itself is downloaded after the list.
+    pub has_body: bool,
+    pub has_html: bool,
+}
+
+pub struct Store {
+    db: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let failed = |error: std::io::Error| {
+            crate::Error::Other(format!("Can't open {}: {error}", path.display()))
+        };
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(failed)?;
+            // SQLite gives its side files the same access as the folder and database allow.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                    .map_err(failed)?;
+            }
+        }
+        Self::prepare(Connection::open(path)?)
+    }
+
+    fn prepare(mut db: Connection) -> Result<Self> {
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        // Deleted mail should not linger in the file.
+        db.pragma_update(None, "secure_delete", true)?;
+        // Immediate, so that two connections opening at once do not both create the tables.
+        let create = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = create.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            create.execute_batch(SCHEMA)?;
+        }
+        if version < 2 {
+            create.execute_batch(ADD_READ_HERE)?;
+        }
+        if version < 3 {
+            create.execute_batch(ADD_DETAILS)?;
+        }
+        if version < 4 {
+            create.execute_batch(ADD_PRIMARY_TAB)?;
+        }
+        if version < 5 {
+            create.execute_batch(DROP_UNSORTED)?;
+        }
+        if version < 6 {
+            create.execute_batch(ADD_THREADS)?;
+        }
+        create.commit()?;
+        Ok(Self { db })
+    }
+
+    /// The messages in the inbox, newest first.
+    pub fn inbox(&self) -> Result<Vec<Summary>> {
+        self.summaries(
+            "m.id IN (SELECT message_id FROM message_labels WHERE label_id = 'INBOX')",
+            [],
+        )
+    }
+
+    /// The conversations in the inbox, the one with the newest message first. Each has all its
+    /// messages that are here, oldest first.
+    pub fn conversations(&self) -> Result<Vec<Vec<Summary>>> {
+        let mut found: Vec<Vec<Summary>> = vec![];
+        let mut places: HashMap<String, usize> = HashMap::new();
+        for summary in self.summaries(IN_CONVERSATIONS, [])? {
+            let place = *places.entry(summary.thread_id.clone()).or_insert_with(|| {
+                found.push(vec![]);
+                found.len() - 1
+            });
+            found[place].push(summary);
+        }
+        for conversation in &mut found {
+            conversation.reverse();
+        }
+        Ok(found)
+    }
+
+    /// One conversation, oldest message first.
+    pub fn conversation(&self, thread_id: &str) -> Result<Vec<Summary>> {
+        let mut found = self.summaries(
+            &format!("m.thread_id = ?1 AND {IN_CONVERSATIONS}"),
+            [thread_id],
+        )?;
+        found.reverse();
+        Ok(found)
+    }
+
+    fn summaries(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<Summary>> {
+        let mut query = self.db.prepare_cached(&format!(
+            "SELECT m.id, m.date, m.sender, m.address, m.subject, m.snippet,
+                    group_concat(l.label_id, char(31)), group_concat(n.name, char(31)),
+                    b.message_id IS NOT NULL, b.html IS NOT NULL,
+                    p.message_id IS NOT NULL, m.thread_id
+             FROM messages m
+             LEFT JOIN bodies b ON b.message_id = m.id
+             LEFT JOIN primary_tab p ON p.message_id = m.id
+             LEFT JOIN message_labels l ON l.message_id = m.id
+             LEFT JOIN labels n ON n.id = l.label_id
+             WHERE {which}
+             GROUP BY m.id
+             ORDER BY m.date DESC, m.id DESC",
+        ))?;
+        let split = |joined: Option<String>| -> Vec<String> {
+            joined
+                .map(|joined| joined.split('\u{1f}').map(Into::into).collect())
+                .unwrap_or_default()
+        };
+        let rows = query.query_map(params, |row| {
+            Ok(Summary {
+                id: row.get(0)?,
+                date: row.get(1)?,
+                sender: row.get(2)?,
+                address: row.get(3)?,
+                subject: row.get(4)?,
+                snippet: row.get(5)?,
+                label_ids: split(row.get(6)?),
+                labels: split(row.get(7)?),
+                has_body: row.get(8)?,
+                has_html: row.get(9)?,
+                primary: row.get(10)?,
+                thread_id: row.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn has_thread(&self, thread_id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM messages WHERE thread_id = ?1")?
+            .exists([thread_id])?)
+    }
+
+    /// Conversations in the inbox that may have more messages than are here, newest first.
+    pub(crate) fn partial_threads(&self, limit: usize) -> Result<Vec<String>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT m.thread_id FROM messages m
+             JOIN message_labels l ON l.message_id = m.id AND l.label_id = 'INBOX'
+             WHERE m.thread_id NOT IN (SELECT thread_id FROM whole_threads)
+             GROUP BY m.thread_id ORDER BY max(m.date) DESC LIMIT ?1",
+        )?;
+        let ids = query.query_map([limit as i64], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn set_whole(&mut self, threads: &[String]) -> Result<()> {
+        let change = self.db.transaction()?;
+        for thread in threads {
+            change
+                .prepare_cached("INSERT OR IGNORE INTO whole_threads VALUES (?1)")?
+                .execute([thread])?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// The HTML and plain text versions of a message. `None` if it is not stored.
+    pub fn body(&self, id: &str) -> Result<Option<(Option<String>, Option<String>)>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT html, text FROM bodies WHERE message_id = ?1")?
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?)
+    }
+
+    /// Who a message went to and what is attached, as far as it is downloaded.
+    pub fn details(&self, id: &str) -> Result<(Recipients, Vec<File>)> {
+        let found: Option<(String, Option<String>)> = self
+            .db
+            .prepare_cached(
+                "SELECT m.recipients, b.files FROM messages m
+                 LEFT JOIN bodies b ON b.message_id = m.id WHERE m.id = ?1",
+            )?
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let (recipients, files) = found.unwrap_or_default();
+        Ok((
+            serde_json::from_str(&recipients).unwrap_or_default(),
+            files
+                .and_then(|files| serde_json::from_str(&files).ok())
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// The address of the mailbox this is a copy of.
+    pub fn account(&self) -> Result<Option<String>> {
+        self.meta("account")
+    }
+
+    pub(crate) fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Whether images from the web show without asking.
+    pub fn shows_images(&self) -> Result<bool> {
+        Ok(self.meta("images")?.is_some())
+    }
+
+    pub fn set_shows_images(&self, shown: bool) -> Result<()> {
+        match shown {
+            true => self.set_meta("images", "always"),
+            false => self.clear_meta("images"),
+        }
+    }
+
+    pub(crate) fn clear_meta(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Stored, and not waiting to be downloaded again.
+    pub(crate) fn is_current(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND stale = 0")?
+            .exists([id])?)
+    }
+
+    pub(crate) fn save(&mut self, messages: &[Message]) -> Result<()> {
+        let change = self.db.transaction()?;
+        for message in messages {
+            // Not a replacement: the body stays, and a message's text never changes.
+            change.execute(
+                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients",
+                params![
+                    message.id,
+                    message.thread_id,
+                    message.date,
+                    message.sender,
+                    message.address,
+                    message.subject,
+                    message.snippet,
+                    serde_json::to_string(&message.recipients).expect("plain data")
+                ],
+            )?;
+            change.execute(
+                "DELETE FROM message_labels WHERE message_id = ?1",
+                [&message.id],
+            )?;
+            insert_labels(&change, &message.id, &message.labels)?;
+        }
+        change.execute(
+            "DELETE FROM message_labels WHERE label_id = 'UNREAD'
+             AND message_id IN (SELECT message_id FROM read_here)",
+            [],
+        )?;
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Notes what is in Gmail's primary tab, from a list of its newest mail. `all` says that the
+    /// list has everything; otherwise mail older than the list stays as it was. Tells whether
+    /// anything moved.
+    pub(crate) fn set_primary(&mut self, ids: &[String], all: bool) -> Result<bool> {
+        // Immediate, because it reads before it writes, and others may write in between.
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        change.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS listed (id TEXT PRIMARY KEY) WITHOUT ROWID;
+             DELETE FROM listed;",
+        )?;
+        for id in ids {
+            change
+                .prepare_cached("INSERT OR IGNORE INTO listed VALUES (?1)")?
+                .execute([id])?;
+        }
+        let since: Option<i64> = match all {
+            true => Some(i64::MIN),
+            false => change.query_row(
+                "SELECT min(date) FROM messages WHERE id IN (SELECT id FROM listed)",
+                [],
+                |row| row.get(0),
+            )?,
+        };
+        let left = change.execute(
+            "DELETE FROM primary_tab WHERE message_id NOT IN (SELECT id FROM listed)
+             AND message_id IN (SELECT id FROM messages WHERE date >= ?1)",
+            [since],
+        )?;
+        let joined = change.execute(
+            "INSERT OR IGNORE INTO primary_tab
+             SELECT id FROM messages WHERE id IN (SELECT id FROM listed)",
+            [],
+        )?;
+        change.commit()?;
+        Ok(left + joined > 0)
+    }
+
+    /// Does nothing for messages that were deleted, or signed out of, in the meantime.
+    pub(crate) fn save_contents(&mut self, contents: &[Content]) -> Result<()> {
+        let change = self.db.transaction()?;
+        for content in contents {
+            change.execute(
+                "INSERT OR REPLACE INTO bodies (message_id, html, text, files)
+                 SELECT id, ?2, ?3, ?4 FROM messages WHERE id = ?1",
+                params![
+                    content.id,
+                    content.html,
+                    content.text,
+                    serde_json::to_string(&content.files).expect("plain data")
+                ],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Messages to show whose text or attachments are not here yet, newest first.
+    pub(crate) fn without_body(&self, limit: usize) -> Result<Vec<String>> {
+        let mut query = self.db.prepare_cached(&format!(
+            "SELECT m.id FROM messages m
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM bodies b WHERE b.message_id = m.id AND b.files IS NOT NULL)
+             AND {IN_CONVERSATIONS}
+             ORDER BY m.date DESC, m.id DESC LIMIT ?1",
+        ))?;
+        let ids = query.query_map([limit as i64], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes effect here at once. The engine tells Gmail when it can.
+    pub fn mark_read(&mut self, id: &str) -> Result<()> {
+        let change = self.db.transaction()?;
+        let was_unread = change.execute(
+            "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = 'UNREAD'",
+            [id],
+        )?;
+        if was_unread > 0 {
+            change.execute("INSERT OR IGNORE INTO read_here VALUES (?1)", [id])?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn read_here(&self) -> Result<Vec<String>> {
+        let mut query = self.db.prepare_cached("SELECT message_id FROM read_here")?;
+        let ids = query.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn forget_read_here(&self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            self.db
+                .execute("DELETE FROM read_here WHERE message_id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_labels(&self, id: &str, labels: &[String]) -> Result<()> {
+        Ok(insert_labels(&self.db, id, labels)?)
+    }
+
+    pub(crate) fn remove_labels(&self, id: &str, labels: &[String]) -> Result<()> {
+        for label in labels {
+            self.db.execute(
+                "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
+                [id, label],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn knows_label(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM labels WHERE id = ?1")?
+            .exists([id])?)
+    }
+
+    pub(crate) fn delete(&self, id: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM messages WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Keeps everything readable, but has the next full sync download or drop it.
+    pub(crate) fn mark_all_stale(&self) -> Result<()> {
+        self.db.execute_batch(
+            "BEGIN;
+             UPDATE messages SET stale = 1;
+             DELETE FROM whole_threads;
+             COMMIT;",
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_stale(&self) -> Result<()> {
+        self.db
+            .execute("DELETE FROM messages WHERE stale = 1", [])?;
+        Ok(())
+    }
+
+    /// Remembers the names of the labels the user made; Gmail's own are known by id.
+    pub(crate) fn set_label_names(&mut self, labels: &[Label]) -> Result<()> {
+        let change = self.db.transaction()?;
+        change.execute("DELETE FROM labels", [])?;
+        for label in labels
+            .iter()
+            .filter(|label| label.kind.as_deref() == Some("user"))
+        {
+            change.execute(
+                "INSERT INTO labels (id, name) VALUES (?1, ?2)",
+                [&label.id, &label.name],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Forgets the whole mailbox.
+    pub(crate) fn clear(&mut self) -> Result<()> {
+        self.db.execute_batch(
+            "BEGIN;
+             DELETE FROM messages;
+             DELETE FROM whole_threads;
+             DELETE FROM labels;
+             DELETE FROM meta;
+             COMMIT;
+             VACUUM;",
+        )?;
+        // Old pages also sit in the log until it is emptied. A reader can delay that; closing
+        // the app finishes the job.
+        self.db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+}
+
+fn insert_labels(db: &Connection, id: &str, labels: &[String]) -> rusqlite::Result<()> {
+    let mut insert = db.prepare_cached(
+        "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+    )?;
+    for label in labels {
+        insert.execute([id, label])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_from_an_older_version_stays_readable_and_is_completed() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(ADD_READ_HERE).unwrap();
+        db.execute_batch(
+            "INSERT INTO messages VALUES ('a', 't', 1, 'Bo', 'bo@x.example', 'Hi', 'Hello', 0);
+             INSERT INTO message_labels VALUES ('a', 'INBOX');
+             INSERT INTO bodies VALUES ('a', NULL, 'Hello there');
+             INSERT INTO meta VALUES ('history', '7'), ('account', 'me@x.example');",
+        )
+        .unwrap();
+        let store = Store::prepare(db).unwrap();
+        assert!(store.inbox().unwrap()[0].has_body);
+        assert_eq!(store.body("a").unwrap().unwrap().1.unwrap(), "Hello there");
+        assert_eq!(store.details("a").unwrap(), Default::default());
+        // Both the list and the text are asked for again.
+        assert_eq!(store.meta("history").unwrap(), None);
+        assert!(!store.is_current("a").unwrap());
+        assert_eq!(store.without_body(9).unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn a_short_list_of_the_primary_tab_leaves_older_mail_alone() {
+        let mut store = Store::prepare(Connection::open_in_memory().unwrap()).unwrap();
+        for (date, id) in ["old", "mid", "new"].iter().enumerate() {
+            store
+                .db
+                .execute(
+                    "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet)
+                     VALUES (?1, 't', ?2, '', '', '', '')",
+                    params![id, date as i64],
+                )
+                .unwrap();
+            insert_labels(&store.db, id, &["INBOX".into()]).unwrap();
+        }
+        let primary = |store: &Store| -> Vec<String> {
+            let inbox = store.inbox().unwrap().into_iter();
+            inbox.filter(|row| row.primary).map(|row| row.id).collect()
+        };
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert!(
+            store
+                .set_primary(&ids(&["new", "old", "unknown"]), true)
+                .unwrap()
+        );
+        assert_eq!(primary(&store), ["new", "old"]);
+        assert!(store.set_primary(&ids(&["mid"]), false).unwrap());
+        assert_eq!(primary(&store), ["mid", "old"]);
+        assert!(!store.set_primary(&ids(&["mid"]), false).unwrap());
+        assert!(store.set_primary(&[], true).unwrap());
+        assert!(primary(&store).is_empty());
+    }
+}
