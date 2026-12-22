@@ -10,7 +10,7 @@ use std::{
 };
 
 use fake::{Fake, REFRESH, message};
-use mail_core::{Act, Config, Engine, Event, Listing, Place, Status, Store};
+use mail_core::{Act, Config, Engine, Event, Listing, Place, Status, Store, Summary};
 use serde_json::{Value, json};
 
 struct Running {
@@ -133,8 +133,11 @@ fn a_place_shows_what_is_here_and_gets_the_rest_part_by_part() {
     }
     let (fake, run) = ready("sent", messages);
     let sent = Place::Sent;
+    // With their text too, or that is counted below.
     run.eventually("conversations are complete", |run| {
-        run.listing(&sent).rows.len() == 7
+        let rows = run.listing(&sent).rows;
+        let has_text = |(_, parts): &(i64, Vec<Summary>)| parts.iter().all(|part| part.has_body);
+        rows.len() == 7 && rows.iter().all(has_text)
     });
     let first = run.listing(&sent);
     assert!(first.unknown && first.loose && !first.whole);
