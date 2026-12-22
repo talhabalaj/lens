@@ -1,5 +1,6 @@
-//! Reads Gmail into a local SQLite database. No UI. The only change it makes to the mailbox is
-//! to mark messages as read, although `gmail.modify` would allow more.
+//! Reads Gmail into a local SQLite database, and gets attached files when asked. No UI. The only
+//! change it makes to the mailbox is to mark messages as read, although `gmail.modify` would allow
+//! more.
 
 mod attachments;
 mod engine;

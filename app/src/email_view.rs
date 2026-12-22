@@ -503,49 +503,53 @@ pub fn link_at(x: f32, y: f32) -> String {
     )
 }
 
-/// The links on the screen: a line for each, with its place and address.
+/// Where a link is on the screen, if it is there.
+const PLACE: &str = "
+    const place = ([link, frame]) => {
+        const seen = { opacityProperty: true, visibilityProperty: true };
+        if (Element.prototype.checkVisibility.call(link, seen) === false) return;
+        const around = frame?.getBoundingClientRect();
+        if (frame && !around.width) return;
+        const left = around?.left ?? 0, top = around?.top ?? 0;
+        const box = [link, ...Element.prototype.querySelectorAll.call(link, '*')]
+            .flatMap(it => [...Element.prototype.getClientRects.call(it)])
+            .find(it => it.width > 1 && it.height > 1 &&
+                it.bottom + top > 4 && it.top + top < innerHeight - 4 &&
+                it.right + left > 4 && it.left + left < innerWidth - 4);
+        return box && [Math.max(box.left + left, 0) + scrollX, Math.max(box.top + top, 0) + scrollY];
+    };
+";
+
+/// The links on the screen: a line for each, with its number and address. The page keeps them, for
+/// `letter_links`.
 pub fn find_links() -> String {
     format!(
-        "(() => {{ {OURS}
-            const found = [];
-            const look = (page, left, top) => {{
-                for (const link of all(page, 'a')) {{
-                    const seen = {{ opacityProperty: true, visibilityProperty: true }};
-                    if (!address(link) || link.checkVisibility?.(seen) === false) continue;
-                    const box = [link, ...link.querySelectorAll('*')]
-                        .flatMap(it => [...Element.prototype.getClientRects.call(it)])
-                        .find(it => it.width > 1 && it.height > 1 &&
-                            it.bottom + top > 4 && it.top + top < innerHeight - 4 &&
-                            it.right + left > 4 && it.left + left < innerWidth - 4);
-                    if (!box) continue;
-                    const x = Math.max(box.left + left, 0) + scrollX;
-                    const y = Math.max(box.top + top, 0) + scrollY;
-                    found.push(x + ' ' + y + ' ' + address(link));
-                }}
-            }};
-            look(document, 0, 0);
-            for (const frame of all(document, 'iframe')) {{
-                const box = frame.getBoundingClientRect();
-                if (box.width && frame.contentDocument) look(frame.contentDocument, box.left, box.top);
-            }}
-            return found.join('\\n');
+        "(() => {{ {OURS} {PLACE}
+            const links = all(document, 'a').map(link => [link]);
+            for (const frame of all(document, 'iframe'))
+                if (frame.contentDocument)
+                    links.push(...all(frame.contentDocument, 'a').map(link => [link, frame]));
+            const found = links.filter(it => address(it[0]) && place(it));
+            self[Symbol.for('lens links')] = found;
+            return found.map(([link], ix) => ix + ' ' + address(link)).join('\\n');
         }})()"
     )
 }
 
-/// Puts letters at these places of the page, and takes away the ones from before. They are above
-/// everything in the page, and out of reach of its styles.
-pub fn letter_links(places: &[(&str, f32, f32)]) -> String {
-    let letters: String = places
+/// Puts letters on the links with these numbers, and takes away the ones from before. They are
+/// above everything in the page, and out of reach of its styles.
+pub fn letter_links(letters: &[(&str, usize)]) -> String {
+    let letters: String = letters
         .iter()
-        .map(|(code, x, y)| format!("['{code}',{x},{y}],"))
+        .map(|(code, ix)| format!("['{code}',{ix}],"))
         .collect();
     let (gold, text) = (LIGHT.gold, LIGHT.on_gold);
     format!(
-        "(() => {{ {OURS}
-            const place = Symbol.for('lens letters');
-            self[place]?.host.remove();
-            self[place] = undefined;
+        "(() => {{ {OURS} {PLACE}
+            const kept = Symbol.for('lens letters');
+            clearInterval(self[kept]?.moving);
+            self[kept]?.host.remove();
+            self[kept] = undefined;
             const letters = [{letters}];
             if (!letters.length) return;
             const make = name => doc.createElement.call(document, name);
@@ -560,18 +564,29 @@ pub fn letter_links(places: &[(&str, f32, f32)]) -> String {
                 color:#{text:06x};font:700 12px/17px ui-rounded,-apple-system,sans-serif;text-transform:uppercase;
                 white-space:nowrap;box-shadow:0 0 0 1px #fff,0 1px 4px #0006}}b.off{{display:none}}`;
             inside.append(look);
-            const shown = letters.map(([code, x, y]) => {{
+            const links = self[Symbol.for('lens links')] ?? [];
+            const shown = letters.map(([code, ix]) => {{
                 const letter = make('b');
-                const right = scrollX + innerWidth - 40;
-                letter.style.left = Math.min(Math.max(x - 12, scrollX + 2), right) + 'px';
-                letter.style.top = Math.max(y - 14, scrollY + 2) + 'px';
                 letter.textContent = code;
                 inside.append(letter);
-                return [code, letter];
+                return [code, letter, links[ix]];
             }});
+            // The page can still move, such as when an image arrives. A letter must never be on
+            // another link than its own.
+            const move = () => {{
+                for (const [, letter, link] of shown) {{
+                    const at = link && place(link);
+                    letter.style.visibility = at ? '' : 'hidden';
+                    if (!at) continue;
+                    const right = scrollX + innerWidth - 40;
+                    letter.style.left = Math.min(Math.max(at[0] - 12, scrollX + 2), right) + 'px';
+                    letter.style.top = Math.max(at[1] - 14, scrollY + 2) + 'px';
+                }}
+            }};
+            move();
             get(document, 'documentElement').append(host);
             host.showPopover();
-            self[place] = {{ host, shown }};
+            self[kept] = {{ host, shown, moving: setInterval(move, 50) }};
         }})()"
     )
 }

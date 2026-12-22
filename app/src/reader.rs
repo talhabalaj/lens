@@ -1,4 +1,4 @@
-//! The open message.
+//! The open message, and the bottom row while it has something to say.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

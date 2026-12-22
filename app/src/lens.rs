@@ -1636,8 +1636,9 @@ impl Mail {
                 })));
             }
             let mut hints = self.hints();
-            // No room, and there are other ways: a button to sign in, and the wheel to scroll.
-            hints.retain(|hint| !matches!(hint.0, "Cmd I" | "Space"));
+            // No room, and there are other ways: a button to sign in, the wheel to scroll, and links
+            // to click.
+            hints.retain(|hint| !matches!(hint.0, "Cmd I" | "Space" | "V"));
             if hints.is_empty() {
                 return None;
             }

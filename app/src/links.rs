@@ -80,14 +80,13 @@ fn attaches(field: &str) -> bool {
     name.is_some_and(|(name, _)| name.to_ascii_lowercase().starts_with("attach"))
 }
 
-/// The answer of `email_view::find_links`.
-fn parse_places(text: &str) -> Vec<(f32, f32, Link)> {
-    let place = |line: &str| {
-        let mut parts = line.splitn(3, ' ');
-        let mut number = || parts.next()?.parse().ok().filter(|it: &f32| it.is_finite());
-        Some((number()?, number()?, Link::new(parts.next()?)?))
+/// The answer of `email_view::find_links`: the links that can open, with their numbers.
+fn parse_links(text: &str) -> Vec<(usize, Link)> {
+    let link = |line: &str| {
+        let (number, address) = line.split_once(' ')?;
+        Some((number.parse().ok()?, Link::new(address)?))
     };
-    text.lines().filter_map(place).collect()
+    text.lines().filter_map(link).collect()
 }
 
 /// Letters that are easy to reach come first.
@@ -227,14 +226,14 @@ impl Mail {
         self.links.lettered = Some(Lettered::default());
         let answer = self.ask_page(&email_view::find_links(), cx);
         cx.spawn(async move |mail, cx| {
-            let found = parse_places(&answer.await.unwrap_or_default());
+            let found = parse_links(&answer.await.unwrap_or_default());
             let _ = mail.update(cx, |mail, cx| mail.show_letters(found, cx));
         })
         .detach();
         cx.notify();
     }
 
-    fn show_letters(&mut self, found: Vec<(f32, f32, Link)>, cx: &mut Context<Self>) {
+    fn show_letters(&mut self, found: Vec<(usize, Link)>, cx: &mut Context<Self>) {
         let Some(lettered) = &mut self.links.lettered else {
             return;
         };
@@ -244,10 +243,10 @@ impl Mail {
             return;
         }
         let codes = codes(found.len());
-        let places = codes.iter().zip(&found);
-        let places: Vec<_> = places.map(|(code, (x, y, _))| (&**code, *x, *y)).collect();
-        let script = email_view::letter_links(&places);
-        let links = found.into_iter().map(|(_, _, link)| link);
+        let letters = codes.iter().zip(&found);
+        let letters: Vec<_> = letters.map(|(code, (ix, _))| (&**code, *ix)).collect();
+        let script = email_view::letter_links(&letters);
+        let links = found.into_iter().map(|(_, link)| link);
         lettered.links = Some(codes.iter().cloned().zip(links).collect());
         self.in_links_page(&script, cx);
         self.letters_typed(cx);
@@ -329,7 +328,7 @@ pub const HINT: crate::lens::Hint = ("V", "Links", Command::Links);
 
 #[cfg(test)]
 mod tests {
-    use super::{Link, codes, parse_places};
+    use super::{Link, codes, parse_links};
 
     fn address(written: &str) -> Option<String> {
         Link::new(written).map(|link| link.address)
@@ -435,11 +434,13 @@ mod tests {
     }
 
     #[test]
-    fn places_of_links() {
-        let found = parse_places(
-            "1.5 2 https://a.example/a b\nNaN 2 https://a.example\nbroken\n3 4 file:///x\n\n",
+    fn numbers_of_links() {
+        let found = parse_links(
+            "0 https://a.example/a b\nx https://a.example\nbroken\n1 file:///x\n2 //b.example\n\n",
         );
-        let link = Link::new("https://a.example/a%20b").unwrap();
-        assert_eq!(found, [(1.5, 2., link)]);
+        let link = |address| Link::new(address).unwrap();
+        // The page counts the ones that cannot open too.
+        let first = link("https://a.example/a%20b");
+        assert_eq!(found, [(0, first), (2, link("https://b.example/"))]);
     }
 }

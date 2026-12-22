@@ -255,7 +255,7 @@ impl Mail {
                 };
                 let result = match bytes {
                     Ok(bytes) => put(&bytes).map_err(|error| error.to_string()),
-                    Err(mail_core::Error::SignedOut) => Err("sign in again first".into()),
+                    Err(mail_core::Error::SignedOut) => Err("Sign in again first".into()),
                     Err(error) => Err(error.to_string()),
                 };
                 let _ = send.try_send(result);
@@ -287,7 +287,7 @@ impl Mail {
                         show(&path, act, cx);
                         cx.notify();
                     }
-                    Err(error) => mail.say(format!("Can't get {name}: {error}"), cx),
+                    Err(error) => mail.say(format!("{error}: {name}"), cx),
                 }
             });
         })
@@ -441,23 +441,25 @@ impl Mail {
             .pr(px(12.))
             .pt(px(10.))
             .child(bold("Attached files").text_color(colors.gold))
-            .children(
-                [
-                    ("Enter", "looks at it"),
-                    ("Cmd Enter", "opens it"),
-                    ("Cmd S", "saves it in Downloads"),
-                    ("Cmd Shift S", "asks where"),
-                ]
-                .map(|(key, does)| {
-                    div()
-                        .mt(px(4.))
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .text_color(colors.muted)
-                        .child(bold(key).text_color(colors.text))
-                        .child(does)
-                }),
-            );
+            .when(!self.files.is_asking(), |this| {
+                this.children(
+                    [
+                        ("Enter", "looks at it"),
+                        ("Cmd Enter", "opens it"),
+                        ("Cmd S", "saves it in Downloads"),
+                        ("Cmd Shift S", "asks where"),
+                    ]
+                    .map(|(key, does)| {
+                        div()
+                            .mt(px(4.))
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(colors.muted)
+                            .child(bold(key).text_color(colors.text))
+                            .child(does)
+                    }),
+                )
+            });
         Some(
             div()
                 .flex_1()
