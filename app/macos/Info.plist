@@ -22,6 +22,22 @@
 	<true/>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>To save the attached files that you choose.</string>
+	<!-- Offers Lens as a mail app. Which one opens these addresses is up to the user. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Email address</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mailto</string>
+			</array>
+		</dict>
+	</array>
 	<!-- New mail should arrive on time while the window is hidden. -->
 	<key>LSAppNapIsDisabled</key>
 	<true/>

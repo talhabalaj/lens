@@ -4,15 +4,21 @@ mod command;
 mod email_view;
 mod files;
 mod fixtures;
+mod keys;
 mod lens;
 mod links;
+mod log;
 mod mac;
 mod mailbox;
+mod mailto;
+mod menu;
 mod motion;
 mod notify;
 mod reader;
 mod search;
 mod selftest;
+mod settings;
+mod settings_view;
 mod theme;
 #[allow(dead_code)]
 mod tokens;
@@ -58,6 +64,10 @@ actions!(
         Label,
         Undo,
         ShowCommands,
+        ShowKeys,
+        ShowSettings,
+        PreviousValue,
+        NextValue,
         Search,
         Sync,
         SignIn,
@@ -133,6 +143,11 @@ struct Mail {
     /// When signing out was last held back, because changes would be lost.
     sign_out_asked: Option<Instant>,
     notifications_off: bool,
+    /// The app that opens email addresses, and whether that is Lens.
+    mail_app: Option<(String, bool)>,
+    outside: notify::Outside,
+    /// Someone can see the window, so what it shows counts as read.
+    seen: bool,
     focus: FocusHandle,
     webview: Entity<WebView>,
     gate: Gate,
@@ -179,7 +194,8 @@ impl Mail {
                 )
                 .expect("failed to create the email webview");
                 let _ = view.set_visible(false);
-                let _ = view.set_theme(theme::webview_theme());
+                let _ = view.set_theme(theme::webview_theme(cx));
+                let _ = view.set_zoom(settings::Settings::page_scale(cx).into());
                 view
             });
             let files = Files::new(mailbox.opened());
@@ -192,8 +208,14 @@ impl Mail {
             });
             // People change the setting in another app, so look again whenever this one is back.
             let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-                if window.is_window_active() {
+                this.seen = window.is_window_active();
+                if this.seen {
                     this.check_notifications(cx);
+                    this.look_for_mail_app(cx);
+                    // What came into the open conversation while nobody was looking.
+                    if let Some(ix) = this.current().filter(|_| this.reading) {
+                        this.mark_read(ix);
+                    }
                 }
             });
             let (points, pointer) = async_channel::unbounded();
@@ -208,10 +230,17 @@ impl Mail {
                     }
                 }
             });
+            // The choice was kept with the mail once.
+            if settings::get(cx).images.is_none() && mailbox.shows_images() {
+                settings::change(cx, |it| it.images = Some(true));
+            }
+            // Whatever changes the mail also has the window drawn again.
+            cx.observe_self(|this: &mut Self, cx| this.show_outside(cx))
+                .detach();
             let mut this = Self {
                 messages: mailbox.messages(),
                 with_images: HashSet::new(),
-                always_images: mailbox.shows_images(),
+                always_images: settings::get(cx).images.unwrap_or(false),
                 has_images: false,
                 mailbox,
                 visible: vec![],
@@ -235,6 +264,9 @@ impl Mail {
                 failure: None,
                 sign_out_asked: None,
                 notifications_off: false,
+                mail_app: None,
+                outside: Default::default(),
+                seen: true,
                 focus,
                 webview,
                 gate,
@@ -252,6 +284,8 @@ impl Mail {
                 _activation: activation,
             };
             this.show_split(0, cx);
+            this.look_for_mail_app(cx);
+            this.find_announced(cx);
             this.check_notifications(cx);
             this
         })
@@ -348,6 +382,9 @@ impl Mail {
         // A shorter line gives the page this much more height. If that left nothing to scroll,
         // the page would return to its top and bring the tall line back, over and over.
         let gained = size::LINE_H_NARROW + size::ABOVE_ROWS_H - size::LINE_H_SCROLLED;
+        // The window may be drawn larger, and the page counts in its own points.
+        let settings = settings::get(cx);
+        let gained = gained * settings.text.of_interface() / settings.message_text.of_messages();
         let scrolled = if self.scrolled {
             top > 0.
         } else {
@@ -463,7 +500,7 @@ impl Mail {
                 self.selected = row;
                 // There may be more messages in the conversation now.
                 self.load_current(cx);
-                if self.reading {
+                if self.reading && self.seen {
                     self.mark_read(self.visible[row]);
                 }
                 cx.notify();
@@ -574,7 +611,8 @@ impl Mail {
     fn switch_images(&mut self, cx: &mut Context<Self>) {
         let hidden = self.hides_images();
         self.always_images = !self.always_images;
-        self.mailbox.set_shows_images(self.always_images);
+        let always = self.always_images;
+        settings::change(cx, |it| it.images = Some(always));
         if hidden {
             self.reload_with_images(cx);
         }
@@ -664,10 +702,12 @@ impl Mail {
     fn open_by_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.end_search(cx);
         let has = |message: &Message| message.parts.iter().any(|part| part.key == key);
-        let Some(ix) = self.messages.iter().position(has) else {
-            return;
-        };
+        let found = self.messages.iter().position(has);
         self.close_overlay(window, cx);
+        let Some(ix) = found else {
+            self.close_message(cx);
+            return self.say("That message is not in the inbox any more".into(), cx);
+        };
         self.open_index(ix, cx);
     }
 
@@ -965,7 +1005,12 @@ impl Mail {
                 self.mailbox.sign_out()
             }
             Command::Sync => self.mailbox.sync(),
-            Command::Notifications => cx.open_url(mac::NOTIFICATION_SETTINGS),
+            Command::Notifications => cx.open_url(&mac::notification_settings()),
+            Command::Keys => self.open_overlay(command::Kind::Keys, window, cx),
+            // The same key closes them.
+            Command::Settings if self.shows_settings() => self.close_overlay(window, cx),
+            Command::Settings => self.open_overlay(command::Kind::Settings, window, cx),
+            Command::Log => menu::show_log(cx),
             Command::Back => self.close_message(cx),
             Command::Done | Command::Trash | Command::Spam | Command::Star | Command::Unread => {
                 self.run_on(self.selected, command, cx)
@@ -977,10 +1022,28 @@ impl Mail {
         }
     }
 
+    /// For keys, and for the menu bar, which also works while commands or settings cover the list.
+    /// They close first, so that nothing happens behind them.
+    fn press(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // Settings close on their own key.
+        if self.overlay.is_some() && command != Command::Settings {
+            self.close_overlay(window, cx);
+            if command == Command::Back {
+                return;
+            }
+        }
+        self.run(command, window, cx)
+    }
+
     /// Changes that Gmail has not heard of go with the mail, so the first try only says so.
     fn holds_back_sign_out(&self) -> bool {
         let asked = self.sign_out_asked;
         self.mailbox.has_unsent() && asked.is_none_or(|at| at.elapsed() > SIGN_OUT_AGAIN)
+    }
+
+    fn shows_settings(&self) -> bool {
+        let kind = self.overlay.as_ref().map(|overlay| overlay.kind);
+        kind == Some(command::Kind::Settings)
     }
 
     fn step_split(&mut self, by: usize, cx: &mut Context<Self>) {
@@ -1011,10 +1074,14 @@ impl Render for Mail {
         };
         macro_rules! command {
             ($command:expr) => {
-                cx.listener(|this, _, window, cx| this.run($command, window, cx))
+                cx.listener(|this, _, window, cx| this.press($command, window, cx))
             };
         }
         div()
+            .id("mail")
+            // VoiceOver follows the highlighted row only inside something that it knows.
+            .role(Role::Group)
+            .aria_label("Mail")
             .size_full()
             .flex()
             .flex_col()
@@ -1026,6 +1093,8 @@ impl Render for Mail {
             .key_context(if self.files.is_asking() || self.links.has_letters() {
                 // Has no shortcuts. These take the keys as they come.
                 "MailKeys"
+            } else if self.shows_settings() {
+                "MailSettings"
             } else if self.overlay.is_some() {
                 "MailOverlay"
             } else if self.types_search() {
@@ -1087,6 +1156,14 @@ impl Render for Mail {
             .on_action::<Label>(command!(Command::Label))
             .on_action::<Undo>(command!(Command::Undo))
             .on_action::<ShowCommands>(command!(Command::More))
+            .on_action::<ShowKeys>(command!(Command::Keys))
+            .on_action::<ShowSettings>(command!(Command::Settings))
+            .on_action::<PreviousValue>(
+                cx.listener(|this, _, window, cx| this.previous_value(window, cx)),
+            )
+            .on_action::<NextValue>(
+                cx.listener(|this, _, window, cx| this.following_value(window, cx)),
+            )
             .on_action::<Search>(command!(Command::Search))
             .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
             .on_action::<OverlayPrevious>(
@@ -1107,10 +1184,16 @@ impl Render for Mail {
 }
 
 fn main() {
-    gpui_kit::application()
+    let (opened, addresses) = async_channel::unbounded();
+    mailto::application(opened)
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
+            log::start();
+            settings::start(cx);
+            theme::set_scale(cx);
+            let clicks = notify::listen(cx);
+            let settings = Some("MailSettings");
             let mail = Some("Mail");
             // Same depth as the input's own context, and bound later, so these win.
             let overlay = Some("MailOverlay > Input");
@@ -1146,6 +1229,19 @@ fn main() {
                 KeyBinding::new("tab", NextSplit, mail),
                 KeyBinding::new("shift-tab", PreviousSplit, mail),
                 KeyBinding::new("cmd-k", ShowCommands, mail),
+                KeyBinding::new("?", ShowKeys, mail),
+                KeyBinding::new("cmd-,", ShowSettings, None),
+                KeyBinding::new("down", OverlayNext, settings),
+                KeyBinding::new("j", OverlayNext, settings),
+                KeyBinding::new("tab", OverlayNext, settings),
+                KeyBinding::new("up", OverlayPrevious, settings),
+                KeyBinding::new("k", OverlayPrevious, settings),
+                KeyBinding::new("shift-tab", OverlayPrevious, settings),
+                KeyBinding::new("left", PreviousValue, settings),
+                KeyBinding::new("right", NextValue, settings),
+                KeyBinding::new("enter", OverlayConfirm, settings),
+                KeyBinding::new("space", OverlayConfirm, settings),
+                KeyBinding::new("escape", OverlayClose, settings),
                 KeyBinding::new("/", Search, mail),
                 KeyBinding::new("enter", Open, search),
                 KeyBinding::new("down", Down, search),
@@ -1158,8 +1254,15 @@ fn main() {
                 KeyBinding::new("cmd-w", Hide, None),
                 KeyBinding::new("cmd-q", Quit, None),
             ]);
+            cx.bind_keys(menu::keys());
+            menu::start(cx);
             cx.on_action(|_: &Hide, cx| cx.hide());
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_app_quit(|_| {
+                log::quit();
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -1191,7 +1294,8 @@ fn main() {
                 let (window, mail) = opening.await.expect("failed to open window");
                 cx.update(|cx| {
                     cx.activate(true);
-                    notify::open_on_click(window, mail.clone(), cx);
+                    notify::answer_clicks(clicks, window, mail.clone(), cx);
+                    mailto::listen(addresses, window, mail.clone(), cx);
                     selftest::start_if_requested(window, mail, cx);
                 })
             })

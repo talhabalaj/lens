@@ -1,12 +1,34 @@
-//! Turns the design's values into GPUI ones. The app follows the system appearance.
+//! Turns the design's values into GPUI ones, in the appearance and size that the user chose.
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui_kit::{
     App, FontWeight, Hsla, Pixels, Styled, Svg, WindowAppearance,
     component::{ActiveTheme as _, Theme, ThemeMode},
-    px, rgb, svg,
+    rgb, svg,
 };
 
-use crate::tokens::{self, DARK, LIGHT, TextStyle, size, text};
+use crate::{
+    settings::{self, Appearance},
+    tokens::{self, DARK, LIGHT, TextStyle, size, text},
+};
+
+/// How much larger than designed everything is drawn, as the bits of a number.
+static SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
+
+/// A length of the design. All views use this one and not GPUI's, so that they grow with the text.
+pub fn px(length: f32) -> Pixels {
+    gpui_kit::px(length * scale())
+}
+
+fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
+}
+
+pub fn set_scale(cx: &App) {
+    let scale = settings::get(cx).text.of_interface();
+    SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy)]
 pub struct Colors {
@@ -196,12 +218,12 @@ pub fn glyph(glyph: Glyph, side: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
-/// `MAIL_APPEARANCE=light` or `dark` overrides the system setting.
-fn forced_dark() -> Option<bool> {
-    match std::env::var("MAIL_APPEARANCE").as_deref() {
-        Ok("dark") => Some(true),
-        Ok("light") => Some(false),
-        _ => None,
+/// `None` follows the system.
+fn chosen_dark(cx: &App) -> Option<bool> {
+    match settings::get(cx).appearance {
+        Appearance::System => None,
+        Appearance::Light => Some(false),
+        Appearance::Dark => Some(true),
     }
 }
 
@@ -210,7 +232,7 @@ pub fn follow(appearance: WindowAppearance, cx: &mut App) {
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
-    let dark = forced_dark().unwrap_or(system);
+    let dark = chosen_dark(cx).unwrap_or(system);
     Theme::change(
         if dark {
             ThemeMode::Dark
@@ -231,8 +253,8 @@ pub fn follow(appearance: WindowAppearance, cx: &mut App) {
 }
 
 /// What the page sees in `prefers-color-scheme`.
-pub fn webview_theme() -> wry::Theme {
-    match forced_dark() {
+pub fn webview_theme(cx: &App) -> wry::Theme {
+    match chosen_dark(cx) {
         Some(true) => wry::Theme::Dark,
         Some(false) => wry::Theme::Light,
         None => wry::Theme::Auto,

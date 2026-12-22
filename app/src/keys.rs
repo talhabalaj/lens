@@ -1,0 +1,211 @@
+//! The list of all keys. It is made from the list of commands and from the key bindings themselves,
+//! so a key that works is always on it.
+
+use gpui_kit::{KeyContext, Keymap, Keystroke, SharedString};
+
+use crate::{
+    command::{Choice, Entry},
+    files,
+};
+
+/// Keys without a command of their own.
+const OTHERS: &[(&str, &str, &str)] = &[
+    (
+        "Go to",
+        "First conversation, or the top of the message",
+        "Home",
+    ),
+    (
+        "Go to",
+        "Last conversation, or the end of the message",
+        "End",
+    ),
+    ("App", "Close the window", "Cmd W"),
+    ("App", "Quit", "Cmd Q"),
+    ("App", "Hide Lens", "Cmd H"),
+    ("App", "Hide the other apps", "Cmd Option H"),
+    ("App", "Minimize the window", "Cmd M"),
+    ("App", "Full screen", "Ctrl Cmd F"),
+];
+/// Keys that work while something else has the keyboard.
+const ELSEWHERE: &[(&str, &str, &str)] = &[
+    ("While searching", "Open the first result", "Enter"),
+    ("While searching", "Go to the results", "Down"),
+    ("While searching", "Leave the search", "Esc"),
+    ("In settings", "Next setting", "Down"),
+    ("In settings", "Previous setting", "Up"),
+    ("In settings", "Next value", "Right"),
+    ("In settings", "Previous value", "Left"),
+    ("In settings", "Change, or press the button", "Enter"),
+];
+const FILES: &str = "Attached files";
+
+/// Adds to the commands what else has a key.
+pub fn all(commands: Vec<Entry>, keymap: &Keymap) -> Vec<Entry> {
+    let entry = |group, name: &str, shortcut: SharedString| Entry {
+        group,
+        name: name.into(),
+        shortcut,
+        checked: false,
+        choice: Choice::Nothing,
+    };
+    let mut entries = commands;
+    for &(group, name, key) in OTHERS {
+        entries.push(entry(group, name, key.into()));
+    }
+    for (key, name) in unlisted(&entries, keymap) {
+        entries.push(entry("App", &name, key));
+    }
+    for &(key, name) in files::KEYS {
+        entries.push(entry(FILES, name, key.into()));
+    }
+    entries.push(entry(FILES, "Save in another folder", "Cmd Shift S".into()));
+    for &(group, name, key) in ELSEWHERE {
+        entries.push(entry(group, name, key.into()));
+    }
+    // Each group in one piece, in the order in which they began.
+    let mut groups: Vec<&str> = vec![];
+    for entry in &entries {
+        if !groups.contains(&entry.group) {
+            groups.push(entry.group);
+        }
+    }
+    entries.sort_by_key(|entry| groups.iter().position(|it| *it == entry.group));
+    entries
+}
+
+/// Keys that work in the list of mail and that nobody described, by the name of what they do. So a new
+/// one shows up here even if it was forgotten above.
+fn unlisted(entries: &[Entry], keymap: &Keymap) -> Vec<(SharedString, String)> {
+    let mut place = KeyContext::default();
+    place.add("Mail");
+    let place = [place];
+    let mut found: Vec<(SharedString, String)> = vec![];
+    for binding in keymap.bindings() {
+        let action = binding.action().name();
+        let is_ours = ["mail::", "menu_bar::"]
+            .iter()
+            .any(|it| action.starts_with(it));
+        let works = binding.predicate().is_none_or(|it| it.eval(&place));
+        if !is_ours || !works {
+            continue;
+        }
+        let keys = binding.keystrokes().iter().map(|key| shown(key.inner()));
+        let keys: SharedString = keys.collect::<Vec<_>>().join(" then ").into();
+        let known =
+            entries.iter().any(|it| it.shortcut == keys) || found.iter().any(|it| it.0 == keys);
+        if !known {
+            found.push((keys, words(action)));
+        }
+    }
+    found
+}
+
+/// A key the way the window writes it, such as "Cmd Shift S".
+fn shown(key: &Keystroke) -> String {
+    let with = &key.modifiers;
+    let mut words = vec![];
+    for (is_held, name) in [
+        (with.control, "Ctrl"),
+        (with.platform, "Cmd"),
+        (with.alt, "Option"),
+        (with.shift, "Shift"),
+    ] {
+        if is_held {
+            words.push(name.to_owned());
+        }
+    }
+    words.push(match key.key.as_str() {
+        "escape" => "Esc".into(),
+        name => {
+            let mut letters = name.chars();
+            let first = letters.next().map(|it| it.to_ascii_uppercase());
+            first.into_iter().chain(letters).collect()
+        }
+    });
+    words.join(" ")
+}
+
+/// "mail::SelectNext" as "Select next".
+fn words(action: &str) -> String {
+    let name = action.rsplit("::").next().unwrap_or(action);
+    let mut words = String::new();
+    for letter in name.chars() {
+        if letter.is_uppercase() && !words.is_empty() {
+            words.push(' ');
+            words.push(letter.to_ascii_lowercase());
+        } else {
+            words.push(letter);
+        }
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{KeyBinding, Keymap, Keystroke};
+
+    use super::{all, shown};
+    use crate::{
+        OverlayNext, Quit, SelectNext, Star,
+        command::{Choice, Command, Entry},
+    };
+
+    fn entry(group: &'static str, name: &str, key: &str) -> Entry {
+        Entry {
+            group,
+            name: name.into(),
+            shortcut: key.to_owned().into(),
+            checked: false,
+            choice: Choice::Run(Command::Star),
+        }
+    }
+
+    #[test]
+    fn a_forgotten_key_is_on_the_list() {
+        let keymap = Keymap::new(vec![
+            KeyBinding::new("s", Star, Some("Mail")),
+            KeyBinding::new("j", SelectNext, Some("Mail")),
+            KeyBinding::new("g i", SelectNext, Some("Mail")),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("x", OverlayNext, Some("MailOverlay > Input")),
+        ]);
+        let commands = vec![
+            entry("This message", "Star", "S"),
+            entry("Go to", "Search", "/"),
+            entry("This message", "Undo", "Z"),
+        ];
+        let entries = all(commands, &keymap);
+        let with = |key: &str| -> Vec<_> {
+            let found = entries.iter().filter(|it| it.shortcut == *key);
+            found.map(|it| it.name.as_str()).collect()
+        };
+        assert_eq!(with("S"), ["Star"]);
+        assert_eq!(with("J"), ["Select next"]);
+        assert_eq!(with("G then I"), ["Select next"]);
+        assert_eq!(with("Cmd Q"), ["Quit"]);
+        // It means something in another place only.
+        assert!(with("X").is_empty());
+        // No group begins twice.
+        let mut groups: Vec<_> = entries.iter().map(|it| it.group).collect();
+        groups.dedup();
+        let count = groups.len();
+        groups.sort();
+        groups.dedup();
+        assert_eq!(groups.len(), count);
+    }
+
+    #[test]
+    fn keys_are_written_as_in_the_window() {
+        for (key, wanted) in [
+            ("shift-i", "Shift I"),
+            ("cmd-shift-s", "Cmd Shift S"),
+            ("escape", "Esc"),
+            ("shift-space", "Shift Space"),
+            ("cmd-,", "Cmd ,"),
+            ("#", "#"),
+        ] {
+            assert_eq!(shown(&Keystroke::parse(key).unwrap()), wanted);
+        }
+    }
+}

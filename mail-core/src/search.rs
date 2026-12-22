@@ -1494,6 +1494,7 @@ mod tests {
         let mut store = store();
         assert!(store.in_inbox("room").unwrap());
         assert!(!store.in_inbox("old").unwrap());
+        assert_eq!(store.thread_of("nowhere").unwrap(), None);
 
         let undo = store.change("room", &Act::Archive).unwrap();
         assert!(!store.in_inbox("room").unwrap());

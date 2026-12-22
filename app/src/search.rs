@@ -23,7 +23,7 @@ use crate::{
     lens::{Hint, bold},
     mailbox::{Mailbox, Message},
     motion::Rows,
-    theme::{Colors, Layout, Look, Typeset as _},
+    theme::{Colors, Layout, Look, Typeset as _, px},
     tokens::{size, text},
 };
 
@@ -120,6 +120,15 @@ impl Mail {
     /// The line is the input of a search.
     pub fn types_search(&self) -> bool {
         self.search.as_ref().is_some_and(|search| search.typing)
+    }
+
+    /// Back to typing, if that is what something else interrupted.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(search) = self.search.as_ref().filter(|search| search.typing) else {
+            return false;
+        };
+        search.input.update(cx, |input, cx| input.focus(window, cx));
+        true
     }
 
     /// The list shows the results, and the words are out of the way.

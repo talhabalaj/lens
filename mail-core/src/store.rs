@@ -228,6 +228,15 @@ impl Store {
         Ok(found)
     }
 
+    /// The conversation that a message is in, if it is here.
+    pub fn thread_of(&self, message_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT thread_id FROM messages WHERE id = ?1")?
+            .query_row([message_id], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Whether the list of the inbox has this conversation.
     pub fn in_inbox(&self, thread_id: &str) -> Result<bool> {
         Ok(self
@@ -366,7 +375,8 @@ impl Store {
         Ok(())
     }
 
-    /// Whether images from the web show without asking.
+    /// Whether images from the web show without asking. The app keeps this choice with its settings
+    /// now, and asks here only for one from before.
     pub fn shows_images(&self) -> Result<bool> {
         Ok(self.meta("images")?.is_some())
     }

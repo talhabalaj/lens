@@ -5,7 +5,8 @@
 //!
 //! The app prints the login page's address instead of opening it. Enter adds a new message.
 //! `offline` and `online` cut the connection and restore it, `changes` prints what the app changed,
-//! and `forget NAME` deletes a label without telling anyone.
+//! and `forget NAME` deletes a label without telling anyone. `labels ID INBOX UNREAD` changes a message
+//! as another device would.
 
 #[allow(dead_code)]
 #[path = "../tests/fake/mod.rs"]
@@ -197,6 +198,13 @@ fn main() {
             }
             ("forget", name) => {
                 fake.state().labels.retain(|(_, label)| label != name);
+                continue;
+            }
+            ("labels", change) => {
+                let mut words = change.split(' ');
+                let id = words.next().unwrap_or_default();
+                let labels: Vec<_> = words.collect();
+                fake.state().relabel(id, &labels);
                 continue;
             }
             (line, _) => {

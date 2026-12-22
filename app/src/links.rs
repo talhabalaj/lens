@@ -7,7 +7,7 @@ use async_channel::Receiver;
 use gpui_kit::*;
 use url::Url;
 
-use crate::{Mail, command::Command, email_view, mac::Pointer};
+use crate::{Mail, command::Command, email_view, mac::Pointer, settings::Settings};
 
 /// An address that may be opened.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,9 +152,11 @@ pub fn follow_pointer(points: Receiver<Pointer>, cx: &mut Context<Mail>) -> Task
                 }
                 continue;
             };
-            let Ok(answer) =
-                mail.update(cx, |mail, cx| mail.ask_page(&email_view::link_at(x, y), cx))
-            else {
+            let Ok(answer) = mail.update(cx, |mail, cx| {
+                // The page counts in its own points, which grow with its text.
+                let scale = Settings::page_scale(cx);
+                mail.ask_page(&email_view::link_at(x / scale, y / scale), cx)
+            }) else {
                 return;
             };
             let address = answer.await.unwrap_or_default();
