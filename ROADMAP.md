@@ -30,6 +30,7 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Reply, reply all, forward and new mail (R, A, F, C) in plain text, with files, address suggestions, signature and aliases
 - Sending waits 10 seconds with undo; offline mail waits. A mail is never sent twice, and when it is unclear whether one was sent, Lens says so
 - Drafts kept on this Mac at once and at Gmail soon after
+- Suggested replies in grey from Claude or Codex on this Mac, off until turned on, with the login, model and effort in the settings
 
 ## What is missing
 
@@ -103,6 +104,7 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 | Outbox with undo | M | **Done.** Goes out as a draft of Gmail's, which can be sent only once, and is looked for by its Message-ID when the answer gets lost. |
 | Drafts in Gmail | M | **Done.** When a draft changes in two places, both are kept. |
 | Address suggestions | S | **Done.** From mail already here. |
+| Suggested replies | M | **Done.** Off until turned on. `Tab` takes one, `Down` shows another. Claude answers in about 3 seconds, Codex in about 6. Tried with made-up mail only. |
 | Signature and aliases | S | **Done.** `gmail.modify` is enough to read them. Signatures are used as plain text. |
 | Send attachments | M | **Done.** Up to 25 MB, by picker, paste or drop. |
 | Send and archive | S | |
@@ -141,7 +143,7 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 ### Left out on purpose
 - **Read receipts:** the tracking that Lens blocks in others' mail.
 - **Team features and chat:** they need a server; there is none, by design.
-- **AI on mail contents:** mail would leave the Mac. That breaks the privacy policy and may trigger Google's yearly security assessment. A model running on the Mac would be fine.
+- **AI that reads mail by itself:** no sorting, summaries or drafts in the background. The one use of AI is a suggested reply, with the user's own Claude or Codex, only when they answer a message and only after they turned it on. Before others use Lens, check that against Google's rules for Gmail data, which may ask for a yearly security assessment, and against Anthropic's and OpenAI's rules for apps that use a plan. A model running on the Mac would avoid all of that.
 
 ## Things that limit the plan
 
@@ -179,6 +181,7 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 |---|---|---|
 | E, S, L, Z | Archive, star, label, undo | Works |
 | R, A, F, C | Reply, reply all, forward, compose | Works |
+| Tab, Down, Esc | Take a suggested reply, see another, or none | Works |
 | / | Search | Works |
 | # and ! | Trash, spam | Works |
 | X, M | Select, mute | Works |

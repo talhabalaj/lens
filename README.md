@@ -14,6 +14,9 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 - **Write:** `R` replies, `A` replies to all, `F` forwards and `C` starts a new mail. Plain text, with
   files, address suggestions, your signature, and 10 seconds to take a sent mail back. Drafts are
   kept on your Mac and at Gmail.
+- **Suggested replies, if you want them:** with Claude Code or Codex on your Mac, `R` shows a reply in
+  grey. `Tab` takes it, typing makes it go away, and nothing is sent until you send it. This is off
+  until you turn it on in the settings, because the conversation then goes to Anthropic or OpenAI.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Many at once:** `Space` or `X`, `Shift` with the arrows, `⌘A` or `⇧X` (all from one sender) select
@@ -81,6 +84,17 @@ what failed and where it crashed. It holds nothing from your mail, and nothing s
 
 Lens can be the default mail app (`⌘,`). An email link then opens a new mail to look at. Nothing is sent
 until you say so.
+
+## Suggested replies
+
+Choose Claude or Codex in the settings (`⌘,`), and then which login, model and effort. Lens runs the
+`claude` or `codex` program that you installed and signed in to yourself, and never reads its login. If
+there are several logins on this Mac, it asks nobody until you choose one, and shows whose it is.
+
+Only `R` and `A` ask. What is told: the subject and the last 8 messages of that conversation, with names
+and dates, but no addresses in the headers, no files and no pictures. Mail can contain tricks aimed at
+an AI, so the program runs without tools in an empty folder, and can only give text back.
+`cargo run -p mail-core --example suggest -- claude ~/.claude sonnet` tries it on made-up mail.
 
 ## Layout
 

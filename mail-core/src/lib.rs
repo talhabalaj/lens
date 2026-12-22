@@ -1,6 +1,7 @@
 //! Reads Gmail into a local SQLite database, gets attached files when asked, and tells Gmail what
 //! the user changes there: read marks, stars, labels, archive, spam and trash. It also keeps drafts,
-//! and sends mail when the user says so. When asked, it tells the sender of a list to stop. No UI.
+//! and sends mail when the user says so. When asked, it tells the sender of a list to stop, and has
+//! Claude or Codex suggest a reply. No UI.
 //! Only drafts are ever deleted for good.
 
 mod attachments;
@@ -10,6 +11,7 @@ mod drafts;
 mod engine;
 pub mod files;
 mod gmail;
+mod helper;
 mod images;
 mod message;
 mod oauth;
@@ -31,6 +33,7 @@ pub use compose::{
 };
 pub use drafts::DraftNote;
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
+pub use helper::{Helper, Leash, Setup, Standing, Stop, Trouble, describe_conversation};
 pub use images::{Image, Images};
 pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;

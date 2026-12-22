@@ -17,8 +17,9 @@ sha2 = "0.10.9"
 ureq = { version = "3.6.0", default-features = false, features = ["gzip", "json", "rustls"] }
 url = "2.5.9"
 
-# For the mark that macOS puts on downloaded files, which the standard library cannot set.
-[target.'cfg(target_os = "macos")'.dependencies]
+# For the mark that macOS puts on downloaded files, and to end a program with all that it started,
+# which the standard library cannot do.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.192"
 
 [dev-dependencies]

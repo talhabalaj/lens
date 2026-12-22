@@ -1,9 +1,11 @@
 //! The settings, in the place of the list. The line shows the one that is chosen, with its values and
 //! what it means, and the arrows do the rest.
 
+use std::path::Path;
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mail_core::Status;
+use mail_core::{Helper, Status};
 
 use crate::{
     Mail,
@@ -11,7 +13,10 @@ use crate::{
     lens::{bold, key_column},
     links::logs_opens,
     mac, menu,
-    settings::{self, Appearance, Choice, Notices, Settings, TextSize},
+    replies::short,
+    settings::{
+        self, Appearance, Choice, Effort, HelperChoice, Notices, Settings, Suggest, TextSize,
+    },
     theme::{self, Layout, Look, Typeset as _, px},
     tokens::{size, text},
 };
@@ -26,6 +31,14 @@ pub enum Item {
     /// macOS itself does not let Lens announce anything.
     Allow,
     Badge,
+    Suggest,
+    /// Whether the one that suggests works.
+    Helper,
+    Login,
+    OtherLogin,
+    Model,
+    Effort,
+    Program,
     Account,
     MailApp,
     Log,
@@ -40,8 +53,8 @@ const BUTTON_KEYS: &[(&str, &str)] = &[("Up Down", "Choose"), ("Enter", "Press")
 
 /// How a setting is changed.
 enum Control {
-    /// One of these, which is the one at this place now.
-    Values(Vec<&'static str>, usize),
+    /// One of these, which is the one at this place now, if one was chosen.
+    Values(Vec<SharedString>, Option<usize>),
     /// Pressing it does something. With what the list says beside the name.
     Button(&'static str, SharedString),
 }
@@ -54,10 +67,13 @@ struct Row {
     about: SharedString,
 }
 
-const OFF_ON: [&str; 2] = ["Off", "On"];
-
 fn values<T: Choice>(value: T) -> Control {
-    Control::Values(T::names(), value.place())
+    let names = T::names().into_iter().map(Into::into);
+    Control::Values(names.collect(), Some(value.place()))
+}
+
+fn either(names: [&'static str; 2], on: bool) -> Control {
+    Control::Values(names.map(Into::into).into(), Some(on.into()))
 }
 
 /// The value at a place, or one step from the current one, around the end.
@@ -68,7 +84,8 @@ fn picked<T: Choice>(place: usize) -> T {
 impl Row {
     fn value(&self) -> SharedString {
         match &self.control {
-            Control::Values(names, at) => names[*at].into(),
+            Control::Values(names, Some(at)) => names[*at].clone(),
+            Control::Values(..) => "Not chosen".into(),
             Control::Button(_, value) => value.clone(),
         }
     }
@@ -114,7 +131,7 @@ impl Mail {
             "Privacy",
             Item::Images,
             "Images from the web",
-            Control::Values(vec!["Ask", "Always show"], self.always_images.into()),
+            either(["Ask", "Always show"], self.always_images),
             "They tell the sender that you opened the message. Asking keeps that from them.",
         );
         let new = "New mail";
@@ -138,9 +155,101 @@ impl Mail {
             new,
             Item::Badge,
             "Number on the Dock icon",
-            Control::Values(OFF_ON.into(), settings.badge.into()),
+            either(["Off", "On"], settings.badge),
             "How many conversations in Primary are unread.",
         );
+        let replies = "Replies";
+        let helper = settings.suggest.helper();
+        let promise = match helper {
+            None => {
+                "Claude or Codex on this Mac can suggest what to answer. Off asks nobody.".into()
+            }
+            Some(helper) => format!(
+                "R and A send the conversation to {}, with your own login. You decide what is sent.",
+                helper.company()
+            ),
+        };
+        add(
+            replies,
+            Item::Suggest,
+            "Suggest replies",
+            values(settings.suggest),
+            &promise,
+        );
+        if let Some(helper) = helper {
+            let choice = settings.helper(helper);
+            let name = helper.name();
+            let (state, about) = self.assistant.state(settings);
+            add(
+                replies,
+                Item::Helper,
+                match helper {
+                    Helper::Claude => "Claude on this Mac",
+                    Helper::Codex => "Codex on this Mac",
+                },
+                Control::Button("Check again", state.into()),
+                &about,
+            );
+            let logins = self.assistant.logins();
+            if !logins.is_empty() {
+                let at = match &choice.login {
+                    Some(chosen) => logins.iter().position(|it| it == Path::new(chosen)),
+                    None => (logins.len() == 1).then_some(0),
+                };
+                let about = match self.assistant.who() {
+                    Some(who) => format!("{who}."),
+                    None => format!("The folders where {name} keeps its logins."),
+                };
+                add(
+                    replies,
+                    Item::Login,
+                    "Login",
+                    Control::Values(logins.iter().map(|it| short(it)).collect(), at),
+                    &about,
+                );
+            }
+            add(
+                replies,
+                Item::OtherLogin,
+                "Login in another folder",
+                Control::Button("Choose a folder", "".into()),
+                match helper {
+                    Helper::Claude => {
+                        "The one that CLAUDE_CONFIG_DIR names when you use it in Terminal."
+                    }
+                    Helper::Codex => "The one that CODEX_HOME names when you use it in Terminal.",
+                },
+            );
+            let (names, at) = self.model_names(helper, choice);
+            add(
+                replies,
+                Item::Model,
+                "Model",
+                Control::Values(names, at),
+                match helper {
+                    Helper::Claude => {
+                        "Always the newest of its kind. Sonnet answers in about 3 seconds."
+                    }
+                    // Its names need the room.
+                    Helper::Codex => "",
+                },
+            );
+            add(
+                replies,
+                Item::Effort,
+                "Effort",
+                values(choice.effort),
+                "More thinking takes longer and uses more of your plan. Low is enough for most mail.",
+            );
+            let program = self.assistant.program();
+            add(
+                replies,
+                Item::Program,
+                "Program",
+                Control::Button("Choose a file", program.map_or("Not found".into(), short)),
+                &format!("Lens finds {name} by itself where it is usually installed."),
+            );
+        }
         let asked = self.overlay.as_ref().is_some_and(|it| it.asked);
         match self.mailbox.status() {
             // Sample mail has no account.
@@ -201,6 +310,50 @@ impl Mail {
         rows
     }
 
+    /// The models to choose from, and the place of the chosen one.
+    fn model_names(
+        &self,
+        helper: Helper,
+        choice: &HelperChoice,
+    ) -> (Vec<SharedString>, Option<usize>) {
+        let models = self.model_ids(helper, choice);
+        let at = models.iter().position(|it| it.0 == choice.model);
+        // The one that is used when nobody chose.
+        let usual = || {
+            models
+                .iter()
+                .position(|it| it.0.as_deref() == Some("sonnet"))
+        };
+        let at = at.or_else(usual);
+        (models.into_iter().map(|it| it.1).collect(), at)
+    }
+
+    fn model_ids(
+        &self,
+        helper: Helper,
+        choice: &HelperChoice,
+    ) -> Vec<(Option<String>, SharedString)> {
+        let known = self.assistant.models().iter();
+        let automatic = (helper == Helper::Codex).then(|| (None, "Automatic".into()));
+        let mut models: Vec<_> = automatic
+            .into_iter()
+            .chain(known.map(|(id, name)| (Some(id.clone()), name.clone())))
+            .collect();
+        if let Some(chosen) = &choice.model
+            && !models.iter().any(|it| it.0.as_ref() == Some(chosen))
+        {
+            models.push((Some(chosen.clone()), chosen.clone().into()));
+        }
+        models
+    }
+
+    /// Changes how the helper that suggests is run.
+    fn change_helper(&mut self, change: impl FnOnce(&mut HelperChoice), cx: &mut Context<Self>) {
+        if let Some(helper) = settings::get(cx).suggest.helper() {
+            settings::change(cx, |it| change(it.helper_mut(helper)));
+        }
+    }
+
     pub fn setting_entries(&self, cx: &App) -> Vec<Entry> {
         let rows = self.setting_rows(cx).into_iter();
         let entry = |row: Row| Entry {
@@ -256,8 +409,10 @@ impl Mail {
             return;
         };
         let place = match &row.control {
-            Control::Values(names, at) if forward => (at + 1) % names.len(),
-            Control::Values(names, at) => (at + names.len() - 1) % names.len(),
+            Control::Values(names, _) if names.is_empty() => return,
+            Control::Values(_, None) => 0,
+            Control::Values(names, Some(at)) if forward => (at + 1) % names.len(),
+            Control::Values(names, Some(at)) => (at + names.len() - 1) % names.len(),
             Control::Button(..) => 0,
         };
         self.set_value(item, place, window, cx);
@@ -287,6 +442,30 @@ impl Mail {
             Item::Allow => self.run(Command::Notifications, window, cx),
             // The count follows on its own, see `notify`.
             Item::Badge => settings::change(cx, |it| it.badge = on),
+            Item::Suggest => {
+                settings::change(cx, |it| it.suggest = picked::<Suggest>(place));
+                self.look_for_helper(cx);
+            }
+            Item::Helper => self.look_for_helper(cx),
+            Item::Login => {
+                let login = self.assistant.logins().get(place);
+                if let Some(login) = login.and_then(|it| it.to_str()).map(str::to_owned) {
+                    self.change_helper(|it| it.login = Some(login), cx);
+                    self.look_for_helper(cx);
+                }
+            }
+            Item::OtherLogin => self.choose_for_helper(true, |it, path| it.login = Some(path), cx),
+            Item::Model => {
+                let settings = settings::get(cx);
+                if let Some(helper) = settings.suggest.helper() {
+                    let models = self.model_ids(helper, settings.helper(helper));
+                    if let Some((model, _)) = models.into_iter().nth(place) {
+                        self.change_helper(|it| it.model = model, cx);
+                    }
+                }
+            }
+            Item::Effort => self.change_helper(|it| it.effort = picked::<Effort>(place), cx),
+            Item::Program => self.choose_for_helper(false, |it, path| it.program = Some(path), cx),
             Item::Account => return self.press_account(window, cx),
             Item::MailApp => self.become_mail_app(cx),
             Item::Log => menu::show_log(cx),
@@ -357,7 +536,7 @@ impl Mail {
             })
             .truncate()
             .child(row.name);
-        let button = |id: usize, name: &'static str, on: bool| {
+        let button = |id: usize, name: SharedString, on: bool| {
             div()
                 .id(("value", id))
                 .flex_none()
@@ -369,7 +548,7 @@ impl Mail {
                 .when(on, |this| this.bg(colors.gold).text_color(colors.on_gold))
                 .when(!on, |this| this.hover(move |style| style.bg(colors.hover)))
                 .set(text::BUTTON)
-                .child(name)
+                .child(name.clone())
                 .aria_label(name)
         };
         let item = row.item;
@@ -379,9 +558,9 @@ impl Mail {
                 .role(Role::RadioGroup)
                 .aria_label(row.name)
                 .children(names.iter().enumerate().map(|(ix, name)| {
-                    button(ix, name, ix == *at)
+                    button(ix, name.clone(), Some(ix) == *at)
                         .role(Role::RadioButton)
-                        .aria_toggled(if ix == *at {
+                        .aria_toggled(if Some(ix) == *at {
                             Toggled::True
                         } else {
                             Toggled::False
@@ -390,13 +569,13 @@ impl Mail {
                             this.set_value(item, ix, window, cx)
                         }))
                 })),
-            Control::Button(name, _) => {
-                div()
-                    .id("press")
-                    .child(button(0, name, true).role(Role::Button).on_click(
+            Control::Button(name, _) => div().id("press").child(
+                button(0, SharedString::from(*name), true)
+                    .role(Role::Button)
+                    .on_click(
                         cx.listener(move |this, _, window, cx| this.set_value(item, 0, window, cx)),
-                    ))
-            }
+                    ),
+            ),
         };
         let content = div()
             .flex_1()

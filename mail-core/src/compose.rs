@@ -412,14 +412,14 @@ pub fn from_mailto(address: &str, senders: &[Sender]) -> Option<Draft> {
     Some(draft)
 }
 
-fn time(milliseconds: i64, format: &str) -> String {
+pub(crate) fn time(milliseconds: i64, format: &str) -> String {
     let at = Timestamp::from_millisecond(milliseconds).unwrap_or_default();
     at.to_zoned_datetime(TimeZone::system())
         .strftime(format)
         .to_string()
 }
 
-fn quoted_text(original: &Original, links: bool) -> String {
+pub(crate) fn quoted_text(original: &Original, links: bool) -> String {
     let text = original.text.as_deref().map(clean);
     let text = match (text.filter(|text| !text.trim().is_empty()), &original.html) {
         (Some(text), _) => text,

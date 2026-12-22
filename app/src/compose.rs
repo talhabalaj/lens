@@ -25,6 +25,7 @@ use crate::{
     lens::{bold, key_column},
     links::logs_opens,
     mailbox::{Mailbox, clock, describe_size},
+    replies::Offer,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
@@ -40,6 +41,13 @@ const KEYS: &[(&str, &str)] = &[
     ("⌘U", "Attach"),
     ("Tab", "Next field"),
     ("Esc", "Close"),
+];
+
+const OFFER_KEYS: &[(&str, &str)] = &[
+    ("⌘ Enter", "Send"),
+    ("⌘U", "Attach"),
+    ("Tab", "Use this"),
+    ("Esc", "Not this"),
 ];
 
 /// What can be done about mail that is written.
@@ -67,6 +75,9 @@ pub enum Act {
     SwitchSender,
     Suggestion(bool),
     Accept,
+    /// Writes the suggested reply into the mail.
+    TakeOffer,
+    NextOffer(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,6 +100,8 @@ pub struct Compose {
     saved_at: Option<SharedString>,
     problem: Option<SharedString>,
     suggestions: Option<Suggestions>,
+    /// A reply in grey, as long as the user has written nothing.
+    pub offer: Option<Offer>,
     saving: Option<Task<()>>,
     _typing: Vec<Subscription>,
 }
@@ -235,6 +248,17 @@ impl Compose {
         })
     }
 
+    /// Puts the cursor into the text.
+    pub fn write_text(&self, window: &mut Window, cx: &mut App) {
+        self.focus(Field::Body, window, cx);
+    }
+
+    /// The user has not begun to write the text.
+    fn is_blank(&self, cx: &App) -> bool {
+        let body = self.body.read(cx).value();
+        own_end(&body) == 0
+    }
+
     /// The keyboard is busy putting a character together.
     fn is_composing(&self, cx: &App) -> bool {
         self.body.read(cx).is_composing()
@@ -319,7 +343,7 @@ impl Mail {
         compose.is_some_and(|it| it.suggestions.is_some())
     }
 
-    fn drafts_store(&self) -> Arc<Mutex<Store>> {
+    pub fn drafts_store(&self) -> Arc<Mutex<Store>> {
         let make = || {
             let samples = fixtures::samples(self.inbox());
             let store = Store::of_samples(samples).or_else(|_| Store::of_samples(vec![]));
@@ -392,7 +416,10 @@ impl Mail {
                     return;
                 };
                 if compose.is_composing(cx) {
-                } else if compose.suggestions.take().is_none() {
+                    return;
+                }
+                let offered = compose.offer.take_if(|it| it.reply().is_some());
+                if compose.suggestions.take().is_none() && offered.is_none() {
                     self.close_compose(window, cx);
                 }
                 cx.notify();
@@ -417,6 +444,14 @@ impl Mail {
                 }
             }
             Act::Accept => self.accept_suggestion(None, window, cx),
+            Act::TakeOffer => self.take_offer(window, cx),
+            Act::NextOffer(forward) => {
+                let compose = self.desk.compose.as_mut();
+                if let Some(offer) = compose.and_then(|it| it.offer.as_mut()) {
+                    offer.step(forward);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -484,6 +519,36 @@ impl Mail {
             self.say(TOO_LARGE.into(), cx);
         }
         self.begin(draft, window, cx);
+        if act != Act::Forward {
+            let parts = self.messages[ix].parts.iter();
+            let keys = parts.map(|it| it.key.clone()).collect();
+            self.ask_for_replies(keys, cx);
+        }
+    }
+
+    /// Whether the keyboard goes to a suggested reply, and whether there are more of them.
+    pub fn offers(&self, window: &Window, cx: &App) -> Option<bool> {
+        let compose = self.desk.compose.as_ref()?;
+        let replies = compose.offer.as_ref()?.replies();
+        let writes = compose.focused(window, cx) == Some(Field::Body);
+        (writes && !replies.is_empty()).then_some(replies.len() > 1)
+    }
+
+    fn take_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(compose) = &mut self.desk.compose else {
+            return;
+        };
+        let reply = compose.offer.take_if(|it| it.reply().is_some());
+        let reply = reply.and_then(|it| it.reply().cloned());
+        // Typing may have been faster.
+        if let Some(reply) = reply.filter(|_| compose.is_blank(cx)) {
+            compose.body.update(cx, |body, cx| {
+                body.set_selected_range(0..0, cx);
+                body.replace(reply, window, cx);
+                body.focus(window, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn open_draft(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -558,6 +623,7 @@ impl Mail {
             saved_at: None,
             problem,
             suggestions: None,
+            offer: None,
             saving: None,
             _typing: typing,
             draft,
@@ -606,6 +672,9 @@ impl Mail {
                 people,
                 highlighted: 0,
             });
+        }
+        if field == Field::Body && !compose.is_blank(cx) {
+            compose.offer = None;
         }
         // It may be what was wrong.
         compose.problem = None;
@@ -1204,6 +1273,8 @@ impl Mail {
                     ),
             );
         }
+        let offered = compose.offer.as_ref().and_then(|it| it.reply());
+        let keys = if offered.is_some() { OFFER_KEYS } else { KEYS };
         let wide = layout == Layout::Wide;
         let who = div()
             .flex_none()
@@ -1256,7 +1327,7 @@ impl Mail {
                                 .child(div().flex_1().min_w_0().child(subject)),
                         ),
                 )
-                .child(key_column(KEYS, look, |_, row| row.into_any_element())),
+                .child(key_column(keys, look, |_, row| row.into_any_element())),
         )
     }
 
@@ -1285,6 +1356,10 @@ impl Mail {
                 }
                 some
             });
+        let offer = compose.offer.as_ref().and_then(|offer| {
+            let below = compose.body.read(cx).value();
+            self.render_offer(offer, &below, look, cx)
+        });
         let problem = compose.problem.clone().map(|problem| {
             div()
                 .flex_none()
@@ -1404,7 +1479,14 @@ impl Mail {
                     // The text area has a margin of its own.
                     .pl(px(14.))
                     .pr(px(14.))
-                    .child(div().h_full().max_w(px(size::MESSAGE_MAX_W)).child(editor)),
+                    .child(
+                        div()
+                            .relative()
+                            .h_full()
+                            .max_w(px(size::MESSAGE_MAX_W))
+                            .child(editor)
+                            .children(offer),
+                    ),
             )
             .children(files)
             .child(foot)

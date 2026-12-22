@@ -17,6 +17,7 @@ mod motion;
 mod notify;
 mod places;
 mod reader;
+mod replies;
 mod search;
 mod selection;
 mod selftest;
@@ -119,7 +120,10 @@ actions!(
         SwitchSender,
         NextSuggestion,
         PreviousSuggestion,
-        AcceptSuggestion
+        AcceptSuggestion,
+        TakeOffer,
+        NextOffer,
+        PreviousOffer
     ]
 );
 
@@ -179,6 +183,8 @@ struct Mail {
     last: Option<Change>,
     /// The mail that the user writes.
     desk: Desk,
+    /// Who suggests replies, for the settings.
+    assistant: replies::Assistant,
     /// Runs while the row above the line tells what the last change did.
     slip: Option<Task<()>>,
     /// Shown there instead, when a change did not work out.
@@ -313,6 +319,7 @@ impl Mail {
                 last: None,
                 slip: None,
                 failure: None,
+                assistant: replies::Assistant::default(),
                 unsubscribing: Unsubscribing::default(),
                 sign_out_asked: None,
                 notifications_off: false,
@@ -1213,7 +1220,10 @@ impl Mail {
             Command::Keys => self.open_overlay(command::Kind::Keys, window, cx),
             // The same key closes them.
             Command::Settings if self.shows_settings() => self.close_overlay(window, cx),
-            Command::Settings => self.open_overlay(command::Kind::Settings, window, cx),
+            Command::Settings => {
+                self.open_overlay(command::Kind::Settings, window, cx);
+                self.look_for_helper(cx);
+            }
             Command::Log => menu::show_log(cx),
             Command::Back => self.close_message(cx),
             Command::Done
@@ -1322,6 +1332,11 @@ impl Render for Mail {
                     "MailSettings"
                 } else if self.is_suggesting() {
                     "MailSuggest"
+                } else if let Some(several) = self.offers(window, cx) {
+                    match several {
+                        true => "MailCompose MailOffer MailOffers",
+                        false => "MailCompose MailOffer",
+                    }
                 } else if self.is_writing() {
                     "MailCompose"
                 } else if self.overlay.is_some() {
@@ -1430,6 +1445,9 @@ impl Render for Mail {
             .on_action::<NextSuggestion>(command!(Command::Write(WriteAct::Suggestion(true))))
             .on_action::<PreviousSuggestion>(command!(Command::Write(WriteAct::Suggestion(false))))
             .on_action::<AcceptSuggestion>(command!(Command::Write(WriteAct::Accept)))
+            .on_action::<TakeOffer>(command!(Command::Write(WriteAct::TakeOffer)))
+            .on_action::<NextOffer>(command!(Command::Write(WriteAct::NextOffer(true))))
+            .on_action::<PreviousOffer>(command!(Command::Write(WriteAct::NextOffer(false))))
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
             .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
             .on_action::<OverlayPrevious>(
@@ -1560,6 +1578,9 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("enter", AcceptSuggestion, suggest),
                 KeyBinding::new("tab", AcceptSuggestion, suggest),
+                KeyBinding::new("tab", TakeOffer, Some("MailOffer > Input")),
+                KeyBinding::new("down", NextOffer, Some("MailOffers > Input")),
+                KeyBinding::new("up", PreviousOffer, Some("MailOffers > Input")),
             ]);
             cx.bind_keys(menu::keys());
             menu::start(cx);

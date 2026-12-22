@@ -7,6 +7,7 @@ use std::{
 };
 
 use gpui_kit::{App, Global};
+use mail_core::Helper;
 use serde_json::{Map, Value, json};
 
 /// Something with a few values to choose from.
@@ -102,6 +103,92 @@ impl Choice for Notices {
     ];
 }
 
+/// Who suggests replies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Suggest {
+    Off,
+    Claude,
+    Codex,
+}
+
+impl Choice for Suggest {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Off, "off", "Off"),
+        (Self::Claude, "claude", "Claude"),
+        (Self::Codex, "codex", "Codex"),
+    ];
+}
+
+impl Suggest {
+    pub fn helper(self) -> Option<Helper> {
+        match self {
+            Self::Off => None,
+            Self::Claude => Some(Helper::Claude),
+            Self::Codex => Some(Helper::Codex),
+        }
+    }
+}
+
+/// How long a helper thinks. Both know these names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+}
+
+impl Choice for Effort {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Low, "low", "Low"),
+        (Self::Medium, "medium", "Medium"),
+        (Self::High, "high", "High"),
+    ];
+}
+
+/// How to run Claude or Codex. What is `None` was not chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HelperChoice {
+    pub program: Option<String>,
+    pub login: Option<String>,
+    pub model: Option<String>,
+    pub effort: Effort,
+}
+
+impl Default for HelperChoice {
+    fn default() -> Self {
+        Self {
+            program: None,
+            login: None,
+            model: None,
+            effort: Effort::Low,
+        }
+    }
+}
+
+impl HelperChoice {
+    fn read(found: Option<Value>) -> Self {
+        let found = found.unwrap_or_default();
+        let text = |name: &str| found[name].as_str().map(str::to_owned);
+        Self {
+            program: text("program"),
+            login: text("login"),
+            model: text("model"),
+            effort: text("effort")
+                .and_then(|it| Effort::from_id(&it))
+                .unwrap_or(Effort::Low),
+        }
+    }
+
+    fn write(&self) -> Value {
+        json!({
+            "program": self.program,
+            "login": self.login,
+            "model": self.model,
+            "effort": self.effort.id(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
@@ -112,6 +199,9 @@ pub struct Settings {
     pub images: Option<bool>,
     pub notices: Notices,
     pub badge: bool,
+    pub suggest: Suggest,
+    pub claude: HelperChoice,
+    pub codex: HelperChoice,
     /// What a newer version wrote, so that going back and forth loses nothing.
     others: Map<String, Value>,
 }
@@ -125,6 +215,9 @@ impl Default for Settings {
             images: None,
             notices: Notices::All,
             badge: true,
+            suggest: Suggest::Off,
+            claude: HelperChoice::default(),
+            codex: HelperChoice::default(),
             others: Map::new(),
         }
     }
@@ -152,6 +245,9 @@ impl Settings {
                 .remove("dock_badge")
                 .and_then(|it| it.as_bool())
                 .unwrap_or(usual.badge),
+            suggest: choice(&mut found, "suggest_replies", usual.suggest),
+            claude: HelperChoice::read(found.remove("claude")),
+            codex: HelperChoice::read(found.remove("codex")),
             others: found,
         }
     }
@@ -166,7 +262,24 @@ impl Settings {
         }
         all.insert("notifications".into(), self.notices.id().into());
         all.insert("dock_badge".into(), self.badge.into());
+        all.insert("suggest_replies".into(), self.suggest.id().into());
+        all.insert("claude".into(), self.claude.write());
+        all.insert("codex".into(), self.codex.write());
         format!("{:#}\n", json!(all))
+    }
+
+    pub fn helper(&self, helper: Helper) -> &HelperChoice {
+        match helper {
+            Helper::Claude => &self.claude,
+            Helper::Codex => &self.codex,
+        }
+    }
+
+    pub fn helper_mut(&mut self, helper: Helper) -> &mut HelperChoice {
+        match helper {
+            Helper::Claude => &mut self.claude,
+            Helper::Codex => &mut self.codex,
+        }
     }
 
     fn load(file: &Path) -> Self {
@@ -239,7 +352,7 @@ pub fn folder() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Choice, Notices, Settings, TextSize};
+    use super::{Appearance, Choice, Effort, HelperChoice, Notices, Settings, Suggest, TextSize};
 
     #[test]
     fn come_back_as_they_were() {
@@ -253,6 +366,12 @@ mod tests {
             images: Some(false),
             notices: Notices::Primary,
             badge: false,
+            suggest: Suggest::Codex,
+            codex: HelperChoice {
+                login: Some("/x/.codex-home".into()),
+                effort: Effort::High,
+                ..HelperChoice::default()
+            },
             ..Settings::default()
         };
         chosen.save(&file).unwrap();
@@ -272,12 +391,15 @@ mod tests {
         }
         let read = Settings::read(
             r#"{"appearance": "sepia", "text_size": 12, "dock_badge": "no", "web_images": 1,
+                "suggest_replies": true, "claude": [], "codex": {"login": 1, "model": "one"},
                 "notifications": "off", "signature": "Bo"}"#,
         );
         assert_eq!(read.appearance, Appearance::System);
         assert_eq!(read.text, TextSize::Standard);
         assert_eq!((read.badge, read.images), (true, None));
         assert_eq!(read.notices, Notices::Off);
+        assert_eq!((read.suggest, &read.codex.login), (Suggest::Off, &None));
+        assert_eq!(read.codex.model.as_deref(), Some("one"));
         // From a version that knows more.
         assert!(read.write().contains(r#""signature": "Bo""#));
     }
@@ -293,5 +415,7 @@ mod tests {
         check::<Appearance>();
         check::<TextSize>();
         check::<Notices>();
+        check::<Suggest>();
+        check::<Effort>();
     }
 }
