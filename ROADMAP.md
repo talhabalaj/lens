@@ -13,6 +13,9 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Conversations with your replies and archived messages, folding, and full keyboard control
 - Opening marks as read in Gmail
 - Archive, star, read and unread, labels (also new ones), trash and spam, for a whole conversation, with undo of the last change
+- Several conversations at once: selected by keyboard or mouse, also in search results, then changed and undone together
+- Unsubscribe on Cmd U, always after asking: with one request where the sender supports it safely, otherwise on their page or by an email from your mail app. Then it offers to clear their mail from the inbox
+- Mute on M, on this Mac: replies leave the inbox again, without a notification, while Lens runs
 - Changes made offline: kept on disk, shown at once, sent when Gmail can be reached
 - Search on `/`: the mail on this Mac while typing, then the rest from Gmail, with Gmail's operators
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
@@ -37,11 +40,12 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Reply, reply all, forward, compose | Yes | Yes | Yes | No | 3 |
 | Drafts, signature, address suggestions | Yes | Yes | ? | No | 3 |
 | Undo send | Yes | Yes | ? | No | 3 |
-| Select several conversations | Yes | ? | ? | No | 4 |
+| Select several conversations | Yes | ? | ? | Yes | Done |
 | Snooze | Yes | Local only | Yes | No | 4 |
 | Reminder if nobody replies | ? | ? | Yes | No | 4 |
 | Send later | Yes | ? | Yes | No | 4 |
-| Unsubscribe | Yes | ? | Yes | No | 4 |
+| Unsubscribe | Yes | ? | Yes | Yes, by email only through another app | Done |
+| Mute a conversation | Yes | ? | ? | Yes, while Lens runs | Done |
 | Reusable text (templates, snippets) | Yes | Yes | Yes | No | 4 |
 | Several accounts | Yes | Yes | ? | No | 5 |
 | Settings screen, updates, Dock badge | n/a | ? | ? | No | 5 |
@@ -99,13 +103,13 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 
 | Item | Size | Notes |
 |---|---|---|
-| Select several | M | `X`, then any action. Also "all from this sender". |
-| Unsubscribe | S | One key when the sender supports one-click unsubscribe (RFC 8058), otherwise their page or email. |
+| Select several | M | **Built.** `X`, Shift with the arrows or J and K, `Cmd A`, `Shift X` for all from this sender in the list, or the mouse. Then any action, with one undo. More than 5 conversations go to Gmail together. Tried only against a stand-in for Gmail so far, also moving many to the trash at once. |
+| Unsubscribe | S | **Built.** `Cmd U`, then Y. One request when the sender supports it (RFC 8058) and Gmail's checks show that the headers are really theirs. Otherwise their page, or their address in your mail app until Lens can send. Tried only against made-up senders so far. |
 | Snooze | M | **On this Mac only.** Gmail offers no snooze to other apps. |
 | Remind if no reply | M | Same mechanism as snooze. |
 | Send later | M | Found nothing for it in Gmail's API guides, so the Mac must be awake. Say so in the interface. |
 | Snippets | S | |
-| Mute | S | |
+| Mute | S | **Built, on this Mac only.** `M`; again on a result of `is:muted` to unmute. Gmail's API has no mute, so Lens takes new replies out of the inbox itself. While Lens is closed they stay in the inbox, on your phone too, until it runs again. |
 | Own splits | M | Such as "People" or "GitHub", by sender or label. |
 | Notification actions | S | Archive and reply. |
 
@@ -143,7 +147,7 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 | List of up to 500 messages | 5 |
 | Archive or label one conversation | 10 |
 | Trash one conversation | 20 |
-| Change several single messages | 50 |
+| Change up to 1,000 messages together | 50 |
 | One search that adds 25 conversations | up to 505 |
 | Send | 100 |
 
@@ -165,11 +169,13 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 | R, A, F, C | Reply, reply all, forward, compose | Free |
 | / | Search | Works |
 | # and ! | Trash, spam | Works |
-| X, B, M | Select, snooze, mute | Free |
+| X, M | Select, mute | Works |
+| Cmd U | Unsubscribe | Works |
+| B | Snooze | Free |
 | G then a letter | Go to a place | Free |
 | ? | All keys | Free |
 
-Where we differ from Gmail: `O` unfolds everything (Gmail: opens), `U` marks unread (Gmail: back to the list), `I` downloads images. Keep these unless they get in the way.
+Where we differ from Gmail: `Shift X` selects all from one sender, `O` unfolds everything (Gmail: opens), `U` marks unread (Gmail: back to the list), `I` downloads images. Keep these unless they get in the way.
 
 ## Small debts
 
@@ -178,6 +184,7 @@ Where we differ from Gmail: `O` unfolds everything (Gmail: opens), `U` marks unr
 - A few conversations further down Primary sit up to 14 places from where Gmail has them.
 - The privacy page must mention sending mail when that arrives.
 - Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.
+- Signing out forgets which conversations are muted.
 - Undo reaches one change back, and not past quitting.
 - Search finds the start of a word, not its middle. In Chinese, Japanese and Thai, which have no spaces, that misses matches inside a sentence.
 - The Pub/Sub subscription is still called `quillbox-mac`, from an earlier name.

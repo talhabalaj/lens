@@ -11,10 +11,15 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 - **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
+- **Many at once:** `X`, `Shift` with the arrows, `Cmd A` or `Shift X` (all from one sender) select
+  conversations. One key then changes all of them, and one `Z` takes it back.
+- **Quieter:** `Cmd U` unsubscribes from a list, after asking you. `M` mutes a conversation, so replies
+  stay out of the inbox. Gmail offers no mute to other apps, so this works only while Lens runs.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
 > **Early days.** Lens reads and searches mail, opens links and attached files, and archives, stars,
-> labels, trashes and reports it as spam. It cannot reply yet. See the [roadmap](ROADMAP.md).
+> labels, mutes, trashes and reports it as spam, one conversation or many. It can unsubscribe you from
+> lists. It cannot reply yet. See the [roadmap](ROADMAP.md).
 
 ## Run
 
