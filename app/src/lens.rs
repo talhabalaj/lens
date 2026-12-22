@@ -653,10 +653,10 @@ impl Mail {
                     .border_color(colors.line)
             })
         });
-        let room =
-            layout.rows_above() - usize::from(slip.is_some()) - usize::from(second.is_some());
+        // Mail between what the app says and the top of the window would only distract from it. The
+        // line stays where it is.
         let shown = match self.scene() {
-            Scene::Message => self.selected.min(room),
+            Scene::Message if slip.is_none() => self.selected.min(layout.rows_above()),
             _ => 0,
         };
         let row_height = layout.row_height();
