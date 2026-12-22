@@ -1,7 +1,7 @@
 //! The few Gmail REST calls that reading needs, with token refresh and retries.
 
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -232,9 +232,11 @@ pub struct Gmail {
     endpoints: Endpoints,
     client: Client,
     refresh_token: String,
-    access: Mutex<Option<Access>>,
+    access: Arc<Mutex<Option<Access>>>,
     /// The first wait after an error; doubles each time.
     backoff: Duration,
+    /// The most tries for one request.
+    patience: u32,
 }
 
 impl Gmail {
@@ -250,8 +252,22 @@ impl Gmail {
             endpoints,
             client,
             refresh_token,
-            access: Mutex::new(None),
+            access: Default::default(),
             backoff,
+            patience: ATTEMPTS,
+        }
+    }
+
+    /// The same login, for someone who waits for an answer and may soon want another one.
+    pub fn impatient(&self) -> Self {
+        Self {
+            agent: self.agent.clone(),
+            endpoints: self.endpoints.clone(),
+            client: self.client.clone(),
+            refresh_token: self.refresh_token.clone(),
+            access: self.access.clone(),
+            backoff: self.backoff,
+            patience: 2,
         }
     }
 
@@ -298,7 +314,7 @@ impl Gmail {
                 done => return done,
             };
             attempt += 1;
-            if attempt >= attempts(&error) {
+            if attempt >= attempts(&error).min(self.patience) {
                 return Err(error);
             }
             std::thread::sleep(self.backoff * 2u32.pow(attempt - 1));
@@ -431,6 +447,37 @@ impl Gmail {
         ];
         query.extend(page.map(|page| ("pageToken", page)));
         self.get("/messages", &query)
+    }
+
+    /// The newest messages that match, each with its conversation, and whether there are more.
+    pub fn search(&self, query: &str, limit: usize) -> Result<(Vec<(String, String)>, bool)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Match {
+            id: String,
+            thread_id: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            messages: Vec<Match>,
+            next_page_token: Option<String>,
+        }
+        let limit = limit.to_string();
+        let page: Page = self.get(
+            "/messages",
+            &[
+                ("q", query),
+                ("maxResults", &limit),
+                ("fields", "messages(id,threadId),nextPageToken"),
+            ],
+        )?;
+        let matches = page.messages.into_iter();
+        Ok((
+            matches.map(|it| (it.id, it.thread_id)).collect(),
+            page.next_page_token.is_some(),
+        ))
     }
 
     /// What the list shows, without the messages themselves.
@@ -641,18 +688,28 @@ fn missing_as_none<T>(result: Result<T>) -> Result<Option<T>> {
     }
 }
 
+impl Error {
+    /// Too many requests, which passes.
+    pub(crate) fn is_rate_limit(&self) -> bool {
+        match self {
+            Self::Gmail { status: 429, .. } => true,
+            // Gmail also reports its rate limits as 403.
+            Self::Gmail {
+                status: 403,
+                message,
+            } => message.to_lowercase().contains("ratelimitexceeded"),
+            _ => false,
+        }
+    }
+}
+
 /// How often to try a request that ended like this.
 fn attempts(error: &Error) -> u32 {
     match error {
+        error if error.is_rate_limit() => ATTEMPTS,
         Error::Gmail {
-            status: 429 | 500..=599,
-            ..
+            status: 500..=599, ..
         } => ATTEMPTS,
-        // Gmail also reports its rate limits as 403.
-        Error::Gmail {
-            status: 403,
-            message,
-        } if message.to_lowercase().contains("ratelimitexceeded") => ATTEMPTS,
         Error::Network(_) => NETWORK_ATTEMPTS,
         _ => 1,
     }

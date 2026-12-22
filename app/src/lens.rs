@@ -151,6 +151,11 @@ fn count(count: usize, colors: &Colors) -> Div {
 
 impl Mail {
     fn scene(&self) -> Scene {
+        if self.search.is_some() && !self.visible.is_empty() {
+            return Scene::Message;
+        } else if self.search.is_some() {
+            return Scene::Empty;
+        }
         if self.messages.is_empty() {
             match &self.mailbox {
                 Mailbox::Demo => {}
@@ -189,7 +194,7 @@ impl Mail {
 
     fn unread(&self) -> Vec<usize> {
         let mut unread = vec![0; self.mailbox.splits().len()];
-        for message in &self.messages {
+        for message in self.inbox() {
             if message.unread && !message.done {
                 unread[message.split] += 1;
             }
@@ -205,6 +210,9 @@ impl Mail {
 
     /// What the keys do on this screen. Only what works.
     fn hints(&self) -> Vec<Hint> {
+        if self.types_search() {
+            return self.search_hints();
+        }
         let scene = self.scene();
         let mut hints: Vec<Hint> = vec![];
         match scene {
@@ -216,6 +224,11 @@ impl Mail {
                 return hints;
             }
             Scene::Empty => {
+                if self.search.is_some() {
+                    hints.push(("Esc", "Inbox", Command::Back));
+                    hints.push(("/", "Search", Command::Search));
+                    return hints;
+                }
                 hints.push(("Tab", "Next split", Command::NextSplit));
                 if self.last.is_some() {
                     hints.push(("Z", "Undo", Command::Undo));
@@ -277,6 +290,7 @@ impl Mail {
             Scene::SignIn | Scene::WaitingForBrowser | Scene::Stuck { .. }
         );
         let left = match layout {
+            _ if self.searched() => self.render_search_title(look),
             Layout::Wide => div()
                 .flex_1()
                 .min_w_0()
@@ -293,21 +307,42 @@ impl Mail {
             .pl(px(size::TRAFFIC_LIGHTS_W))
             .pr(layout.margin())
             .child(
+                // The title bar's own box grows with its content. Laid over it, long words
+                // are cut instead.
                 div()
+                    .absolute()
                     .size_full()
                     .flex()
                     .items_center()
                     .gap(px(20.))
                     .set(text::KEY_NAME)
                     .child(left)
-                    .when(!fresh && layout != Layout::Narrow, |this| {
+                    .when(self.searched() && !self.reading, |this| {
                         this.child(self.render_hint(
-                            "commands",
-                            ("Cmd K", "commands", Command::More),
+                            "inbox",
+                            ("Esc", "inbox", Command::Back),
                             look,
                             cx,
                         ))
-                    }),
+                    })
+                    // Not while words are typed: these keys are letters then, or do nothing.
+                    .when(
+                        !fresh && layout != Layout::Narrow && !self.types_search(),
+                        |this| {
+                            this.child(self.render_hint(
+                                "search",
+                                ("/", "search", Command::Search),
+                                look,
+                                cx,
+                            ))
+                            .child(self.render_hint(
+                                "commands",
+                                ("Cmd K", "commands", Command::More),
+                                look,
+                                cx,
+                            ))
+                        },
+                    ),
             )
     }
 
@@ -370,7 +405,7 @@ impl Mail {
                     .when(unread[ix] > 0, |this| {
                         this.child(count(unread[ix], &colors))
                     })
-                    .when(narrow && Some(ix) == next, |this| {
+                    .when(narrow && Some(ix) == next && !self.types_search(), |this| {
                         this.child(
                             bold("Tab")
                                 .pl(px(8.))
@@ -386,7 +421,7 @@ impl Mail {
     /// Why this copy may be behind Gmail.
     fn render_notice(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
-        if self.messages.is_empty() {
+        if self.inbox().is_empty() {
             return None;
         }
         let narrow = layout == Layout::Narrow;
@@ -635,6 +670,7 @@ impl Mail {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.close_overlay(window, cx);
+                this.show_results(cx);
                 this.move_to(row, cx);
                 this.open_message(cx);
             }));
@@ -731,6 +767,9 @@ impl Mail {
         if let Some(content) = self.render_command_line(look, cx) {
             return line.child(content).into_any_element();
         }
+        if let Some(content) = self.render_search_line(look, cx) {
+            return line.child(content).into_any_element();
+        }
         let scene = self.scene();
         let Some(ix) = self.current().filter(|_| scene == Scene::Message) else {
             let panel = self.panel(&scene, look, cx);
@@ -757,8 +796,19 @@ impl Mail {
             .into_any_element()
     }
 
+    /// What the list shows.
+    fn place(&self) -> &'static str {
+        match self.search {
+            Some(_) => "Search",
+            None => self.mailbox.splits()[self.split],
+        }
+    }
+
     /// The split on the line, with how much is unread in it.
     fn render_split_cell(&self, look: Look) -> Div {
+        if self.search.is_some() {
+            return rail_cell("Search".into(), self.found(), &look.colors);
+        }
         let unread = self.unread()[self.split];
         rail_cell(
             self.mailbox.splits()[self.split].into(),
@@ -1002,7 +1052,7 @@ impl Mail {
         let line = match layout {
             Layout::Wide => line
                 .child(
-                    bold(self.mailbox.splits()[self.split].into())
+                    bold(self.place().into())
                         .flex_none()
                         .w(px(size::RAIL_W))
                         .pl(px(20.)),
@@ -1035,7 +1085,7 @@ impl Mail {
     }
 
     /// The keys that work here, at the end of the line.
-    fn render_keys(&self, look: Look, cx: &mut Context<Self>) -> Div {
+    pub fn render_keys(&self, look: Look, cx: &mut Context<Self>) -> Div {
         key_column(&self.hints(), look, |hint, row| {
             let command = hint.2;
             row.id(hint.0)
@@ -1190,7 +1240,7 @@ impl Mail {
             },
             Scene::Empty | Scene::Message => {
                 let unread = self.unread();
-                let name = self.mailbox.splits()[self.split];
+                let name = self.place();
                 let next = self
                     .next_splits()
                     .find(|&ix| unread[ix] > 0)
@@ -1304,6 +1354,13 @@ impl Mail {
                 })
                 .child(results);
         }
+        if let Some(results) = self.render_search_results(look, cx) {
+            return below
+                .when(layout == Layout::Wide, |this| {
+                    this.child(self.render_rail(look, cx))
+                })
+                .child(results);
+        }
         if matches!(scene, Scene::SignIn | Scene::WaitingForBrowser) {
             return below.child(self.render_lesson(look));
         }
@@ -1384,8 +1441,14 @@ impl Mail {
             })
     }
 
+    /// All of it is below the line, which is still the input.
+    pub fn render_result_list(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        self.render_list(&Scene::Message, look, cx)
+    }
+
     fn render_list(&self, scene: &Scene, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let (start, missing) = match scene {
+            _ if self.types_search() => (0, 0),
             Scene::Message => (self.selected + 1, 0),
             _ => (0, STILL_COMING),
         };
@@ -1422,7 +1485,8 @@ impl Mail {
         let unread = self.unread();
         let names = self.mailbox.splits();
         // The line has the active split, except when it shows progress.
-        let on_line = !matches!(self.scene(), Scene::FirstSync { .. });
+        let searching = self.search.is_some();
+        let on_line = !matches!(self.scene(), Scene::FirstSync { .. }) && !searching;
         let splits: Vec<usize> = if on_line {
             self.next_splits().collect()
         } else {
@@ -1486,7 +1550,9 @@ impl Mail {
                     })
                     .children(self.render_state(look))
                     .when(
-                        !self.visible.is_empty() && on_line && self.mailbox.status().is_some(),
+                        !self.visible.is_empty()
+                            && (on_line || self.searched())
+                            && self.mailbox.status().is_some(),
                         |this| {
                             this.child(muted(
                                 format!("{} of {}", self.selected + 1, self.visible.len()).into(),
@@ -1545,6 +1611,7 @@ impl Mail {
             ("Enter", "Open", "Esc takes you back to the same place."),
             ("Space", "Scroll", "Shift Space goes back up."),
             ("Tab", "Next split", "Primary, Updates, Promotions, Social."),
+            ("/", "Search", "Finds mail on this Mac and in Gmail."),
             ("Cmd K", "Anything else", "Shows the key for every command."),
         ];
         let Look { colors, layout } = look;
@@ -1634,7 +1701,10 @@ impl Mail {
             if hints.is_empty() {
                 return None;
             }
-            if hints.len() < 5 && !hints.iter().any(|hint| hint.0 == "Cmd K") {
+            if hints.len() < 5
+                && !self.types_search()
+                && !hints.iter().any(|hint| hint.0 == "Cmd K")
+            {
                 hints.push(("Cmd K", "Commands", Command::More));
             }
             return Some(bar.children(hints.into_iter().map(|(key, name, command)| {
@@ -1666,10 +1736,7 @@ impl Mail {
                 None => div()
                     .pl(px(if wide { 20. } else { 0. }))
                     .text_color(colors.muted)
-                    .child(format!(
-                        "This is the last message in {}",
-                        self.mailbox.splits()[self.split]
-                    )),
+                    .child(format!("This is the last message in {}", self.place())),
                 Some(message) => div()
                     .relative()
                     .top(px(self.travel.offset(size::KEY_BAR_H)))

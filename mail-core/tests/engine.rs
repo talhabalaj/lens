@@ -10,7 +10,7 @@ use std::{
 };
 
 use fake::{Fake, Line, REFRESH, message};
-use mail_core::{Config, Engine, Event, Status, Store, Summary};
+use mail_core::{Config, Engine, Event, Matches, Query, Status, Store, Summary};
 
 struct Running {
     engine: Engine,
@@ -325,7 +325,11 @@ fn hears_about_new_mail_at_once() {
     fake.deliver(read);
     let new = run.wait_for(|event| match event {
         Event::NewMail(new) => Some(new),
-        Event::Status(_) | Event::MailChanged | Event::BodiesArrived(_) => None,
+        Event::Status(_)
+        | Event::MailChanged
+        | Event::BodiesArrived(_)
+        | Event::Found { .. }
+        | Event::Indexed { .. } => None,
         Event::OpenUrl(_) => panic!("no login is needed"),
     });
     assert!(sent.elapsed() < Duration::from_secs(2));
@@ -601,4 +605,169 @@ fn conversations_have_what_was_sent_and_archived() {
     wait(&[&["m3", "m8"], &["m4", "m7"], &["m1", "m2", "m5"]]);
     let ids = |parts: Vec<Summary>| parts.into_iter().map(|part| part.id).collect::<Vec<_>>();
     assert_eq!(ids(run.store.conversation("b").unwrap()), ["m4", "m7"]);
+}
+
+impl Running {
+    fn ask(&self, turn: u64, query: &str) -> Result<Matches, String> {
+        assert!(self.engine.search(turn, query));
+        self.answer(turn)
+    }
+
+    fn answer(&self, wanted: u64) -> Result<Matches, String> {
+        self.wait_for(|event| match event {
+            Event::Found { turn, result } => {
+                assert_eq!(turn, wanted, "an answer that nobody waits for");
+                Some(result)
+            }
+            _ => None,
+        })
+    }
+
+    fn find(&self, text: &str) -> Vec<String> {
+        self.store.search(&Query::new(text), 50).unwrap().threads
+    }
+
+    fn wait_until(&self, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Mail that a first sync does not bring: in the archive, or too far down the inbox.
+fn old(id: &str, date: i64, thread: &str, labels: &[&str], text: &str) -> serde_json::Value {
+    let mut message = message(id, date, "Bo <bo@x.example>", "Zebra", labels, None, text);
+    message["threadId"] = thread.into();
+    message
+}
+
+#[test]
+fn finds_mail_on_this_mac_and_the_rest_in_gmail() {
+    let fake = mailbox(210);
+    {
+        let mut state = fake.state();
+        state
+            .messages
+            .insert(0, old("a1", 1, "a", &[], "First letter"));
+        state
+            .messages
+            .insert(1, old("a2", 2, "a", &["SENT"], "Second letter"));
+        state
+            .messages
+            .insert(2, old("i1", 3, "i", &["INBOX", "UNREAD"], "Long ago"));
+    }
+    let run = run(&fake, &database("search"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.bodies();
+    run.wait_until(|| run.store.to_index().unwrap() == 0);
+    assert_eq!(run.find("subject:\"subject 209\""), ["m209"]);
+    assert!(run.find("zebra").is_empty());
+    let before = run.ids();
+
+    let found = run.ask(1, "zebra").unwrap();
+    assert_eq!(found.threads, ["i", "a"]);
+    assert!(!found.more);
+    // Both can be listed, and the inbox is what it was.
+    assert_eq!(run.store.threads(&found.threads).unwrap().len(), 2);
+    assert_eq!(run.ids(), before);
+    assert_eq!(run.store.conversations().unwrap().len(), before.len());
+
+    // Opening one brings the rest of the conversation and the text.
+    assert!(!run.store.is_whole("a").unwrap());
+    run.engine.complete_thread("a");
+    run.wait_until(|| run.store.is_whole("a").unwrap());
+    let parts = run.store.conversation("a").unwrap();
+    let parts: Vec<_> = parts.into_iter().map(|part| part.id).collect();
+    assert_eq!(parts, ["a1", "a2"]);
+    run.engine.want_bodies(parts);
+    run.wait_until(|| run.store.body("a1").unwrap().is_some());
+
+    // The index follows by itself, and a second search downloads nothing.
+    run.wait_until(|| run.find("zebra first").len() == 1);
+    fake.state().calls.clear();
+    assert_eq!(run.ask(2, "zebra").unwrap().threads.len(), 2);
+    assert!(!fake.state().calls.contains_key("/batch"));
+
+    // Neither is lost when it really arrives in the inbox, nor after starting over.
+    fake.state().relabel("a1", &["INBOX"]);
+    assert_eq!(run.sync(), Status::UpToDate);
+    assert!(run.ids().contains(&"a1".into()) && !run.ids().contains(&"i1".into()));
+    fake.state()
+        .messages
+        .retain(|message| message["id"] != "a1");
+    fake.state().oldest_history = 1000;
+    fake.state().history = vec![serde_json::json!({}); 1000];
+    assert_eq!(run.sync(), Status::UpToDate);
+    run.wait_until(|| run.find("zebra first").is_empty());
+
+    run.engine.sign_out();
+    run.wait_for(|event| match event {
+        Event::Status(Status::SignedOut { .. }) => Some(()),
+        _ => None,
+    });
+    assert!(run.find("subject").is_empty());
+    assert!(!run.engine.search(3, "zebra"), "signed out");
+}
+
+#[test]
+fn mail_that_a_search_found_first_still_arrives() {
+    let fake = mailbox(5);
+    fake.state().no_push = true;
+    let run = run(&fake, &database("search-first"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    // Gmail's search knows it before the next sync does.
+    fake.state()
+        .add(old("new", 9_000_000, "new", &["INBOX", "UNREAD"], "Hi"));
+    assert_eq!(run.ask(1, "zebra").unwrap().threads, ["new"]);
+    assert_eq!(run.ids().len(), 5);
+    run.engine.sync();
+    let new = run.wait_for(|event| match event {
+        Event::NewMail(new) => Some(new),
+        _ => None,
+    });
+    assert_eq!(new[0].id, "new");
+    assert_eq!(run.ids()[0], "new");
+}
+
+#[test]
+fn downloads_only_so_much_for_one_search() {
+    let fake = mailbox(1);
+    for ix in 0..60 {
+        let id = format!("z{ix}");
+        fake.state().messages.push(old(&id, ix, &id, &[], "Letter"));
+    }
+    let run = run(&fake, &database("search-many"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    let found = run.ask(1, "zebra").unwrap();
+    assert!(found.more);
+    assert_eq!(found.threads.len(), 25);
+    assert_eq!(found.threads[0], "z59");
+}
+
+#[test]
+fn a_search_waits_out_a_rate_limit_and_gives_way_to_the_next() {
+    let fake = mailbox(1);
+    fake.state().messages.push(old("z", 5, "z", &[], "Letter"));
+    let run = run(&fake, &database("search-limited"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    fake.state().searches_limited = 3;
+    assert_eq!(run.ask(1, "zebra").unwrap().threads, ["z"]);
+
+    // Someone who types on gets only the last answer. `answer` checks that.
+    fake.state().searches_limited = 100;
+    assert!(run.engine.search(2, "zeb"));
+    run.wait_until(|| fake.state().searches.iter().any(|query| query == "zeb"));
+    assert!(run.engine.search(3, "zebr"));
+    assert_eq!(run.answer(3).unwrap_err(), "Gmail is busy");
+}
+
+#[test]
+fn says_why_gmail_was_not_searched() {
+    let mut gone = Fake::start(0);
+    gone.origin = "http://127.0.0.1:1".into();
+    let run = run(&gone, &database("search-offline"), Some(REFRESH));
+    assert!(matches!(run.settle(), Status::Failed(_)));
+    assert_eq!(run.ask(1, "zebra").unwrap_err(), "Can't reach Gmail");
 }

@@ -104,6 +104,23 @@ fn conversations(now: i64) -> Vec<serde_json::Value> {
             html,
         ));
     }
+    // Not in the inbox, so only a search finds these.
+    for ix in 0..40 {
+        let years = 1 + ix as i64 / 10;
+        let id = format!("a{ix}");
+        let text = "Your tax letter. Keep it with the others.";
+        let mut old = message(
+            &id,
+            now - (years * 365 * 24 + ix as i64) * hour,
+            "Tax Office <post@tax.example>",
+            &format!("Tax letter {ix}"),
+            &[],
+            None,
+            text,
+        );
+        old["threadId"] = format!("tax{}", ix / 2).into();
+        found.push(old);
+    }
     found
 }
 

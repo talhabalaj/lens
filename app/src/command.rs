@@ -37,6 +37,7 @@ pub enum Command {
     Label,
     /// Every command, as Cmd+K shows.
     More,
+    Search,
     Undo,
     Split(usize),
     NextSplit,
@@ -172,6 +173,7 @@ impl Mail {
             add("Go to", "Next conversation", "J", Command::Next);
             add("Go to", "Previous conversation", "K", Command::Previous);
         }
+        add("Go to", "Search", "/", Command::Search);
         add("Go to", "Next split", "Tab", Command::NextSplit);
         add(
             "Go to",

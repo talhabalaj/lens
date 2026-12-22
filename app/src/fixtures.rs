@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use mail_core::{Person, Sample};
+
 use crate::{
     email_view::{self, Page, Shown},
     mailbox::{Message, Pages, Part, YOU},
@@ -359,6 +361,71 @@ pub fn messages() -> Vec<Message> {
             .with_parts(parts)
         })
         .collect()
+}
+
+/// The same messages for a search, with their stars, labels and what is unread as they are now.
+pub fn samples(messages: &[Message]) -> Vec<Sample> {
+    // The list says that today is 22 December 2026.
+    const TODAY: i64 = 1_797_897_600_000;
+    const MINUTE: i64 = 60_000;
+    let mut samples = vec![];
+    for (ix, message) in messages.iter().enumerate() {
+        let source = &TEMPLATES[template_of(ix)];
+        let date = match ix as i64 {
+            ix @ 0..24 => TODAY + (17 * 60 + 42 - ix * 23) * MINUTE,
+            ix @ 24..60 => TODAY - (ix + 1) * 20 * MINUTE,
+            ix @ 60..1260 => {
+                TODAY - ((ix - 60) / 60 + 2) * 24 * 60 * MINUTE + (60 - ix % 60) * MINUTE
+            }
+            ix => TODAY - ((ix - 1260) / 140 + 22) * 24 * 60 * MINUTE + (140 - ix % 140) * MINUTE,
+        };
+        for (at, part) in message.parts.iter().enumerate() {
+            let earlier = source.earlier.get(at).map(|(_, text)| *text);
+            let html = match source.body {
+                Body::Html(html) if earlier.is_none() => Some(html.into()),
+                _ => None,
+            };
+            let text = match (earlier, &source.body) {
+                (Some(text), _) => Some(text.into()),
+                (None, Body::Text(text)) => Some((*text).into()),
+                (None, Body::Html(_)) => None,
+            };
+            let mine = part.sender == YOU;
+            let marks = [
+                ("INBOX", !message.done && !mine),
+                ("SENT", mine),
+                (
+                    "UNREAD",
+                    part.unread || (message.unread && earlier.is_none()),
+                ),
+                ("STARRED", message.starred),
+            ];
+            let marks = marks.iter().filter(|(_, is)| *is);
+            let labels = marks.map(|(name, _)| name.to_string());
+            let (name, address) = match mine {
+                true => (source.sender, source.address),
+                false => (YOU, "me@northlight.example"),
+            };
+            samples.push(Sample {
+                id: part.key.to_string(),
+                thread_id: message.key.to_string(),
+                date: date - (message.parts.len() - 1 - at) as i64 * MINUTE,
+                sender: part.sender.to_string(),
+                address: part.address.to_string(),
+                to: vec![Person {
+                    name: name.into(),
+                    address: address.into(),
+                }],
+                subject: message.subject.to_string(),
+                html,
+                text,
+                labels: labels
+                    .chain(message.labels.iter().map(|label| label.to_string()))
+                    .collect(),
+            });
+        }
+    }
+    samples
 }
 
 pub fn pages() -> Pages {

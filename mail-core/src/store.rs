@@ -8,6 +8,7 @@ use crate::{
     Result,
     gmail::Label,
     message::{Content, File, Message, Recipients},
+    search,
 };
 
 const SCHEMA: &str = "
@@ -82,7 +83,14 @@ PRAGMA user_version = 6;
 const IN_CONVERSATIONS: &str = "
     m.thread_id IN (
         SELECT t.thread_id FROM messages t
-        JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX')
+        JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX'
+        WHERE t.id NOT IN (SELECT message_id FROM found))
+    AND NOT EXISTS (
+        SELECT 1 FROM message_labels h
+        WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
+/// The messages of one conversation, which may be archived.
+const IN_CONVERSATION: &str = "
+    m.thread_id = ?1
     AND NOT EXISTS (
         SELECT 1 FROM message_labels h
         WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
@@ -109,7 +117,7 @@ pub struct Summary {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 impl Store {
@@ -128,6 +136,10 @@ impl Store {
             }
         }
         Self::prepare(Connection::open(path)?)
+    }
+
+    pub(crate) fn in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
     }
 
     fn prepare(mut db: Connection) -> Result<Self> {
@@ -158,6 +170,10 @@ impl Store {
         if version < 6 {
             create.execute_batch(ADD_THREADS)?;
         }
+        if version < 7 {
+            create.execute_batch(search::ADD_SEARCH)?;
+            create.pragma_update(None, "user_version", 7)?;
+        }
         create.commit()?;
         Ok(Self { db })
     }
@@ -165,7 +181,8 @@ impl Store {
     /// The messages in the inbox, newest first.
     pub fn inbox(&self) -> Result<Vec<Summary>> {
         self.summaries(
-            "m.id IN (SELECT message_id FROM message_labels WHERE label_id = 'INBOX')",
+            "m.id IN (SELECT message_id FROM message_labels WHERE label_id = 'INBOX')
+             AND m.id NOT IN (SELECT message_id FROM found)",
             [],
         )
     }
@@ -188,12 +205,9 @@ impl Store {
         Ok(found)
     }
 
-    /// One conversation, oldest message first.
+    /// One conversation, oldest message first. Also if it is not in the inbox.
     pub fn conversation(&self, thread_id: &str) -> Result<Vec<Summary>> {
-        let mut found = self.summaries(
-            &format!("m.thread_id = ?1 AND {IN_CONVERSATIONS}"),
-            [thread_id],
-        )?;
+        let mut found = self.summaries(IN_CONVERSATION, [thread_id])?;
         found.reverse();
         Ok(found)
     }
@@ -250,10 +264,19 @@ impl Store {
             "SELECT m.thread_id FROM messages m
              JOIN message_labels l ON l.message_id = m.id AND l.label_id = 'INBOX'
              WHERE m.thread_id NOT IN (SELECT thread_id FROM whole_threads)
+             AND m.id NOT IN (SELECT message_id FROM found)
              GROUP BY m.thread_id ORDER BY max(m.date) DESC LIMIT ?1",
         )?;
         let ids = query.query_map([limit as i64], |row| row.get(0))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every message of this conversation is here.
+    pub fn is_whole(&self, thread_id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM whole_threads WHERE thread_id = ?1")?
+            .exists([thread_id])?)
     }
 
     pub(crate) fn set_whole(&mut self, threads: &[String]) -> Result<()> {
@@ -342,9 +365,52 @@ impl Store {
             .exists([id])?)
     }
 
+    /// The same, and part of the list that a sync made.
+    pub(crate) fn is_listed(&self, id: &str) -> Result<bool> {
+        let found = "SELECT 1 FROM found WHERE message_id = ?1";
+        Ok(self.is_current(id)? && !self.db.prepare_cached(found)?.exists([id])?)
+    }
+
+    pub(crate) fn has_message(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
+            .exists([id])?)
+    }
+
     pub(crate) fn save(&mut self, messages: &[Message]) -> Result<()> {
-        let change = self.db.transaction()?;
+        self.save_from(messages, None)
+    }
+
+    /// Saves what a search brought here. The list of the inbox stays as it is, because a single
+    /// message from years ago would leave a gap in it. Does nothing unless this is still the
+    /// mailbox of `account`.
+    pub(crate) fn save_found(&mut self, messages: &[Message], account: Option<&str>) -> Result<()> {
+        self.save_from(messages, Some(account))
+    }
+
+    fn save_from(&mut self, messages: &[Message], search: Option<Option<&str>>) -> Result<()> {
+        // Immediate, because it reads before it writes, and others may write in between.
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(account) = search {
+            let now: Option<String> = change
+                .query_row("SELECT value FROM meta WHERE key = 'account'", [], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if now.is_none() || now.as_deref() != account {
+                return Ok(());
+            }
+        }
         for message in messages {
+            if search.is_none() {
+                change.execute("DELETE FROM found WHERE message_id = ?1", [&message.id])?;
+            }
+            let is_new = !change
+                .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
+                .exists([&message.id])?;
             // Not a replacement: the body stays, and a message's text never changes.
             change.execute(
                 "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients)
@@ -366,6 +432,9 @@ impl Store {
                 [&message.id],
             )?;
             insert_labels(&change, &message.id, &message.labels)?;
+            if search.is_some() && is_new && message.labels.iter().any(|label| label == "INBOX") {
+                change.execute("INSERT INTO found VALUES (?1)", [&message.id])?;
+            }
         }
         change.execute(
             "DELETE FROM message_labels WHERE label_id = 'UNREAD'
@@ -476,6 +545,11 @@ impl Store {
     }
 
     pub(crate) fn add_labels(&self, id: &str, labels: &[String]) -> Result<()> {
+        if labels.iter().any(|label| label == "INBOX") {
+            // Back in the inbox, so it belongs in the list like new mail.
+            self.db
+                .execute("DELETE FROM found WHERE message_id = ?1", [id])?;
+        }
         Ok(insert_labels(&self.db, id, labels)?)
     }
 
@@ -536,17 +610,28 @@ impl Store {
         Ok(())
     }
 
+    /// Labels whose names are their ids.
+    pub(crate) fn name_labels(&self, names: &[String]) -> Result<()> {
+        for name in names {
+            self.db
+                .execute("INSERT OR IGNORE INTO labels VALUES (?1, ?1)", [name])?;
+        }
+        Ok(())
+    }
+
     /// Forgets the whole mailbox.
     pub(crate) fn clear(&mut self) -> Result<()> {
-        self.db.execute_batch(
+        self.db.execute_batch(&format!(
             "BEGIN;
+             {}
              DELETE FROM messages;
              DELETE FROM whole_threads;
              DELETE FROM labels;
              DELETE FROM meta;
              COMMIT;
              VACUUM;",
-        )?;
+            search::CLEAR
+        ))?;
         // Old pages also sit in the log until it is emptied. A reader can delay that; closing
         // the app finishes the job.
         self.db

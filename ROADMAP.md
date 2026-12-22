@@ -2,7 +2,7 @@
 
 Written 22 December 2026. What is missing, and in which order to build it.
 
-**In short:** Lens is a fast, private *reader* for the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot open a link, archive, search or reply. Milestones 1 to 3 fix exactly that. Everything after them makes it better than the tab.
+**In short:** Lens is a fast, private *reader* for the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot open a link, archive or reply. Milestones 1 to 3 fix exactly that. Everything after them makes it better than the tab.
 
 Sizes compare the work with each other: **S** is one contained change, **M** touches several parts, **L** is a new subsystem.
 
@@ -12,6 +12,7 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - The newest 200 messages of each Gmail tab, sorted as Gmail sorts them, with new mail pushed at once
 - Conversations with your replies and archived messages, folding, and full keyboard control
 - Opening marks as read in Gmail
+- Search on `/`: the mail on this Mac while typing, then the rest from Gmail, with Gmail's operators
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
 - Notifications, light and dark, layouts from 375 px up, a command list on Cmd K
 
@@ -28,7 +29,7 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Trash, spam | Yes | Yes | ? | No | 1 |
 | Pictures attached inside a message | Yes | ? | ? | No | 1 |
 | Open and save attachments | Yes | Yes | ? | Names only | 1 |
-| Search | Yes | Yes | ? | No | 2 |
+| Search | Yes | Yes | ? | Yes | 2 |
 | Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Inbox only | 2 |
 | Mail older than the newest 200 per tab | Yes | Yes | ? | No | 2 |
 | Reply, reply all, forward, compose | Yes | Yes | Yes | No | 3 |
@@ -70,8 +71,8 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 
 | Item | Size | Notes |
 |---|---|---|
-| Search on this Mac | M | SQLite FTS5, results while typing. `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:`, `label:`. |
-| Search the rest in Gmail | M | The same words go to Gmail, and its results follow the local ones. |
+| Search on this Mac | M | **Built.** SQLite FTS5, results while typing. `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `is:starred`, `label:`, `before:`, `after:`, `newer_than:`, `older_than:`. Other operators, such as `cc:` and `larger:`, are answered by Gmail only. |
+| Search the rest in Gmail | M | **Built.** The same words go to Gmail, and its results follow the local ones. At most 25 conversations that are not on this Mac are added per search. Tried only against a stand-in for Gmail so far. |
 | Other places | M | Sent, Drafts, Starred, All Mail, Trash, each label. `G` then a letter, as in Gmail. |
 | Older mail | M | Load more on reaching the end of the list. |
 | Faster first sync | M | See "Gmail's speed limit" below. |
@@ -138,6 +139,7 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 | Conversation, summary / complete | 40 / 120 |
 | List of up to 500 messages | 5 |
 | Archive or label one conversation | 10 |
+| One search that adds 25 conversations | up to 505 |
 | Send | 100 |
 
 By these numbers, a first sync of 889 messages in 755 conversations costs about 101,000 units, so at least 17 minutes however fast the line is. Two changes should bring it to about 9:
@@ -156,7 +158,7 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 |---|---|---|
 | E, S, L, Z | Archive, star, label, undo | Demo only |
 | R, A, F, C | Reply, reply all, forward, compose | Free |
-| / | Search | Free |
+| / | Search | Works |
 | # and ! | Trash, spam | Free |
 | X, B, M | Select, snooze, mute | Free |
 | G then a letter | Go to a place | Free |
@@ -169,7 +171,8 @@ Where we differ from Gmail: `O` unfolds everything (Gmail: opens), `U` marks unr
 - The speed of fast J/K was not measured again after conversations, the new font and images.
 - Clicking a notification to open its message was never tested with real mail.
 - A few conversations further down Primary sit up to 14 places from where Gmail has them.
-- The privacy page must mention changing, sending and searching mail when those arrive.
+- The privacy page must mention changing and sending mail when those arrive.
+- Search finds the start of a word, not its middle. In Chinese, Japanese and Thai, which have no spaces, that misses matches inside a sentence.
 - The Pub/Sub subscription is still called `quillbox-mac`, from an earlier name.
 
 ## Sources

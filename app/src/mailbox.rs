@@ -15,6 +15,7 @@ use crate::{
     Mail,
     email_view::{self, Page},
     fixtures, notify,
+    search::Finder,
 };
 
 /// A conversation, which is one row of the list. Most have a single message.
@@ -151,6 +152,7 @@ pub type Pages = Arc<dyn Fn(&Page) -> Option<String> + Send + Sync>;
 pub struct Live {
     store: Arc<Mutex<Store>>,
     images: Arc<Images>,
+    database: PathBuf,
     engine: Engine,
     pub status: Status,
     /// The day the times in the list were written for.
@@ -219,6 +221,47 @@ impl Mailbox {
                     }
                 }
             }
+        }
+    }
+
+    /// The same for conversations that a search found, in that order.
+    pub fn as_messages(&self, found: Vec<Vec<Summary>>) -> Vec<Message> {
+        let Self::Live(live) = self else {
+            return vec![];
+        };
+        let me = live.store.lock().unwrap().account();
+        let me = me.ok().flatten().unwrap_or_default();
+        let found = found.into_iter();
+        found
+            .map(|summaries| conversation(summaries, &me, live.day))
+            .collect()
+    }
+
+    /// For searching the mail that is here. Demo mail is searched as it is in `messages`.
+    pub fn finder(&self, messages: &[Message]) -> Finder {
+        match self {
+            Self::Live(live) => {
+                let database = live.database.clone();
+                Finder::new(move || Store::open(&database))
+            }
+            _ => {
+                let messages = messages.to_vec();
+                Finder::new(move || Store::of_samples(fixtures::samples(&messages)))
+            }
+        }
+    }
+
+    /// `false` if nobody is signed in.
+    pub fn ask_gmail(&self, turn: u64, query: &str) -> bool {
+        matches!(self, Self::Live(live) if live.engine.search(turn, query))
+    }
+
+    /// Gets the rest of a conversation that a search found, if there may be more.
+    pub fn complete(&self, key: &str) {
+        if let Self::Live(live) = self
+            && !live.store.lock().unwrap().is_whole(key).unwrap_or(true)
+        {
+            live.engine.complete_thread(key);
         }
     }
 
@@ -383,6 +426,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
     let store = Arc::new(Mutex::new(Store::open(&config.database)?));
     let images = config.database.with_file_name("images");
     let images = Arc::new(Images::new(images, is_fake));
+    let database = config.database.clone();
     let (send, events) = async_channel::unbounded();
     let engine = Engine::start(config, move |event| {
         let _ = send.send_blocking(event);
@@ -396,6 +440,8 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
                 Event::Status(status) => mail.set_status(status, cx),
                 Event::BodiesArrived(bodies) => mail.receive_bodies(&bodies, cx),
                 Event::NewMail(new) => notify::new_mail(&new, cx),
+                Event::Found { turn, result } => mail.receive_found(turn, result, cx),
+                Event::Indexed { left } => mail.receive_index(left, cx),
             });
             if handled.is_err() {
                 return;
@@ -410,6 +456,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
     Ok(Live {
         store,
         images,
+        database,
         engine,
         status: Status::Starting,
         day: today(),
@@ -439,7 +486,9 @@ impl Mail {
         let before = std::mem::replace(&mut live.status, status);
         let new_day = live.day != today();
         match live.status {
-            Status::Syncing { .. } if self.messages.is_empty() => self.first_sync = true,
+            Status::Syncing { .. } if self.messages.is_empty() && self.search.is_none() => {
+                self.first_sync = true
+            }
             Status::Syncing { .. } => {}
             _ => self.first_sync = false,
         }
