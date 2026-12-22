@@ -91,7 +91,7 @@ pub mod size {
     pub const EDITOR_FOOTER_H: f32 = 58.0;
     pub const RAIL_W: f32 = 184.0;
     /// How far the rows of the list reach into the rail, to have room for a mark before the sender.
-    pub const MARK_W: f32 = 8.0;
+    pub const MARK_W: f32 = 16.0;
     pub const SENDER_W: f32 = 208.0;
     pub const SENDER_W_768: f32 = 172.0;
     pub const KEY_COLUMN_W: f32 = 112.0;
