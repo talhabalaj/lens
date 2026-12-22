@@ -40,6 +40,14 @@ pub struct State {
     pub watched: bool,
     /// Pushes that wait for the client.
     pub pushes: usize,
+    /// Drop every connection.
+    pub offline: bool,
+    /// Do as many changes as this without answering.
+    pub silent: usize,
+    /// The labels the user made: id and name.
+    pub labels: Vec<(String, String)>,
+    /// What was asked for, such as `/threads/a/modify {..}`.
+    pub changes: Vec<String>,
     /// Refuse to change mail, like for a login without permission.
     pub read_only: bool,
     /// Refuse to push, like for a login without permission.
@@ -72,6 +80,7 @@ impl Fake {
                 login_valid: true,
                 scope: "https://www.googleapis.com/auth/gmail.modify".into(),
                 access: "access-1".into(),
+                labels: vec![("Label_1".into(), "Receipts".into())],
                 ..Default::default()
             })),
             pushed: Default::default(),
@@ -163,7 +172,7 @@ impl Fake {
             if reader.read_line(&mut first).ok()? == 0 {
                 return None;
             }
-            let (mut length, mut token, mut gzip) = (0, String::new(), false);
+            let (mut length, mut token, mut gzip) = (None, String::new(), false);
             loop {
                 let mut line = String::new();
                 reader.read_line(&mut line).ok()?;
@@ -173,15 +182,18 @@ impl Fake {
                 }
                 let (name, value) = line.split_once(':')?;
                 match name.to_lowercase().as_str() {
-                    "content-length" => length = value.trim().parse().ok()?,
+                    "content-length" => length = Some(value.trim().parse().ok()?),
                     "authorization" => token = value.trim().trim_start_matches("Bearer ").into(),
                     // Google only compresses for clients that name gzip here.
                     "user-agent" => gzip = value.contains("gzip"),
                     _ => {}
                 }
             }
-            let mut body = vec![0; length];
+            let mut body = vec![0; length.unwrap_or(0)];
             reader.read_exact(&mut body).ok()?;
+            if self.state().offline {
+                return None;
+            }
             let url = Url::parse(&self.origin)
                 .ok()?
                 .join(first.split(' ').nth(1)?)
@@ -215,13 +227,21 @@ impl Fake {
                     kind = "multipart/mixed; boundary=batch_fake";
                     (200, self.batch(&text, &token))
                 }
-                "/me/messages/batchModify" if authorized && !self.state().read_only => {
-                    let change: Value = serde_json::from_str(&text).ok()?;
+                path if first.starts_with("POST /me")
+                    && !path.ends_with("/watch")
+                    && authorized =>
+                {
+                    // Google insists on a length, also for nothing.
+                    let (status, answer) = match length {
+                        None => (411, json!({ "error": { "message": "lengthRequired" } })),
+                        Some(_) => self.state().change(path, &text),
+                    };
                     let mut state = self.state();
-                    for id in change["ids"].as_array()? {
-                        state.mark_read(id.as_str()?);
+                    if state.silent > 0 {
+                        state.silent -= 1;
+                        return None;
                     }
-                    (204, String::new())
+                    (status, answer.to_string())
                 }
                 path if path.ends_with(":pull") && authorized && !self.state().no_push => {
                     (200, self.pull().to_string())
@@ -299,9 +319,6 @@ impl Fake {
             state.threads_limited -= 1;
             return error(403, "rateLimitExceeded");
         }
-        if path.ends_with("/batchModify") {
-            return error(403, "insufficientPermissions");
-        }
         if path.ends_with(":pull") {
             return error(403, "forbidden");
         }
@@ -318,13 +335,12 @@ impl Fake {
                 200,
                 json!({ "emailAddress": state.account, "historyId": state.history.len().to_string() }),
             ),
-            "/labels" => (
-                200,
-                json!({ "labels": [
-                    { "id": "INBOX", "name": "INBOX", "type": "system" },
-                    { "id": "Label_1", "name": "Receipts", "type": "user" },
-                ]}),
-            ),
+            "/labels" => (200, {
+                let user = state.labels.iter();
+                let user = user.map(|(id, name)| json!({ "id": id, "name": name, "type": "user" }));
+                let inbox = json!({ "id": "INBOX", "name": "INBOX", "type": "system" });
+                json!({ "labels": std::iter::once(inbox).chain(user).collect::<Vec<_>>() })
+            }),
             "/messages" => {
                 // Pages of 100 at most, to exercise paging.
                 let limit = number("maxResults").unwrap().min(100);
@@ -437,19 +453,91 @@ impl State {
             .push(json!({ "messagesDeleted": [{ "message": { "id": id } }] }));
     }
 
-    fn mark_read(&mut self, id: &str) {
-        let Some(message) = self.messages.iter().find(|message| message["id"] == id) else {
-            return;
+    /// Everything that posts to the mailbox. Like Gmail, does what is asked again without a fuss.
+    fn change(&mut self, path: &str, body: &str) -> (u16, Value) {
+        let error = |status: u16, reason: &str| {
+            let errors = json!([{ "reason": reason }]);
+            let error = json!({ "message": reason, "errors": errors });
+            (status, json!({ "error": error }))
         };
-        let mut labels: Vec<_> = message["labelIds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|label| label.as_str().unwrap().to_owned())
-            .collect();
-        labels.retain(|label| label != "UNREAD");
-        let labels: Vec<_> = labels.iter().map(String::as_str).collect();
-        self.relabel(id, &labels);
+        if self.read_only {
+            return error(403, "insufficientPermissions");
+        }
+        if self.rate_limited > 0 {
+            self.rate_limited -= 1;
+            return error(403, "rateLimitExceeded");
+        }
+        let path = path.strip_prefix("/me").unwrap();
+        self.changes
+            .push(format!("{path} {body}").trim_end().into());
+        let body: Value = serde_json::from_str(body).unwrap_or_default();
+        let list = |name: &str| -> Vec<String> {
+            let list = body[name].as_array().cloned().unwrap_or_default();
+            let list = list.iter().map(|id| id.as_str().unwrap().to_owned());
+            list.collect()
+        };
+        if path == "/labels" {
+            let name = body["name"].as_str().unwrap().to_owned();
+            if self.labels.iter().any(|(_, other)| *other == name) {
+                return error(409, "aborted");
+            }
+            if name == "Inbox" {
+                return error(400, "invalidArgument");
+            }
+            let id = format!("Label_{}", self.labels.len() + 1);
+            self.labels.push((id.clone(), name.clone()));
+            return (200, json!({ "id": id, "name": name }));
+        }
+        let mut path = path.trim_start_matches('/').split('/');
+        let (kind, id, verb) = (path.next(), path.next().unwrap(), path.next());
+        let (ids, verb) = match verb {
+            None => (list("ids"), "modify"),
+            Some(verb) => {
+                let field = if kind == Some("threads") {
+                    "threadId"
+                } else {
+                    "id"
+                };
+                let found = self.messages.iter().filter(|message| message[field] == id);
+                let ids: Vec<_> = found
+                    .map(|message| message["id"].as_str().unwrap().to_owned())
+                    .collect();
+                if ids.is_empty() {
+                    return error(404, "notFound");
+                }
+                (ids, verb)
+            }
+        };
+        let (add, remove) = match verb {
+            "trash" => (vec!["TRASH".into()], vec!["INBOX".into()]),
+            "untrash" => (vec![], vec!["TRASH".into()]),
+            _ => (list("addLabelIds"), list("removeLabelIds")),
+        };
+        for label in add.iter().chain(&remove).filter(|id| id.contains('_')) {
+            if !self.labels.iter().any(|(id, _)| id == label) {
+                return error(400, "invalidArgument");
+            }
+        }
+        for id in ids {
+            let mut labels = self.labels_of(&id);
+            labels.retain(|label| !remove.contains(label));
+            let new = add.iter().filter(|label| !labels.contains(label));
+            let new: Vec<_> = new.cloned().collect();
+            labels.extend(new);
+            if labels != self.labels_of(&id) {
+                let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+                self.relabel(&id, &labels);
+            }
+        }
+        (200, json!({}))
+    }
+
+    pub fn labels_of(&self, id: &str) -> Vec<String> {
+        let mut messages = self.messages.iter();
+        let message = messages.find(|message| message["id"] == id);
+        let labels = message.map(|message| message["labelIds"].as_array().unwrap());
+        let labels = labels.into_iter().flatten();
+        labels.map(|id| id.as_str().unwrap().to_owned()).collect()
     }
 
     pub fn relabel(&mut self, id: &str, labels: &[&str]) {

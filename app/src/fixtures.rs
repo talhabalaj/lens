@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use mail_core::Act;
+
 use crate::{
     email_view::{self, Page, Shown},
     mailbox::{Message, Pages, Part, YOU},
@@ -359,6 +361,21 @@ pub fn messages() -> Vec<Message> {
             .with_parts(parts)
         })
         .collect()
+}
+
+/// Gmail's part, for mail that is not there.
+pub fn change(message: &mut Message, act: &Act) {
+    match act {
+        Act::Archive | Act::Trash | Act::Spam => message.done = true,
+        Act::Star(on) => message.starred = *on,
+        Act::Unread(on) => message.unread = *on,
+        Act::Label { name, on } => {
+            message.labels.retain(|label| **label != **name);
+            if *on {
+                message.labels.push(name.clone().into());
+            }
+        }
+    }
 }
 
 pub fn pages() -> Pages {

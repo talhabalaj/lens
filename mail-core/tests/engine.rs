@@ -325,7 +325,7 @@ fn hears_about_new_mail_at_once() {
     fake.deliver(read);
     let new = run.wait_for(|event| match event {
         Event::NewMail(new) => Some(new),
-        Event::Status(_) | Event::MailChanged | Event::BodiesArrived(_) => None,
+        Event::Status(_) | Event::MailChanged | Event::BodiesArrived(_) | Event::Refused(_) => None,
         Event::OpenUrl(_) => panic!("no login is needed"),
     });
     assert!(sent.elapsed() < Duration::from_secs(2));
@@ -444,7 +444,7 @@ fn marks_opened_mail_read_in_gmail() {
     assert_eq!(run.settle(), Status::UpToDate);
     run.store.mark_read("m3").unwrap();
     assert!(!is_unread(&run, "m3"));
-    run.engine.send_read();
+    run.engine.send_changes();
     let start = Instant::now();
     while fake.state().messages[3]["labelIds"] != serde_json::json!(["INBOX"]) {
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -468,7 +468,7 @@ fn asks_to_sign_in_again_for_permission_to_mark_read() {
     let mut run = run(&fake, &database("read-only"), Some(REFRESH));
     assert_eq!(run.settle(), Status::UpToDate);
     run.store.mark_read("m3").unwrap();
-    run.engine.send_read();
+    run.engine.send_changes();
     loop {
         match run.settle() {
             Status::SignedOut { note } => break assert!(note.is_some()),

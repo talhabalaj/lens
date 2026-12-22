@@ -1,7 +1,10 @@
-//! The few Gmail REST calls that reading needs, with token refresh and retries.
+//! The few Gmail REST calls that the app needs, with token refresh and retries.
 
 use std::{
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -11,6 +14,7 @@ use ureq::Agent;
 
 use crate::{
     Error, Result,
+    changes::{Delivery, Target},
     message::{Content, Message, Resource},
     oauth::{Client, Login, USE_MAIL},
 };
@@ -235,6 +239,7 @@ pub struct Gmail {
     access: Mutex<Option<Access>>,
     /// The first wait after an error; doubles each time.
     backoff: Duration,
+    changes_sent: AtomicUsize,
 }
 
 impl Gmail {
@@ -252,6 +257,7 @@ impl Gmail {
             refresh_token,
             access: Mutex::new(None),
             backoff,
+            changes_sent: AtomicUsize::new(0),
         }
     }
 
@@ -480,21 +486,60 @@ impl Gmail {
         missing_as_none(self.get("/history", &query))
     }
 
-    pub fn mark_read(&self, ids: &[String]) -> Result<()> {
-        let url = format!("{}/messages/batchModify", self.endpoints.api);
+    /// Makes one change. Sending it again changes nothing more.
+    pub fn change(&self, delivery: &Delivery) -> Result<()> {
+        let trash = |list: &[String]| list == ["TRASH"];
+        let verb = match (trash(&delivery.add), trash(&delivery.remove)) {
+            (true, _) => "trash",
+            (_, true) => "untrash",
+            _ => "modify",
+        };
+        let mut body = json!({ "addLabelIds": delivery.add, "removeLabelIds": delivery.remove });
+        let labels = (verb == "modify").then_some(&body);
+        match &delivery.target {
+            Target::Thread(id) => self.send(&format!("/threads/{id}/{verb}"), labels)?,
+            Target::Messages(ids) if verb == "modify" && ids.len() > 1 => {
+                body["ids"] = json!(ids);
+                self.send("/messages/batchModify", Some(&body))?;
+            }
+            Target::Messages(ids) => {
+                for id in ids {
+                    self.send(&format!("/messages/{id}/{verb}"), labels)?;
+                }
+            }
+        }
+        self.changes_sent.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Goes up with every change, to notice an answer that may be from before one.
+    pub fn changes_sent(&self) -> usize {
+        self.changes_sent.load(Ordering::SeqCst)
+    }
+
+    /// Posts something whose answer does not matter.
+    fn send(&self, path: &str, body: Option<&Value>) -> Result<()> {
+        let url = format!("{}{path}", self.endpoints.api);
         self.retry(|| {
             let token = self.access_token()?;
-            let response = self
+            let request = self
                 .agent
                 .post(&url)
-                .header("Authorization", format!("Bearer {token}"))
-                .send_json(json!({ "ids": ids, "removeLabelIds": ["UNREAD"] }));
-            // Success is 204, without content.
+                .header("Authorization", format!("Bearer {token}"));
+            let response = match body {
+                Some(body) => request.send_json(body),
+                None => request.send_empty(),
+            };
             match read(response)? {
                 answer if (200..300).contains(&answer.status) => Ok(()),
                 answer => Err(answer.error()),
             }
         })
+    }
+
+    pub fn create_label(&self, name: &str) -> Result<Label> {
+        let url = format!("{}/labels", self.endpoints.api);
+        self.retry(|| self.post(&url, &json!({ "name": name })))
     }
 
     /// Asks Gmail to report inbox changes to the project's topic, for the next seven days.

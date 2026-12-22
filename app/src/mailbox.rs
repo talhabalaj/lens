@@ -8,7 +8,8 @@ use std::{
 use gpui_kit::*;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mail_core::{
-    Client, Config, Engine, Event, File, Images, Person, Recipients, Status, Store, Summary,
+    Act, Client, Config, Engine, Event, File, Images, Person, Recipients, Status, Store, Summary,
+    Undo,
 };
 
 use crate::{
@@ -179,9 +180,59 @@ impl Mailbox {
         }
     }
 
-    /// All the app does to real mail so far is mark it read.
+    /// Also while signed out: changes wait for the next login.
     pub fn can_change(&self) -> bool {
-        matches!(self, Self::Demo)
+        !matches!(self, Self::Broken(_))
+    }
+
+    /// Changes a conversation, here at once and at Gmail when it can be reached. Returns how to
+    /// undo that.
+    pub fn change(&self, message: &mut Message, act: &Act) -> mail_core::Result<Option<Undo>> {
+        let Self::Live(live) = self else {
+            fixtures::change(message, act);
+            return Ok(None);
+        };
+        let mut store = live.store.lock().unwrap();
+        let undo = store.change(&message.key, act)?;
+        let now = store.conversation(&message.key)?;
+        let me = store.account()?.unwrap_or_default();
+        drop(store);
+        live.engine.send_changes();
+        if now.is_empty() {
+            message.done = true;
+        } else {
+            *message = conversation(now, &me, live.day);
+        }
+        Ok(Some(undo))
+    }
+
+    /// The list has to be read again after this.
+    pub fn undo(&self, undo: &Undo) -> mail_core::Result<()> {
+        if let Self::Live(live) = self {
+            live.store.lock().unwrap().undo(undo)?;
+            live.engine.send_changes();
+        }
+        Ok(())
+    }
+
+    /// The names of the labels there are to choose from.
+    pub fn labels(&self) -> Vec<SharedString> {
+        match self {
+            Self::Demo => fixtures::LABELS.iter().map(|&name| name.into()).collect(),
+            Self::Broken(_) => vec![],
+            Self::Live(live) => {
+                let names = live.store.lock().unwrap().label_names();
+                let names = names.unwrap_or_default().into_iter();
+                names.map(Into::into).collect()
+            }
+        }
+    }
+
+    /// Looks for labels made elsewhere. They arrive like new mail.
+    pub fn refresh_labels(&self) {
+        if let Self::Live(live) = self {
+            live.engine.refresh_labels();
+        }
     }
 
     pub fn status(&self) -> Option<&Status> {
@@ -337,7 +388,7 @@ impl Mailbox {
                 // If this fails the message is unread again after the next sync, which is true.
                 let _ = live.store.lock().unwrap().mark_read(key);
             }
-            live.engine.send_read();
+            live.engine.send_changes();
         }
     }
 
@@ -396,6 +447,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
                 Event::Status(status) => mail.set_status(status, cx),
                 Event::BodiesArrived(bodies) => mail.receive_bodies(&bodies, cx),
                 Event::NewMail(new) => notify::new_mail(&new, cx),
+                Event::Refused(why) => mail.say(why.into(), cx),
             });
             if handled.is_err() {
                 return;

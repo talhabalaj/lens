@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    Client, Error, Result, Store,
+    Client, Error, Result, Store, changes,
     gmail::{self, Endpoints, Gmail},
     oauth::Login,
     session::Session,
@@ -23,6 +23,8 @@ const POLL_WITH_PUSH: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(20);
 /// Gmail stops reporting changes after seven days unless it is asked again.
 const WATCH_AGAIN: Duration = Duration::from_secs(24 * 3600);
+/// Gmail does not report new and renamed labels, so ask for them now and then.
+const LABELS_AGAIN: Duration = Duration::from_secs(300);
 
 /// Google does this on its own, weekly while the app is in testing.
 const LOGIN_ENDED: &str = "Google ended the login. Sign in again to get new mail";
@@ -144,6 +146,8 @@ pub enum Event {
     BodiesArrived(Vec<(String, bool)>),
     /// Unread mail arrived, newest last. Not sent for what a first sync finds.
     NewMail(Vec<NewMail>),
+    /// Gmail will never take a change, so it is undone here. Says why.
+    Refused(String),
     /// Show this page in the system browser.
     OpenUrl(String),
 }
@@ -156,8 +160,10 @@ pub struct NewMail {
 }
 
 enum Request {
-    /// Tell Gmail what was read here.
-    SendRead,
+    /// Tell Gmail what was changed here.
+    SendChanges,
+    /// Look for labels made elsewhere.
+    Labels,
     Stop,
     SignIn,
     SignOut,
@@ -207,9 +213,14 @@ impl Engine {
         let _ = self.requests.send(Request::Sync);
     }
 
-    /// Tells Gmail about messages marked read in the store.
-    pub fn send_read(&self) {
-        let _ = self.requests.send(Request::SendRead);
+    /// Tells Gmail about what was changed in the store.
+    pub fn send_changes(&self) {
+        let _ = self.requests.send(Request::SendChanges);
+    }
+
+    /// Gets the names of the labels again.
+    pub fn refresh_labels(&self) {
+        let _ = self.requests.send(Request::Labels);
     }
 
     /// Downloads the text of these messages next, because the user is looking at them.
@@ -235,6 +246,9 @@ struct Worker {
     wanted: Wanted,
     watched: Option<Instant>,
     failures: u32,
+    /// The same for telling Gmail about changes.
+    unsent: u32,
+    labeled: Option<Instant>,
 }
 
 impl Worker {
@@ -255,6 +269,8 @@ impl Worker {
             wanted,
             watched: None,
             failures: 0,
+            unsent: 0,
+            labeled: None,
         }
     }
 
@@ -287,9 +303,16 @@ impl Worker {
                     waiting.retain(|request| !matches!(request, Request::Sync));
                     self.sync();
                 }
-                Request::SendRead => {
-                    self.send_read();
+                // Gmail was out of reach, so first see what happened to that mail.
+                Request::SendChanges if self.unsent + self.failures > 0 => {
+                    waiting.push_back(Request::Sync)
                 }
+                Request::SendChanges => {
+                    if let Err(error) = self.send_changes() {
+                        self.status(Status::Failed(error.to_string()));
+                    }
+                }
+                Request::Labels => self.learn_labels(),
                 Request::SignOut => self.sign_out(),
                 Request::SignIn => waiting.extend(self.sign_in(requests)),
                 Request::Stop => return,
@@ -299,8 +322,9 @@ impl Worker {
 
     /// How long to leave Gmail alone if nobody asks for anything.
     fn pause(&self) -> Duration {
-        if self.failures > 0 {
-            let wait = self.config.retry * 2u32.pow(self.failures.min(5) - 1);
+        let failures = self.failures.max(self.unsent);
+        if failures > 0 {
+            let wait = self.config.retry * 2u32.pow(failures.min(5) - 1);
             return wait.min(Duration::from_secs(60));
         }
         match &self.session {
@@ -321,6 +345,7 @@ impl Worker {
 
     fn connect(&mut self, gmail: Gmail) {
         self.watched = None;
+        self.labeled = None;
         let session = Session::start(
             gmail,
             self.config.database.clone(),
@@ -341,42 +366,61 @@ impl Worker {
     fn end_login(&mut self, note: &str) {
         self.disconnect();
         self.failures = 0;
+        self.unsent = 0;
         let _ = self.config.tokens.delete();
         self.status(Status::SignedOut {
             note: Some(note.into()),
         });
     }
 
-    /// What does not get through now goes with the next sync.
-    fn send_read(&mut self) {
+    /// What does not get through now goes with the next sync. The login may be over after this;
+    /// that is not an error to report.
+    fn send_changes(&mut self) -> Result<()> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let refused = refused(&self.on_event);
+        let result = changes::send(&session.gmail, &mut self.store, changes::ALL, &refused);
+        match result {
+            Ok(()) => self.unsent = 0,
+            Err(Error::SignedOut) => self.end_login(LOGIN_ENDED),
+            // A login from before the app asked for this permission.
+            Err(Error::Gmail {
+                status: 403,
+                message,
+            }) if message.contains("insufficientPermissions") => {
+                self.end_login("Sign in again so your changes reach Gmail");
+            }
+            Err(error) => {
+                self.unsent += 1;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn learn_labels(&mut self) {
         let Some(session) = &self.session else { return };
-        let ids = self.store.read_here().unwrap_or_default();
-        // The most that Gmail takes at once.
-        for ids in ids.chunks(1000) {
-            match session.gmail.mark_read(ids) {
-                Ok(()) => {
-                    let _ = self.store.forget_read_here(ids);
-                }
-                Err(Error::SignedOut) => return self.end_login(LOGIN_ENDED),
-                // A login from before the app asked for this permission.
-                Err(Error::Gmail {
-                    status: 403,
-                    message,
-                }) if message.contains("insufficientPermissions") => {
-                    return self.end_login("Sign in again so opened mail is marked read in Gmail");
-                }
-                Err(_) => return,
+        // Not worth a complaint: the names from before are still here.
+        if let Ok(labels) = session.gmail.labels() {
+            self.labeled = Some(Instant::now());
+            if self.store.set_label_names(&labels).unwrap_or(false) {
+                (self.on_event)(Event::MailChanged);
             }
         }
     }
 
     fn sync(&mut self) {
-        self.send_read();
         let Some(session) = &self.session else { return };
         let on_event = &self.on_event;
-        let result = sync::sync(&session.gmail, &mut self.store, &|done, total| {
+        let last_change = self.store.last_change().unwrap_or_default();
+        let result = sync::sync(&session.gmail, &mut self.store, &|store, done, total| {
             on_event(Event::Status(Status::Syncing { done, total }));
             on_event(Event::MailChanged);
+            // A first sync takes minutes. What the user does meanwhile should not wait for it; if
+            // it does not get through, it goes at the end. Older changes always do, because
+            // it is not known yet what happened to that mail.
+            let _ = changes::send(&session.gmail, store, last_change, &refused(on_event));
         });
         match result {
             Ok(outcome) => {
@@ -394,7 +438,18 @@ impl Worker {
                     on_event(Event::NewMail(new.collect()));
                 }
                 session.prefetch();
-                self.status(Status::UpToDate);
+                // After the sync, which tells what is new in a conversation since it was changed.
+                let sent = self.send_changes();
+                if self.session.is_none() {
+                    return;
+                }
+                if self.labeled.is_none_or(|at| at.elapsed() > LABELS_AGAIN) {
+                    self.learn_labels();
+                }
+                self.status(match sent {
+                    Ok(()) => Status::UpToDate,
+                    Err(error) => Status::Failed(error.to_string()),
+                });
                 self.watch();
             }
             Err(Error::SignedOut) => self.end_login(LOGIN_ENDED),
@@ -426,11 +481,14 @@ impl Worker {
     }
 
     fn sign_out(&mut self) {
+        // The last chance: they are deleted with the mail.
+        let _ = self.send_changes();
         if let Ok(Some(token)) = self.config.tokens.load() {
             gmail::revoke(&self.agent, &self.config.endpoints, &token);
         }
         self.disconnect();
         self.failures = 0;
+        self.unsent = 0;
         let result = self.config.tokens.delete().and(self.store.clear());
         (self.on_event)(Event::MailChanged);
         self.status(Status::SignedOut {
@@ -447,7 +505,10 @@ impl Worker {
                 // Asking for the page again is moot now, and would end this login.
                 let mut next: Vec<_> = requests.try_iter().collect();
                 next.retain(|request| {
-                    !matches!(request, Request::SignIn | Request::Sync | Request::SendRead)
+                    !matches!(
+                        request,
+                        Request::SignIn | Request::Sync | Request::SendChanges | Request::Labels
+                    )
                 });
                 next.push(Request::Sync);
                 next
@@ -471,9 +532,8 @@ impl Worker {
         self.status(Status::WaitingForBrowser);
         (self.on_event)(Event::OpenUrl(login.url.clone()));
         let code = login.wait(|| match requests.try_recv() {
-            Ok(Request::Sync | Request::SendRead) | Err(std::sync::mpsc::TryRecvError::Empty) => {
-                false
-            }
+            Ok(Request::Sync | Request::SendChanges | Request::Labels)
+            | Err(std::sync::mpsc::TryRecvError::Empty) => false,
             Ok(request) => {
                 *interrupted.lock().unwrap() = Some(request);
                 true
@@ -505,5 +565,14 @@ impl Worker {
         self.config.tokens.save(&token)?;
         self.connect(gmail);
         Ok(true)
+    }
+}
+
+/// Takes back here what Gmail refused, and says so.
+fn refused(on_event: &Arc<dyn Fn(Event) + Send + Sync>) -> impl Fn(String) + use<> {
+    let on_event = on_event.clone();
+    move |why| {
+        on_event(Event::MailChanged);
+        on_event(Event::Refused(why));
     }
 }

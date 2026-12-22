@@ -23,6 +23,7 @@ pub struct Colors {
     pub gold_hover: Hsla,
     pub on_gold: Hsla,
     pub positive: Hsla,
+    pub negative: Hsla,
     pub paper: Hsla,
     labels: [Hsla; 5],
 }
@@ -66,6 +67,7 @@ pub fn colors(cx: &App) -> Colors {
         gold_hover: color(palette.gold_hover),
         on_gold: color(palette.on_gold),
         positive: color(palette.positive),
+        negative: color(palette.negative),
         paper: color(palette.paper),
         labels: [
             palette.label_green,

@@ -22,6 +22,7 @@ use gpui_webview::WebView;
 
 use command::{Command, Overlay};
 use email_view::{LoadLog, Page};
+use mail_core::Act;
 use mailbox::{Mailbox, Message};
 use motion::{Motion, Opening, Rows, Travel};
 use theme::{Layout, Look, Typeset as _, colors};
@@ -39,6 +40,8 @@ actions!(
         Open,
         Back,
         Done,
+        Trash,
+        Spam,
         Star,
         Unread,
         Label,
@@ -65,8 +68,9 @@ actions!(
 /// What the last change did, and the message as it was before.
 struct Change {
     summary: SharedString,
-    ix: usize,
     before: Message,
+    /// `None` for sample mail, where `before` is enough.
+    undo: Option<mail_core::Undo>,
 }
 
 struct Mail {
@@ -98,6 +102,8 @@ struct Mail {
     last: Option<Change>,
     /// Runs while the row above the line tells what the last change did.
     slip: Option<Task<()>>,
+    /// Shown there instead, when a change did not work out.
+    failure: Option<SharedString>,
     notifications_off: bool,
     focus: FocusHandle,
     webview: Entity<WebView>,
@@ -185,6 +191,7 @@ impl Mail {
                 overlay: None,
                 last: None,
                 slip: None,
+                failure: None,
                 notifications_off: false,
                 focus,
                 webview,
@@ -388,9 +395,7 @@ impl Mail {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let key = self.current().map(|ix| self.messages[ix].key.clone());
         self.messages = self.mailbox.messages();
-        // It refers to the old list.
-        self.last = None;
-        self.slip = None;
+        self.refresh_label_list();
         self.refilter();
         let row = self
             .visible
@@ -675,31 +680,27 @@ impl Mail {
     }
 
     /// Changes the message in a row, remembering how to undo it.
-    fn change(
-        &mut self,
-        row: usize,
-        cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Message) -> SharedString,
-    ) {
+    fn change(&mut self, row: usize, act: Act, summary: SharedString, cx: &mut Context<Self>) {
         let Some(&ix) = self.visible.get(row) else {
             return;
         };
         let before = self.messages[ix].clone();
-        let summary = change(&mut self.messages[ix]);
+        // An open message is a read one, so back to the list, as in Gmail.
+        let closes = self.reading && row == self.selected && act == Act::Unread(true);
+        let undo = match self.mailbox.change(&mut self.messages[ix], &act) {
+            Ok(undo) => undo,
+            Err(error) => return self.say(error.to_string().into(), cx),
+        };
         self.last = Some(Change {
             summary,
-            ix,
             before,
+            undo,
         });
-        self.slip = Some(cx.spawn(async move |mail, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(time::SLIP_VISIBLE))
-                .await;
-            let _ = mail.update(cx, |mail, cx| {
-                mail.slip = None;
-                cx.notify();
-            });
-        }));
+        self.failure = None;
+        self.show_slip(cx);
+        if closes {
+            self.close_message(cx);
+        }
         if self.messages[ix].done {
             self.refilter();
             // Whatever is on the line stays there. When that is the message that left, the
@@ -716,31 +717,43 @@ impl Mail {
         cx.notify();
     }
 
+    /// Keeps the row above the line for a message from the app, for a while.
+    fn show_slip(&mut self, cx: &mut Context<Self>) {
+        self.slip = Some(cx.spawn(async move |mail, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(time::SLIP_VISIBLE))
+                .await;
+            let _ = mail.update(cx, |mail, cx| {
+                mail.slip = None;
+                mail.failure = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Tells that a change did not work out.
+    fn say(&mut self, failure: SharedString, cx: &mut Context<Self>) {
+        self.last = None;
+        self.failure = Some(failure);
+        self.show_slip(cx);
+    }
+
     fn run_on(&mut self, row: usize, command: Command, cx: &mut Context<Self>) {
-        self.change(row, cx, |message| match command {
-            Command::Done => {
-                message.done = true;
-                "Done".into()
-            }
-            Command::Star => {
-                message.starred = !message.starred;
-                if message.starred {
-                    "Starred"
-                } else {
-                    "Star removed"
-                }
-                .into()
-            }
-            _ => {
-                message.unread = !message.unread;
-                if message.unread {
-                    "Marked unread"
-                } else {
-                    "Marked read"
-                }
-                .into()
-            }
-        });
+        let Some(&ix) = self.visible.get(row) else {
+            return;
+        };
+        let message = &self.messages[ix];
+        let (act, summary) = match command {
+            Command::Done => (Act::Archive, "Done"),
+            Command::Trash => (Act::Trash, "Moved to the trash"),
+            Command::Spam => (Act::Spam, "Marked as spam"),
+            Command::Star if message.starred => (Act::Star(false), "Star removed"),
+            Command::Star => (Act::Star(true), "Starred"),
+            _ if message.unread => (Act::Unread(false), "Marked read"),
+            _ => (Act::Unread(true), "Marked unread"),
+        };
+        self.change(row, act, summary.into(), cx);
     }
 
     /// Runs a command on a row that may not be the one on the line.
@@ -760,12 +773,33 @@ impl Mail {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(Change { ix, before, .. }) = self.last.take() else {
+        let Some(Change { before, undo, .. }) = self.last.take() else {
             return;
         };
         self.slip = None;
-        let was_done = self.messages[ix].done && !before.done;
-        self.messages[ix] = before;
+        self.failure = None;
+        let place = |messages: &[Message]| messages.iter().position(|it| it.key == before.key);
+        let was_done = place(&self.messages).is_none_or(|ix| self.messages[ix].done);
+        match undo {
+            Some(undo) => {
+                if let Err(error) = self.mailbox.undo(&undo) {
+                    return self.say(error.to_string().into(), cx);
+                }
+                self.messages = self.mailbox.messages();
+            }
+            None => {
+                if let Some(ix) = place(&self.messages) {
+                    self.messages[ix] = before.clone();
+                }
+            }
+        }
+        // Not if it was deleted elsewhere meanwhile.
+        let Some(ix) = place(&self.messages) else {
+            return self.reload(cx);
+        };
+        if self.messages[ix].unread {
+            self.close_message(cx);
+        }
         let same_split = self.split == self.messages[ix].split;
         self.split = self.messages[ix].split;
         self.refilter();
@@ -787,7 +821,8 @@ impl Mail {
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if command.changes_mail() && !self.mailbox.can_change() {
+        // During the first sync the line shows progress, and not the message it would act on.
+        if command.changes_mail() && (!self.mailbox.can_change() || self.first_sync) {
             return;
         }
         match command {
@@ -814,11 +849,16 @@ impl Mail {
                     self.mailbox.sign_in()
                 }
             }
-            Command::SignOut => self.mailbox.sign_out(),
+            Command::SignOut => {
+                // The mail goes, and its subject with it.
+                self.last = None;
+                self.slip = None;
+                self.mailbox.sign_out()
+            }
             Command::Sync => self.mailbox.sync(),
             Command::Notifications => cx.open_url(mac::NOTIFICATION_SETTINGS),
             Command::Back => self.close_message(cx),
-            Command::Done | Command::Star | Command::Unread => {
+            Command::Done | Command::Trash | Command::Spam | Command::Star | Command::Unread => {
                 self.run_on(self.selected, command, cx)
             }
             Command::Label => self.open_overlay(command::Kind::Labels, window, cx),
@@ -898,6 +938,8 @@ impl Render for Mail {
             .on_action::<Open>(command!(Command::Open))
             .on_action::<Back>(command!(Command::Back))
             .on_action::<Done>(command!(Command::Done))
+            .on_action::<Trash>(command!(Command::Trash))
+            .on_action::<Spam>(command!(Command::Spam))
             .on_action::<Star>(command!(Command::Star))
             .on_action::<Unread>(command!(Command::Unread))
             .on_action::<Label>(command!(Command::Label))
@@ -939,6 +981,8 @@ fn main() {
                 KeyBinding::new("enter", Open, mail),
                 KeyBinding::new("escape", Back, mail),
                 KeyBinding::new("e", Done, mail),
+                KeyBinding::new("#", Trash, mail),
+                KeyBinding::new("!", Spam, mail),
                 KeyBinding::new("s", Star, mail),
                 KeyBinding::new("u", Unread, mail),
                 KeyBinding::new("l", Label, mail),

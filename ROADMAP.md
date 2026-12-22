@@ -2,7 +2,7 @@
 
 Written 22 December 2026. What is missing, and in which order to build it.
 
-**In short:** Lens is a fast, private *reader* for the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot open a link, archive, search or reply. Milestones 1 to 3 fix exactly that. Everything after them makes it better than the tab.
+**In short:** Lens is a fast, private way to read and clear the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot open a link, search or reply. Milestones 1 to 3 fix exactly that. Everything after them makes it better than the tab.
 
 Sizes compare the work with each other: **S** is one contained change, **M** touches several parts, **L** is a new subsystem.
 
@@ -12,10 +12,10 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - The newest 200 messages of each Gmail tab, sorted as Gmail sorts them, with new mail pushed at once
 - Conversations with your replies and archived messages, folding, and full keyboard control
 - Opening marks as read in Gmail
+- Archive, star, read and unread, labels (also new ones), trash and spam, for a whole conversation, with undo of the last change
+- Changes made offline: kept on disk, shown at once, sent when Gmail can be reached
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
 - Notifications, light and dark, layouts from 375 px up, a command list on Cmd K
-
-Done, Star, Unread and Label exist **in the demo only**. The interface and undo are built; the Gmail side is not.
 
 ## What is missing
 
@@ -24,8 +24,8 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Feature | Gmail | Mimestream | Superhuman | Lens | Milestone |
 |---|---|---|---|---|---|
 | Open links | Yes | Yes | Yes | **No, all blocked** | 1 |
-| Archive, star, unread, label | Yes | Yes | ? | Demo only | 1 |
-| Trash, spam | Yes | Yes | ? | No | 1 |
+| Archive, star, unread, label | Yes | Yes | ? | Yes | Done |
+| Trash, spam | Yes | Yes | ? | Yes | Done |
 | Pictures attached inside a message | Yes | ? | ? | No | 1 |
 | Open and save attachments | Yes | Yes | ? | Names only | 1 |
 | Search | Yes | Yes | ? | No | 2 |
@@ -56,10 +56,10 @@ Most HTML mail uses images from the web and mentions "unsubscribe"; few messages
 |---|---|---|
 | Open links in the browser | S | Only on a real click. Automatic redirects stay blocked. Show the address on hover. |
 | Links by keyboard | S | A key puts a letter on every visible link. Without it, reading still needs a mouse. |
-| Queue of changes | M | Stored on disk, applied at once in the interface, sent when online. Read marks already work this way; make it general first, the rest builds on it. |
-| Archive, star, unread, label | M | Per conversation, with the undo that exists. |
-| Trash and spam | S | Gmail never deletes at once with our permission, so undo always works. |
-| Create a label | S | |
+| Queue of changes | M | **Done.** Stored on disk, applied at once in the interface, sent when online. |
+| Archive, star, unread, label | M | **Done.** Per conversation, with undo. |
+| Trash and spam | S | **Done.** Gmail never deletes at once with our permission, so undo always works. |
+| Create a label | S | **Done.** From the label list, by typing its name. |
 | Pictures inside messages | S | They come from Gmail, so they show without asking. |
 | Open and save attachments | M | Quick Look, save, drag out. Warn before opening programs. |
 
@@ -138,6 +138,8 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 | Conversation, summary / complete | 40 / 120 |
 | List of up to 500 messages | 5 |
 | Archive or label one conversation | 10 |
+| Trash one conversation | 20 |
+| Change several single messages | 50 |
 | Send | 100 |
 
 By these numbers, a first sync of 889 messages in 755 conversations costs about 101,000 units, so at least 17 minutes however fast the line is. Two changes should bring it to about 9:
@@ -154,10 +156,10 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 
 | Key | Meaning | Today |
 |---|---|---|
-| E, S, L, Z | Archive, star, label, undo | Demo only |
+| E, S, L, Z | Archive, star, label, undo | Works |
 | R, A, F, C | Reply, reply all, forward, compose | Free |
 | / | Search | Free |
-| # and ! | Trash, spam | Free |
+| # and ! | Trash, spam | Works |
 | X, B, M | Select, snooze, mute | Free |
 | G then a letter | Go to a place | Free |
 | ? | All keys | Free |
@@ -169,7 +171,10 @@ Where we differ from Gmail: `O` unfolds everything (Gmail: opens), `U` marks unr
 - The speed of fast J/K was not measured again after conversations, the new font and images.
 - Clicking a notification to open its message was never tested with real mail.
 - A few conversations further down Primary sit up to 14 places from where Gmail has them.
-- The privacy page must mention changing, sending and searching mail when those arrive.
+- The privacy page must mention sending and searching mail when those arrive.
+- Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.
+- Undo reaches one change back, and not past quitting.
+- Signing out while offline loses the changes that Gmail has not heard of. It does not warn.
 - The Pub/Sub subscription is still called `quillbox-mac`, from an earlier name.
 
 ## Sources
