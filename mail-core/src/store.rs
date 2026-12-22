@@ -124,6 +124,8 @@ pub struct Summary {
     /// The message itself is downloaded after the list.
     pub has_body: bool,
     pub has_html: bool,
+    /// New messages in its conversation stay out of the inbox.
+    pub muted: bool,
 }
 
 pub struct Store {
@@ -190,6 +192,9 @@ impl Store {
         if version < 9 {
             create.execute_batch(ADD_PARTS)?;
         }
+        if version < 10 {
+            create.execute_batch(changes::ADD_MUTED)?;
+        }
         create.commit()?;
         Ok(Self { db })
     }
@@ -243,7 +248,8 @@ impl Store {
             "SELECT m.id, m.date, m.sender, m.address, m.subject, m.snippet,
                     group_concat(l.label_id, char(31)), group_concat(n.name, char(31)),
                     b.message_id IS NOT NULL, b.html IS NOT NULL,
-                    p.message_id IS NOT NULL, m.thread_id
+                    p.message_id IS NOT NULL, m.thread_id,
+                    m.thread_id IN (SELECT thread_id FROM muted)
              FROM messages m
              LEFT JOIN bodies b ON b.message_id = m.id
              LEFT JOIN primary_tab p ON p.message_id = m.id
@@ -272,6 +278,7 @@ impl Store {
                 has_html: row.get(9)?,
                 primary: row.get(10)?,
                 thread_id: row.get(11)?,
+                muted: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -430,6 +437,7 @@ impl Store {
                 return Ok(());
             }
         }
+        let mut new = vec![];
         for message in messages {
             if search.is_none() {
                 change.execute("DELETE FROM found WHERE message_id = ?1", [&message.id])?;
@@ -437,6 +445,9 @@ impl Store {
             let is_new = !change
                 .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
                 .exists([&message.id])?;
+            if is_new {
+                new.push(&*message.id);
+            }
             // Not a replacement: the body stays, and a message's text never changes.
             change.execute(
                 "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients)
@@ -464,6 +475,7 @@ impl Store {
         }
         let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
         changes::keep(&change, &ids)?;
+        changes::keep_muted(&change, &new)?;
         change.commit()?;
         Ok(())
     }
@@ -593,11 +605,13 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps what has a change that Gmail does not know yet, or the change would go with it.
+    /// Keeps what has a change that Gmail does not know yet, or the change would go with it. Also
+    /// what is muted, which is not in the inbox, so that the user can still find and unmute it.
     pub(crate) fn delete_stale(&self) -> Result<()> {
         self.db.execute(
             "DELETE FROM messages WHERE stale = 1
-             AND id NOT IN (SELECT message_id FROM changes)",
+             AND id NOT IN (SELECT message_id FROM changes)
+             AND thread_id NOT IN (SELECT thread_id FROM muted)",
             [],
         )?;
         Ok(())
@@ -646,6 +660,7 @@ impl Store {
              {}
              DELETE FROM messages;
              DELETE FROM whole_threads;
+             DELETE FROM muted;
              DELETE FROM labels;
              DELETE FROM meta;
              COMMIT;

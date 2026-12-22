@@ -108,6 +108,7 @@ enum Node {
     },
     Label(String),
     Attachment,
+    Muted,
     /// In milliseconds since 1970.
     Since(i64),
     Before(i64),
@@ -120,6 +121,8 @@ pub struct Query {
     gmail: String,
     /// What only Gmail can answer. With any of it there are no results from this Mac.
     pub only_gmail: Vec<String>,
+    /// It asks for what is muted here, which Gmail does not know.
+    only_here: bool,
     /// Dates that make no sense, which are left out.
     pub unclear: Vec<String>,
 }
@@ -217,7 +220,7 @@ impl Query {
     pub fn for_gmail(&self) -> Option<&str> {
         // A letter or two would only find what nobody meant, except where they are a word.
         let enough = self.gmail.chars().count() > 2 || !self.gmail.is_ascii();
-        (!self.is_empty() && enough).then_some(&self.gmail)
+        (!self.is_empty() && !self.only_here && enough).then_some(&self.gmail)
     }
 
     /// The typed words that would stand out in a sender or a subject.
@@ -406,6 +409,10 @@ impl Parser<'_> {
             ("is", "unread") => Node::Label("unread".into()),
             ("is", "read") => Node::Not(Node::Label("unread".into()).into()),
             ("is", "starred") => Node::Label("starred".into()),
+            ("is", "muted") => {
+                self.query.only_here = true;
+                Node::Muted
+            }
             ("has", "attachment") => Node::Attachment,
             ("label", _) if !value.starts_with(['(', '{']) => Node::Label(label_key(&value)),
             ("before" | "after", _) => {
@@ -556,6 +563,7 @@ pub struct Sample {
     pub text: Option<String>,
     /// Gmail's own label ids, or the names of others.
     pub labels: Vec<String>,
+    pub muted: bool,
 }
 
 /// The condition for one part of a query, and what goes in its gaps.
@@ -636,6 +644,7 @@ impl Condition {
                 }
             }
             Node::Label(name) => self.labeled(store.label_ids(name)?),
+            Node::Muted => self.sql += "m.thread_id IN (SELECT thread_id FROM muted)",
             Node::Attachment => {
                 self.sql += "m.id IN (SELECT message_id FROM search_docs WHERE has_files)";
             }
@@ -660,6 +669,12 @@ impl Store {
         let mut names = vec![];
         let (mut messages, mut contents) = (vec![], vec![]);
         for sample in samples {
+            if sample.muted {
+                store.db.execute(
+                    "INSERT OR IGNORE INTO muted VALUES (?1)",
+                    [&sample.thread_id],
+                )?;
+            }
             for label in &sample.labels {
                 if label.to_uppercase() != *label && !names.contains(label) {
                     names.push(label.clone());
@@ -1200,6 +1215,7 @@ mod tests {
             html: Some(html.into()),
             text: None,
             labels: vec!["INBOX".into()],
+            muted: false,
         }
     }
 
@@ -1394,6 +1410,18 @@ mod tests {
         let unclear = query("dinner after:20");
         assert_eq!(unclear.unclear, ["after:20"]);
         assert_eq!(unclear.for_gmail(), Some("dinner"));
+    }
+
+    #[test]
+    fn finds_what_is_muted_and_does_not_ask_gmail_for_it() {
+        let mut store = store();
+        assert!(find(&store, "is:muted").is_empty());
+        store.change("old", &crate::Act::Mute(true)).unwrap();
+        assert_eq!(find(&store, "is:muted"), ["old"]);
+        assert_eq!(find(&store, "is:muted invoice"), ["old"]);
+        assert!(find(&store, "-is:muted").iter().all(|id| id != "old"));
+        // Gmail's own mute is another one.
+        assert_eq!(query("is:muted invoice").for_gmail(), None);
     }
 
     #[test]
@@ -1610,7 +1638,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         drop(Store::open(&path).unwrap());
         std::fs::remove_dir_all(folder).unwrap();
     }

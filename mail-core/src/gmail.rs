@@ -15,7 +15,7 @@ use ureq::Agent;
 
 use crate::{
     Error, Result,
-    changes::{Delivery, Target},
+    changes::{Delivery, FEW, Target},
     message::{Content, Message, Resource, Source, decode, sources},
     oauth::{Client, Login, USE_MAIL},
 };
@@ -509,6 +509,16 @@ impl Gmail {
         Ok(messages.map(Into::into).collect())
     }
 
+    /// Only these headers of one message, and its labels.
+    pub(crate) fn headers(&self, message: &str, names: &[&str]) -> Result<Resource> {
+        let mut query = vec![
+            ("format", "metadata"),
+            ("fields", "id,labelIds,payload/headers"),
+        ];
+        query.extend(names.iter().map(|name| ("metadataHeaders", *name)));
+        self.get(&format!("/messages/{message}"), &query)
+    }
+
     /// The text of messages. Leaves out the top headers, which are often larger than the
     /// text and hardly compress.
     pub fn contents(&self, ids: &[String]) -> Result<Vec<Content>> {
@@ -569,7 +579,8 @@ impl Gmail {
         let labels = (verb == "modify").then_some(&body);
         match &delivery.target {
             Target::Thread(id) => self.send(&format!("/threads/{id}/{verb}"), labels)?,
-            Target::Messages(ids) if verb == "modify" && ids.len() > 1 => {
+            // Gmail lets both of its labels for this be set like any other, which is one request.
+            Target::Messages(ids) if ids.len() > if verb == "modify" { 1 } else { FEW } => {
                 body["ids"] = json!(ids);
                 self.send("/messages/batchModify", Some(&body))?;
             }

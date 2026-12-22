@@ -5,7 +5,10 @@
 //! the last wish counts, and sending one twice does no harm. While a change waits, a sync cannot
 //! take it back here.
 
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    hash::Hash,
+};
 
 use rusqlite::{Connection, params};
 
@@ -33,6 +36,12 @@ INSERT OR REPLACE INTO meta VALUES ('change', '1');
 PRAGMA user_version = 7;
 ";
 
+/// Muted conversations. Not tied to the messages, which a new full sync may drop.
+pub(crate) const ADD_MUTED: &str = "
+CREATE TABLE muted (thread_id TEXT PRIMARY KEY) WITHOUT ROWID;
+PRAGMA user_version = 10;
+";
+
 const INBOX: &str = "INBOX";
 const TRASH: &str = "TRASH";
 const SPAM: &str = "SPAM";
@@ -43,6 +52,8 @@ const STARRED: &str = "STARRED";
 const NEW_LABEL: &str = "new:";
 /// The most messages that Gmail changes in one request.
 const MOST_MESSAGES: usize = 1000;
+/// One request for many messages costs as much of the quota as this many for a conversation each.
+pub(crate) const FEW: usize = 5;
 
 /// What can be done to a conversation.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,20 +70,32 @@ pub enum Act {
         name: String,
         on: bool,
     },
+    /// Out of the inbox, and new messages in it stay out. Gmail's API knows nothing of this, so it
+    /// is this copy that keeps them out, as they arrive here.
+    Mute(bool),
 }
 
 /// How to take back what an act changed, and nothing else.
 #[derive(Debug, Default)]
 pub struct Undo {
     seq: i64,
+    conversations: Vec<Before>,
+}
+
+/// One conversation as it was.
+#[derive(Debug, Default)]
+struct Before {
+    thread: String,
     /// The message, the label, and whether it had that label.
-    before: Vec<(String, String, bool)>,
+    labels: Vec<(String, String, bool)>,
     /// All messages of the conversation that were here.
     known: Vec<String>,
     /// Labels to take back from messages of the conversation that are not here, too. Without
     /// this they would stay in the trash.
     whole: Vec<String>,
     primary: Vec<String>,
+    /// Whether it was muted, if that was changed.
+    muted: Option<bool>,
 }
 
 /// One request to Gmail.
@@ -119,16 +142,8 @@ impl Delivery {
 
     /// The same in smaller requests, so that one bad label or message does not stop the rest.
     fn split(&self) -> Vec<Self> {
-        let by = |key: fn(&Row) -> &String| {
-            let mut groups: Vec<Vec<Row>> = vec![];
-            for row in &self.rows {
-                match groups.iter_mut().find(|group| key(&group[0]) == key(row)) {
-                    Some(group) => group.push(row.clone()),
-                    None => groups.push(vec![row.clone()]),
-                }
-            }
-            groups
-        };
+        let by =
+            |key: fn(&Row) -> &String| group(self.rows.iter().cloned(), |row| key(row).clone());
         let by_label = by(|row| &row.label);
         if by_label.len() > 1 {
             let part = |rows| Self::new(self.target.clone(), rows);
@@ -149,6 +164,23 @@ impl Delivery {
         threads.dedup();
         threads
     }
+}
+
+/// Puts what has the same key together, in the order of the first of each.
+fn group<T, K: Eq + Hash>(
+    items: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> K,
+) -> Vec<Vec<T>> {
+    let mut places = HashMap::new();
+    let mut groups: Vec<Vec<T>> = vec![];
+    for item in items {
+        let place = *places.entry(key(&item)).or_insert(groups.len());
+        match groups.get_mut(place) {
+            Some(group) => group.push(item),
+            None => groups.push(vec![item]),
+        }
+    }
+    groups
 }
 
 /// Trash has requests of its own. It goes last, because putting a message in the inbox may take
@@ -191,6 +223,38 @@ fn next_seq(db: &Connection) -> rusqlite::Result<i64> {
         [],
         |row| row.get(0),
     )
+}
+
+fn set_muted(db: &Connection, thread_id: &str, muted: bool) -> rusqlite::Result<()> {
+    let sql = match muted {
+        true => "INSERT OR IGNORE INTO muted VALUES (?1)",
+        false => "DELETE FROM muted WHERE thread_id = ?1",
+    };
+    db.prepare_cached(sql)?.execute([thread_id])?;
+    Ok(())
+}
+
+/// Takes messages that just came in out of the inbox if their conversation is muted.
+pub(crate) fn keep_muted(db: &Connection, new: &[&str]) -> rusqlite::Result<()> {
+    let mut seq = None;
+    for id in new {
+        let is_muted = db
+            .prepare_cached(
+                "SELECT 1 FROM messages m
+                 JOIN muted ON muted.thread_id = m.thread_id
+                 JOIN message_labels l ON l.message_id = m.id AND l.label_id = 'INBOX'
+                 WHERE m.id = ?1",
+            )?
+            .exists([id])?;
+        if is_muted {
+            let seq = match seq {
+                Some(seq) => seq,
+                None => *seq.insert(next_seq(db)?),
+            };
+            set(db, id, INBOX, false, false, seq)?;
+        }
+    }
+    Ok(())
 }
 
 fn label_id(db: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
@@ -239,57 +303,126 @@ pub(crate) fn keep(db: &Connection, saved: &[&str]) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Does to one conversation what an act asks for, which is `steps` for its messages.
+fn change_one(
+    db: &Connection,
+    thread_id: &str,
+    act: &Act,
+    steps: &[(String, bool)],
+    seq: i64,
+) -> rusqlite::Result<Before> {
+    let messages: Vec<(String, Vec<String>, bool)> = db
+        .prepare_cached(
+            "SELECT m.id, coalesce(group_concat(l.label_id, char(31)), ''),
+                    m.id IN (SELECT message_id FROM primary_tab)
+             FROM messages m LEFT JOIN message_labels l ON l.message_id = m.id
+             WHERE m.thread_id = ?1 GROUP BY m.id ORDER BY m.date, m.id",
+        )?
+        .query_map([thread_id], |row| {
+            let labels: String = row.get(1)?;
+            let labels = labels.split('\u{1f}').map(Into::into).collect();
+            Ok((row.get(0)?, labels, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let has = |labels: &[String], label: &str| labels.iter().any(|other| other == label);
+    let mut before = Before {
+        thread: thread_id.into(),
+        known: messages.iter().map(|(id, ..)| id.clone()).collect(),
+        primary: messages
+            .iter()
+            .filter(|(.., primary)| *primary)
+            .map(|(id, ..)| id.clone())
+            .collect(),
+        ..Before::default()
+    };
+
+    match act {
+        Act::Trash => {
+            // Gmail's documentation does not say what the trash does to the inbox label, so
+            // undoing puts it back in any case. Until then nothing should.
+            for (id, labels, _) in &messages {
+                if has(labels, INBOX) {
+                    before.labels.push((id.clone(), INBOX.into(), true));
+                }
+                db.prepare_cached(
+                    "DELETE FROM changes WHERE message_id = ?1 AND label_id = 'INBOX'
+                     AND added = 1",
+                )?
+                .execute([id])?;
+            }
+        }
+        Act::Mute(on) => {
+            let was = db
+                .prepare_cached("SELECT 1 FROM muted WHERE thread_id = ?1")?
+                .exists([thread_id])?;
+            before.muted = Some(was);
+            set_muted(db, thread_id, *on)?;
+        }
+        _ => {}
+    }
+    // For what goes on a single message.
+    let one = match act {
+        Act::Star(true) | Act::Unread(true) => {
+            let hidden = ["DRAFT", SPAM, TRASH];
+            let mut shown = messages
+                .iter()
+                .rev()
+                .filter(|(_, labels, _)| !hidden.iter().any(|label| has(labels, label)));
+            let newest = shown.next();
+            let received = newest
+                .into_iter()
+                .chain(shown)
+                .find(|(_, labels, _)| !has(labels, "SENT"));
+            let one = match act {
+                Act::Unread(_) => received.or(newest),
+                _ => newest,
+            };
+            Some(one.map(|(id, ..)| id))
+        }
+        _ => None,
+    };
+    for (label, added) in steps {
+        let own = [INBOX, UNREAD, STARRED].contains(&label.as_str());
+        if !own
+            && messages
+                .iter()
+                .all(|(_, labels, _)| has(labels, label) != *added)
+        {
+            before.whole.push(label.clone());
+        }
+        for (id, labels, _) in &messages {
+            if one.is_some_and(|one| one != Some(id)) {
+                continue;
+            }
+            let had = has(labels, label);
+            if had != *added {
+                before.labels.push((id.clone(), label.clone(), had));
+            }
+            // Also for messages that need no change here, so that it counts as whole.
+            set(db, id, label, *added, one.is_none(), seq)?;
+        }
+    }
+    Ok(before)
+}
+
 impl Store {
     /// Takes effect here at once. The engine tells Gmail when it can.
     pub fn change(&mut self, thread_id: &str, act: &Act) -> Result<Undo> {
+        self.change_all(&[thread_id], act)
+    }
+
+    /// The same for several conversations. All of them change or none, and one undo takes it back.
+    pub fn change_all(&mut self, threads: &[impl AsRef<str>], act: &Act) -> Result<Undo> {
         // Immediate, because it reads before it writes, and a sync may write in between.
         let change = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let messages: Vec<(String, Vec<String>, bool)> = change
-            .prepare_cached(
-                "SELECT m.id, coalesce(group_concat(l.label_id, char(31)), ''),
-                        m.id IN (SELECT message_id FROM primary_tab)
-                 FROM messages m LEFT JOIN message_labels l ON l.message_id = m.id
-                 WHERE m.thread_id = ?1 GROUP BY m.id ORDER BY m.date, m.id",
-            )?
-            .query_map([thread_id], |row| {
-                let labels: String = row.get(1)?;
-                let labels = labels.split('\u{1f}').map(Into::into).collect();
-                Ok((row.get(0)?, labels, row.get(2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let has = |labels: &[String], label: &str| labels.iter().any(|other| other == label);
         let seq = next_seq(&change)?;
-        let mut undo = Undo {
-            seq,
-            known: messages.iter().map(|(id, ..)| id.clone()).collect(),
-            primary: messages
-                .iter()
-                .filter(|(.., primary)| *primary)
-                .map(|(id, ..)| id.clone())
-                .collect(),
-            ..Undo::default()
-        };
-
         let steps: Vec<(String, bool)> = match act {
-            Act::Archive => vec![(INBOX.into(), false)],
+            Act::Archive | Act::Mute(true) => vec![(INBOX.into(), false)],
+            Act::Mute(false) => vec![],
             Act::Spam => vec![(SPAM.into(), true), (INBOX.into(), false)],
-            Act::Trash => {
-                // Gmail's documentation does not say what the trash does to the inbox label, so
-                // undoing puts it back in any case. Until then nothing should.
-                for (id, labels, _) in &messages {
-                    if has(labels, INBOX) {
-                        undo.before.push((id.clone(), INBOX.into(), true));
-                    }
-                    change.execute(
-                        "DELETE FROM changes WHERE message_id = ?1 AND label_id = 'INBOX'
-                         AND added = 1",
-                        [id],
-                    )?;
-                }
-                vec![(TRASH.into(), true)]
-            }
+            Act::Trash => vec![(TRASH.into(), true)],
             Act::Star(on) => vec![(STARRED.into(), *on)],
             Act::Unread(on) => vec![(UNREAD.into(), *on)],
             Act::Label { name, on } => match label_id(&change, name)? {
@@ -302,47 +435,13 @@ impl Store {
                 None => vec![],
             },
         };
-        // For what goes on a single message.
-        let one = match act {
-            Act::Star(true) | Act::Unread(true) => {
-                let hidden = ["DRAFT", SPAM, TRASH];
-                let mut shown = messages
-                    .iter()
-                    .rev()
-                    .filter(|(_, labels, _)| !hidden.iter().any(|label| has(labels, label)));
-                let newest = shown.next();
-                let received = newest
-                    .into_iter()
-                    .chain(shown)
-                    .find(|(_, labels, _)| !has(labels, "SENT"));
-                let one = match act {
-                    Act::Unread(_) => received.or(newest),
-                    _ => newest,
-                };
-                Some(one.map(|(id, ..)| id))
-            }
-            _ => None,
+        let mut undo = Undo {
+            seq,
+            conversations: vec![],
         };
-        for (label, added) in &steps {
-            let own = [INBOX, UNREAD, STARRED].contains(&label.as_str());
-            if !own
-                && messages
-                    .iter()
-                    .all(|(_, labels, _)| has(labels, label) != *added)
-            {
-                undo.whole.push(label.clone());
-            }
-            for (id, labels, _) in &messages {
-                if one.is_some_and(|one| one != Some(id)) {
-                    continue;
-                }
-                let had = has(labels, label);
-                if had != *added {
-                    undo.before.push((id.clone(), label.clone(), had));
-                }
-                // Also for messages that need no change here, so that it counts as whole.
-                set(&change, id, label, *added, one.is_none(), seq)?;
-            }
+        for thread in threads {
+            let before = change_one(&change, thread.as_ref(), act, &steps, seq)?;
+            undo.conversations.push(before);
         }
         change.commit()?;
         Ok(undo)
@@ -359,39 +458,59 @@ impl Store {
             Some(name) => label_id(&change, name),
             None => Ok(Some(label.clone())),
         };
-        let whole: Vec<_> = undo
-            .whole
-            .iter()
-            .map(current)
-            .collect::<rusqlite::Result<_>>()?;
         // Older messages that came in since, and joined the change.
-        let joined: Vec<(String, String, bool)> = change
-            .prepare_cached("SELECT message_id, label_id, added FROM changes WHERE seq = ?1")?
-            .query_map([undo.seq], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut joined: HashMap<String, Vec<(String, String, bool)>> = HashMap::new();
+        {
+            let mut query = change.prepare_cached(
+                "SELECT m.thread_id, c.message_id, c.label_id, c.added
+                 FROM changes c JOIN messages m ON m.id = c.message_id WHERE c.seq = ?1",
+            )?;
+            let mut rows = query.query([undo.seq])?;
+            while let Some(row) = rows.next()? {
+                let one = (row.get(1)?, row.get(2)?, row.get(3)?);
+                joined.entry(row.get(0)?).or_default().push(one);
+            }
+        }
         // Also what the act asked of messages where it made no difference.
         change.execute("DELETE FROM changes WHERE seq = ?1", [undo.seq])?;
-        for (message, label, added) in joined {
-            if !undo.known.contains(&message) && whole.contains(&Some(label.clone())) {
-                set(&change, &message, &label, !added, true, seq)?;
+        for before in &undo.conversations {
+            let whole: Vec<_> = before
+                .whole
+                .iter()
+                .map(current)
+                .collect::<rusqlite::Result<_>>()?;
+            let joined = joined.remove(&before.thread);
+            for (message, label, added) in joined.into_iter().flatten() {
+                if !before.known.contains(&message) && whole.contains(&Some(label.clone())) {
+                    set(&change, &message, &label, !added, true, seq)?;
+                }
             }
-        }
-        for (message, label, had) in &undo.before {
-            if let Some(id) = current(label)? {
-                let whole = undo.whole.contains(label);
-                set(&change, message, &id, *had, whole, seq)?;
+            for (message, label, had) in &before.labels {
+                if let Some(id) = current(label)? {
+                    let whole = before.whole.contains(label);
+                    set(&change, message, &id, *had, whole, seq)?;
+                }
             }
-        }
-        for id in &undo.primary {
-            change.execute(
-                "INSERT OR IGNORE INTO primary_tab SELECT id FROM messages WHERE id = ?1",
-                [id],
-            )?;
+            for id in &before.primary {
+                change
+                    .prepare_cached(
+                        "INSERT OR IGNORE INTO primary_tab SELECT id FROM messages WHERE id = ?1",
+                    )?
+                    .execute([id])?;
+            }
+            if let Some(was) = before.muted {
+                set_muted(&change, &before.thread, was)?;
+            }
         }
         change.commit()?;
         Ok(())
+    }
+
+    /// The conversations whose new messages stay out of the inbox.
+    pub fn muted(&self) -> Result<HashSet<String>> {
+        let mut query = self.db.prepare_cached("SELECT thread_id FROM muted")?;
+        let threads = query.query_map([], |row| row.get(0))?;
+        Ok(threads.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The same for one message, because it was opened.
@@ -477,33 +596,34 @@ impl Store {
             alike.get(&(&*row.thread, &*row.label, row.added)) == sizes.get(&*row.thread)
         };
 
-        let mut threads: Vec<(u8, Vec<Row>)> = vec![];
-        let mut messages: Vec<(u8, Vec<Row>)> = vec![];
-        for row in &rows {
-            let whole = is_whole(row);
-            let groups = if whole { &mut threads } else { &mut messages };
-            let same = |other: &Row| match whole {
-                true => other.thread == row.thread,
-                false => other.message == row.message,
-            };
-            let group = groups
-                .iter_mut()
-                .find(|(at, group)| *at == phase(row) && same(&group[0]));
-            match group {
-                Some((_, group)) => group.push(row.clone()),
-                None => groups.push((phase(row), vec![row.clone()])),
+        let (threads, mut messages): (Vec<Row>, Vec<Row>) =
+            rows.iter().cloned().partition(|row| is_whole(row));
+        let threads = group(threads, |row| (phase(row), row.thread.clone()))
+            .into_iter()
+            .map(|rows| {
+                let target = Target::Thread(rows[0].thread.clone());
+                (phase(&rows[0]), Delivery::new(target, rows))
+            });
+        let mut found: Vec<(u8, Delivery)> = vec![];
+        for alike in group(threads, |(phase, it)| {
+            (*phase, it.add.clone(), it.remove.clone())
+        }) {
+            // Many conversations take fewer requests message by message. That needs all their
+            // messages, so the others go as they are.
+            let many = alike.len() > FEW;
+            for (phase, delivery) in alike {
+                if many && self.is_whole(&delivery.rows[0].thread)? {
+                    messages.extend(delivery.rows);
+                } else {
+                    found.push((phase, delivery));
+                }
             }
         }
-        let mut found: Vec<(u8, Delivery)> = threads
-            .into_iter()
-            .map(|(phase, rows)| {
-                let target = Target::Thread(rows[0].thread.clone());
-                (phase, Delivery::new(target, rows))
-            })
-            .collect();
+        let messages = group(messages, |row| (phase(row), row.message.clone()));
         // Messages that need the same go together.
         let mut merged: Vec<(u8, Delivery)> = vec![];
-        for (phase, rows) in messages {
+        for rows in messages {
+            let phase = phase(&rows[0]);
             let id = rows[0].message.clone();
             let single = Delivery::new(Target::Messages(vec![id.clone()]), rows);
             let same = merged.iter_mut().find(|(at, other)| {

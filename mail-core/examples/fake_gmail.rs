@@ -5,15 +5,23 @@
 //!
 //! The app prints the login page's address instead of opening it. Enter adds a new message.
 //! `offline` and `online` cut the connection and restore it, `changes` prints what the app changed,
-//! and `forget NAME` deletes a label without telling anyone.
+//! and `forget NAME` deletes a label without telling anyone. `Fieldnotes` can be unsubscribed from
+//! with one click, which this server takes itself at `/unsubscribe` of the next port and prints.
+//! `refuse` and `accept` say what it answers. `Eastside Power` wants a page for that and `Harbour
+//! Climbing` an email.
 
 #[allow(dead_code)]
 #[path = "../tests/fake/mod.rs"]
 mod fake;
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    io::{Read as _, Write as _},
+    net::TcpListener,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use fake::{Fake, Line, attach, message};
+use fake::{Fake, Line, attach, from_list, message};
 
 type Sample = (
     &'static str,
@@ -65,9 +73,47 @@ const SAMPLES: &[Sample] = &[
     ),
 ];
 
-fn sample(ix: usize, date: i64) -> serde_json::Value {
+static REFUSES: AtomicBool = AtomicBool::new(false);
+
+fn sample(ix: usize, date: i64, port: u16) -> serde_json::Value {
     let (from, subject, labels, html, text) = SAMPLES[ix % SAMPLES.len()];
-    message(&format!("f{ix}"), date, from, subject, labels, html, text)
+    let mut message = message(&format!("f{ix}"), date, from, subject, labels, html, text);
+    let page = format!("http://127.0.0.1:{port}/unsubscribe?u=1");
+    let mail = "<mailto:stop@list.example?subject=stop>";
+    match ix % SAMPLES.len() {
+        2 => from_list(&mut message, &format!("{mail}, <{page}>"), true),
+        3 => from_list(&mut message, &format!("<{page}>"), false),
+        4 => from_list(&mut message, mail, false),
+        _ => {}
+    }
+    message
+}
+
+/// Stands in for the sender of a list, and prints what it is asked.
+fn take_unsubscribes(port: u16) -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("the next port is taken");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut request = String::new();
+            let mut piece = [0; 4096];
+            while !request.ends_with("One-Click") {
+                match stream.read(&mut piece) {
+                    Ok(length @ 1..) => request += &String::from_utf8_lossy(&piece[..length]),
+                    _ => break,
+                }
+            }
+            println!("unsubscribe {request:?}");
+            let status = match REFUSES.load(Ordering::Relaxed) {
+                true => "500 No",
+                false => "200 OK",
+            };
+            let answer = "Content-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = write!(stream, "HTTP/1.1 {status}\r\n{answer}");
+        }
+    });
+    port
 }
 
 /// Two conversations: one with an answer of the user's and an archived message, and one with
@@ -159,10 +205,11 @@ fn main() {
         now.as_millis() as i64
     };
     let fake = Fake::start(port);
+    let list = take_unsubscribes(if port == 0 { 0 } else { port + 1 });
     let count = 300;
     fake.state().messages = (0..count)
         .rev()
-        .map(|ix| sample(ix, now() - ix as i64 * 2 * 3_600_000))
+        .map(|ix| sample(ix, now() - ix as i64 * 2 * 3_600_000, list))
         .chain(conversations(now()))
         .collect();
     for (ix, name) in ["Clients/Harbour", "Follow up", "Travel", "Waiting"]
@@ -195,6 +242,10 @@ fn main() {
                 println!("end");
                 continue;
             }
+            (answer @ ("refuse" | "accept"), _) => {
+                REFUSES.store(answer == "refuse", Ordering::Relaxed);
+                continue;
+            }
             ("forget", name) => {
                 fake.state().labels.retain(|(_, label)| label != name);
                 continue;
@@ -205,7 +256,7 @@ fn main() {
             }
         }
         // Every other one is an answer in the first conversation.
-        let mut new = sample(next, now());
+        let mut new = sample(next, now(), list);
         if next % 2 == 0 {
             new["threadId"] = "plan".into();
         }

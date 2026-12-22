@@ -158,8 +158,8 @@ fn prune(folder: &Path, room: u64) -> std::io::Result<()> {
 /// A message must not make the app talk to the router, or to a program on this computer. This
 /// also sees the addresses that a redirect leads to.
 #[derive(Debug)]
-struct Outside {
-    anywhere: bool,
+pub(crate) struct Outside {
+    pub anywhere: bool,
 }
 
 impl Resolver for Outside {

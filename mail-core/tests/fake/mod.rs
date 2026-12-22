@@ -142,7 +142,7 @@ impl Fake {
             let id = id.split_once('>').unwrap().0;
             let path = part.split_once("GET ").unwrap().1.lines().next().unwrap();
             let url = Url::parse(&self.origin).unwrap().join(path).unwrap();
-            let query = url.query_pairs().into_owned().collect();
+            let query = pairs(url.query().unwrap_or_default());
             let (status, content) = self.answer(url.path(), &query, &HashMap::new(), token);
             answer += &format!(
                 "--batch_fake\r\nContent-Type: application/http\r\nContent-ID: <response-{id}>\r\n\r\n\
@@ -206,11 +206,6 @@ impl Fake {
                 .ok()?
                 .join(first.split(' ').nth(1)?)
                 .ok()?;
-            let pairs = |text: &str| -> HashMap<String, String> {
-                url::form_urlencoded::parse(text.as_bytes())
-                    .into_owned()
-                    .collect()
-            };
             let query = pairs(url.query().unwrap_or_default());
             if url.path() == "/auth" {
                 // Stands in for the person clicking "Allow".
@@ -395,7 +390,7 @@ impl Fake {
                 let messages = state.messages.iter();
                 let found: Vec<_> = messages
                     .filter(|message| message["threadId"] == id)
-                    .map(without_content)
+                    .map(|message| without_content(message, query))
                     .collect();
                 match found.is_empty() {
                     true => error(404, "notFound"),
@@ -431,7 +426,7 @@ impl Fake {
                         .get("format")
                         .is_some_and(|format| format == "metadata")
                     {
-                        message = without_content(&message);
+                        message = without_content(&message, query);
                     } else if query.contains_key("fields") {
                         message["payload"]["headers"] = json!([]);
                         state.round += 1;
@@ -473,12 +468,47 @@ fn search(messages: &[Value], words: &str, limit: usize) -> (u16, Value) {
 }
 
 /// What Gmail sends for `format=metadata`.
-fn without_content(message: &Value) -> Value {
+fn without_content(message: &Value, query: &HashMap<String, String>) -> Value {
     let mut message = message.clone();
     message["payload"]["parts"] = json!([]);
     let headers = message["payload"]["headers"].as_array_mut().unwrap();
-    headers.retain(|header| header["name"] != "DKIM-Signature");
+    let wanted = query.get("metadataHeaders").map_or("", String::as_str);
+    headers.retain(|header| {
+        let name = header["name"].as_str().unwrap();
+        wanted.split(' ').any(|it| it.eq_ignore_ascii_case(name))
+    });
     message
+}
+
+/// What is there several times is put together with spaces.
+fn pairs(text: &str) -> HashMap<String, String> {
+    let mut found: HashMap<String, String> = HashMap::new();
+    for (name, value) in url::form_urlencoded::parse(text.as_bytes()) {
+        let all = found.entry(name.into()).or_default();
+        if !all.is_empty() {
+            all.push(' ');
+        }
+        *all += &value;
+    }
+    found
+}
+
+/// Has a message say how to unsubscribe, like a list that follows the rules for one click.
+pub fn from_list(message: &mut Value, ways: &str, one_click: bool) {
+    let headers = message["payload"]["headers"].as_array_mut().unwrap();
+    let mut add = |name: &str, value: &str| headers.push(json!({ "name": name, "value": value }));
+    add(
+        "Authentication-Results",
+        "mx.google.com; dkim=pass header.i=@list.example header.s=k1 header.b=\"AbCd/efg\"; spf=pass",
+    );
+    add(
+        "DKIM-Signature",
+        "v=1; d=list.example; s=k1; h=From:List-Unsubscribe:List-Unsubscribe-Post; b=AbCd/efghIJK==",
+    );
+    add("List-Unsubscribe", ways);
+    if one_click {
+        add("List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+    }
 }
 
 /// Gives an id in place of each attached file.

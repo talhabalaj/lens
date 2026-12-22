@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mail_core::{Act, File, Image, Person, Sample, files::safe_name};
+use mail_core::{Act, File, Image, Person, Sample, Ways, files::safe_name};
 
 use crate::{
     email_view::{self, Page, Shown},
@@ -428,6 +428,10 @@ pub fn messages() -> Vec<Message> {
 pub fn change(message: &mut Message, act: &Act) {
     match act {
         Act::Archive | Act::Trash | Act::Spam => message.done = true,
+        Act::Mute(on) => {
+            message.muted = *on;
+            message.done |= *on;
+        }
         Act::Star(on) => message.starred = *on,
         Act::Unread(on) => message.unread = *on,
         Act::Label { name, on } => {
@@ -436,6 +440,31 @@ pub fn change(message: &mut Message, act: &Act) {
                 message.labels.push(name.clone().into());
             }
         }
+    }
+}
+
+/// As the senders of made-up mail might have it: some take one click, and some want more.
+pub fn ways(key: &str) -> Ways {
+    let Some(source) = key.parse().ok().map(|ix| &TEMPLATES[template_of(ix)]) else {
+        return Ways::default();
+    };
+    let host = source.address.split('@').next_back().unwrap_or_default();
+    let page = Some(format!("https://{host}/unsubscribe"));
+    match (source.split, source.sender) {
+        (2, _) => Ways {
+            one_click: page.clone(),
+            page,
+            mail: None,
+        },
+        (3, "Harbour Climbing") => Ways {
+            mail: Some(format!("mailto:unsubscribe@{host}?subject=unsubscribe")),
+            ..Ways::default()
+        },
+        (3, _) => Ways {
+            page,
+            ..Ways::default()
+        },
+        _ => Ways::default(),
     }
 }
 
@@ -483,6 +512,7 @@ pub fn samples(messages: &[Message]) -> Vec<Sample> {
                 false => (YOU, "me@northlight.example"),
             };
             samples.push(Sample {
+                muted: message.muted,
                 id: part.key.to_string(),
                 thread_id: message.key.to_string(),
                 date: date - (message.parts.len() - 1 - at) as i64 * MINUTE,

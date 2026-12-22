@@ -12,14 +12,16 @@ mod motion;
 mod notify;
 mod reader;
 mod search;
+mod selection;
 mod selftest;
 mod theme;
 #[allow(dead_code)]
 mod tokens;
+mod unsubscribe;
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -36,8 +38,10 @@ use mac::Pointer;
 use mail_core::Act;
 use mailbox::{Mailbox, Message};
 use motion::{Motion, Opening, Rows, Travel};
+use selection::{Selection, conversations};
 use theme::{Layout, Look, Typeset as _, colors};
 use tokens::{size, text, time};
+use unsubscribe::Unsubscribing;
 
 actions!(
     mail,
@@ -56,6 +60,13 @@ actions!(
         Star,
         Unread,
         Label,
+        Mute,
+        Unsubscribe,
+        Select,
+        SelectDown,
+        SelectUp,
+        SelectAll,
+        SelectSender,
         Undo,
         ShowCommands,
         Search,
@@ -85,14 +96,16 @@ actions!(
 /// How soon signing out again means that the changes may be lost.
 const SIGN_OUT_AGAIN: Duration = Duration::from_secs(60);
 
-/// What the last change did, and the message as it was before.
+/// What the last change did, and the conversations as they were before.
 struct Change {
     summary: SharedString,
-    before: Message,
-    /// The same message in the inbox, when this was done to a result of a search.
-    inbox: Option<Message>,
-    /// Where in the list it was.
-    place: usize,
+    /// The subject, or how many there were.
+    about: SharedString,
+    sender: SharedString,
+    /// Those in the list, each with its place there.
+    before: Vec<(usize, Message)>,
+    /// The same in the inbox, when this was done to sample mail in a search.
+    inbox: Vec<Message>,
     /// `None` for sample mail, where `before` is enough.
     undo: Option<mail_core::Undo>,
 }
@@ -105,6 +118,7 @@ struct Mail {
     split: usize,
     /// Index into `visible`. This message is on the line.
     selected: usize,
+    selection: Selection,
     /// Rows count from the message above the line upwards, and from the one below it down.
     above: UniformListScrollHandle,
     below: UniformListScrollHandle,
@@ -130,6 +144,7 @@ struct Mail {
     slip: Option<Task<()>>,
     /// Shown there instead, when a change did not work out.
     failure: Option<SharedString>,
+    unsubscribing: Unsubscribing,
     /// When signing out was last held back, because changes would be lost.
     sign_out_asked: Option<Instant>,
     notifications_off: bool,
@@ -217,6 +232,7 @@ impl Mail {
                 visible: vec![],
                 split: 0,
                 selected: 0,
+                selection: Selection::default(),
                 reading: false,
                 above: UniformListScrollHandle::new(),
                 above_size: Default::default(),
@@ -233,6 +249,7 @@ impl Mail {
                 last: None,
                 slip: None,
                 failure: None,
+                unsubscribing: Unsubscribing::default(),
                 sign_out_asked: None,
                 notifications_off: false,
                 focus,
@@ -434,10 +451,13 @@ impl Mail {
         self.visible = (0..self.messages.len())
             .filter(|&ix| split(ix) && !self.messages[ix].done)
             .collect();
+        let shown = self.visible.iter().map(|&ix| &self.messages[ix]);
+        self.selection.keep(shown);
     }
 
     fn show_split(&mut self, split: usize, cx: &mut Context<Self>) {
         self.end_search(cx);
+        self.selection.clear();
         self.split = split;
         self.motion = None;
         self.refilter();
@@ -507,6 +527,9 @@ impl Mail {
         self.first_sync = false;
         self.scrolled = false;
         self.hovered = None;
+        self.selection.end_range();
+        let key = self.current().map(|ix| &self.messages[ix].key);
+        self.unsubscribing.leave_unless(key);
         if !self.reading {
             // The page is about to show something else, so it cannot stay to fold away.
             self.opening = None;
@@ -675,6 +698,7 @@ impl Mail {
     fn open_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.split = self.messages[ix].split;
         self.motion = None;
+        self.selection.clear();
         self.refilter();
         if let Some(row) = self.visible.iter().position(|&other| other == ix) {
             self.select(row, cx);
@@ -757,43 +781,77 @@ impl Mail {
         }
     }
 
-    /// Changes the message in a row, remembering how to undo it.
-    fn change(&mut self, row: usize, act: Act, summary: SharedString, cx: &mut Context<Self>) {
-        let Some(&ix) = self.visible.get(row) else {
+    /// Changes these conversations, remembering how to undo all of it at once.
+    fn change(
+        &mut self,
+        keys: Vec<SharedString>,
+        act: Act,
+        summary: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if keys.is_empty() {
             return;
-        };
-        let before = self.messages[ix].clone();
+        }
+        let wanted: HashSet<_> = keys.iter().collect();
+        let places: Vec<_> = (0..self.messages.len())
+            .filter(|&ix| wanted.contains(&self.messages[ix].key))
+            .collect();
+        let before: Vec<_> = places
+            .iter()
+            .map(|&ix| (ix, self.messages[ix].clone()))
+            .collect();
         // An open message is a read one, so back to the list, as in Gmail.
-        let closes = self.reading && row == self.selected && act == Act::Unread(true);
-        let undo = match self.mailbox.change(&mut self.messages[ix], &act) {
+        let on_line = self.current().is_some_and(|ix| places.contains(&ix));
+        let closes = self.reading && on_line && act == Act::Unread(true);
+        let messages = self.messages.iter_mut();
+        let messages = messages.filter(|it| wanted.contains(&it.key)).collect();
+        let undo = match self.mailbox.change(&keys, messages, &act) {
             Ok(undo) => undo,
             Err(error) => return self.say(error.to_string().into(), cx),
         };
-        let mut inbox = None;
+        let mut inbox = vec![];
         if self.search.is_some() {
             // A result still matches when it is not in the inbox any more.
-            self.messages[ix].done = matches!(act, Act::Trash | Act::Spam);
-            inbox = self.change_inbox(&before.key, &act, cx);
+            for &ix in &places {
+                self.messages[ix].done = matches!(act, Act::Trash | Act::Spam);
+            }
+            inbox = self.change_inbox(&keys, &act, cx);
         }
+        let (about, sender) = match (&before[..], &act) {
+            ([(_, one)], Act::Mute(true)) if keys.len() == 1 => {
+                ("Stays out while Lens runs".into(), one.sender.clone())
+            }
+            (_, Act::Mute(true)) => (
+                format!("{} stay out while Lens runs", keys.len()).into(),
+                "".into(),
+            ),
+            ([(_, one)], _) if keys.len() == 1 => (one.subject.clone(), one.sender.clone()),
+            _ => (conversations(keys.len()).into(), "".into()),
+        };
         self.last = Some(Change {
             summary,
+            about,
+            sender,
             before,
             inbox,
-            place: ix,
             undo,
         });
         self.failure = None;
+        self.unsubscribing.said = None;
         self.show_slip(cx);
         if closes {
             self.close_message(cx);
         }
-        if self.messages[ix].done {
-            self.refilter();
-            // Whatever is on the line stays there. When that is the message that left, the
+        if places.iter().any(|&ix| self.messages[ix].done) {
+            // Whatever is on the line stays there. When that is a message that left, the
             // next one takes its place, so triage can carry on.
-            if row < self.selected {
-                self.selected -= 1;
-            } else if row == self.selected {
+            let is_done = |&ix: &usize| self.messages[ix].done;
+            let left = self.current().as_ref().is_some_and(is_done);
+            let above = self.visible.iter().take(self.selected);
+            let row = above.filter(|ix| !is_done(ix)).count();
+            self.refilter();
+            self.selected = row;
+            if left {
                 // After the last one, the message above comes down instead.
                 let forward = row < self.visible.len();
                 self.start_motion(forward, if forward { Rows::Below } else { Rows::Above });
@@ -812,6 +870,7 @@ impl Mail {
             let _ = mail.update(cx, |mail, cx| {
                 mail.slip = None;
                 mail.failure = None;
+                mail.unsubscribing.said = None;
                 cx.notify();
             });
         }));
@@ -825,21 +884,24 @@ impl Mail {
         self.show_slip(cx);
     }
 
-    fn run_on(&mut self, row: usize, command: Command, cx: &mut Context<Self>) {
-        let Some(&ix) = self.visible.get(row) else {
-            return;
-        };
-        let message = &self.messages[ix];
+    fn run_on(&mut self, keys: Vec<SharedString>, command: Command, cx: &mut Context<Self>) {
+        let wanted: HashSet<_> = keys.iter().collect();
+        let messages = self.messages.iter().filter(|it| wanted.contains(&it.key));
+        let messages: Vec<_> = messages.collect();
+        // What switches something does the same to all of them.
+        let all = |is: fn(&&Message) -> bool| messages.iter().all(is);
         let (act, summary) = match command {
             Command::Done => (Act::Archive, "Done"),
             Command::Trash => (Act::Trash, "Moved to the trash"),
             Command::Spam => (Act::Spam, "Marked as spam"),
-            Command::Star if message.starred => (Act::Star(false), "Star removed"),
+            Command::Mute if all(|it| it.muted) => (Act::Mute(false), "Unmuted"),
+            Command::Mute => (Act::Mute(true), "Muted"),
+            Command::Star if all(|it| it.starred) => (Act::Star(false), "Star removed"),
             Command::Star => (Act::Star(true), "Starred"),
-            _ if message.unread => (Act::Unread(false), "Marked read"),
+            _ if !all(|it| !it.unread) => (Act::Unread(false), "Marked read"),
             _ => (Act::Unread(true), "Marked unread"),
         };
-        self.change(row, act, summary.into(), cx);
+        self.change(keys, act, summary.into(), cx);
     }
 
     /// Runs a command on a row that may not be the one on the line.
@@ -854,7 +916,8 @@ impl Mail {
             self.move_to(row, cx);
             self.run(command, window, cx);
         } else {
-            self.run_on(row, command, cx);
+            let key = self.visible.get(row).map(|&ix| &self.messages[ix].key);
+            self.run_on(key.cloned().into_iter().collect(), command, cx);
         }
     }
 
@@ -865,8 +928,15 @@ impl Mail {
         let (before, undo) = (&last.before, &last.undo);
         self.slip = None;
         self.failure = None;
-        let place = |messages: &[Message]| messages.iter().position(|it| it.key == before.key);
-        let was_done = place(&self.messages).is_none_or(|ix| self.messages[ix].done);
+        let places = |messages: &[Message]| -> HashMap<SharedString, usize> {
+            let keys = messages.iter().map(|it| it.key.clone());
+            keys.enumerate().map(|(ix, key)| (key, ix)).collect()
+        };
+        let here = places(&self.messages);
+        let was_done = before.iter().any(|(_, it)| {
+            let ix = here.get(&it.key);
+            ix.is_none_or(|&ix| self.messages[ix].done)
+        });
         match undo {
             Some(undo) => {
                 if let Err(error) = self.mailbox.undo(undo) {
@@ -877,16 +947,25 @@ impl Mail {
                 }
             }
             None => {
-                if let Some(ix) = place(&self.messages) {
-                    self.messages[ix] = before.clone();
+                for (_, it) in before {
+                    if let Some(&ix) = here.get(&it.key) {
+                        self.messages[ix] = it.clone();
+                    }
                 }
             }
         }
         if self.search.is_some() {
-            self.restore_result(&last, cx);
+            self.restore_results(&last, cx);
         }
-        // Not if it was deleted elsewhere meanwhile.
-        let Some(ix) = place(&self.messages) else {
+        if before.len() > 1 && !was_done {
+            // None of them left, so there is nothing to go back to.
+            self.refilter();
+            return cx.notify();
+        }
+        // The first one, unless it was deleted elsewhere meanwhile.
+        let here = places(&self.messages);
+        let mut found = before.iter().filter_map(|(_, it)| here.get(&it.key));
+        let Some(&ix) = found.next() else {
             return self.reload(cx);
         };
         if self.messages[ix].unread {
@@ -920,12 +999,22 @@ impl Mail {
         if command.changes_mail() && (!self.mailbox.can_change() || self.first_sync) {
             return;
         }
-        if self.run_in_search(command, window, cx) {
+        // A question on the line is about what was there until now.
+        if !matches!(command, Command::Unsubscribe) {
+            self.unsubscribing.leave();
+        }
+        if self.run_selection(command, cx) || self.run_in_search(command, window, cx) {
             return;
         }
         match command {
             // Handled above.
-            Command::Search => {}
+            Command::Search
+            | Command::Muted
+            | Command::Select
+            | Command::SelectDown
+            | Command::SelectUp
+            | Command::SelectAll
+            | Command::SelectSender => {}
             Command::Open if self.messages.is_empty() && self.mailbox.signed_out() => {
                 self.mailbox.sign_in()
             }
@@ -967,9 +1056,20 @@ impl Mail {
             Command::Sync => self.mailbox.sync(),
             Command::Notifications => cx.open_url(mac::NOTIFICATION_SETTINGS),
             Command::Back => self.close_message(cx),
-            Command::Done | Command::Trash | Command::Spam | Command::Star | Command::Unread => {
-                self.run_on(self.selected, command, cx)
+            Command::Done
+            | Command::Trash
+            | Command::Spam
+            | Command::Star
+            | Command::Unread
+            | Command::Mute => {
+                let is_selection = self.acts_on_selection();
+                self.run_on(self.targets(), command, cx);
+                // So that nothing is done to them by the way later.
+                if is_selection {
+                    self.selection.clear();
+                }
             }
+            Command::Unsubscribe => self.unsubscribe(cx),
             Command::Label => self.open_overlay(command::Kind::Labels, window, cx),
             Command::More => self.open_overlay(command::Kind::Commands, window, cx),
             Command::Undo => self.undo(cx),
@@ -1023,20 +1123,27 @@ impl Render for Mail {
             .font_family(text::FAMILY)
             .set(text::ROW)
             // Letter shortcuts must not fire while the overlay's input has the keyboard.
-            .key_context(if self.files.is_asking() || self.links.has_letters() {
-                // Has no shortcuts. These take the keys as they come.
-                "MailKeys"
-            } else if self.overlay.is_some() {
-                "MailOverlay"
-            } else if self.types_search() {
-                "MailSearch"
-            } else {
-                "Mail"
-            })
+            .key_context(
+                if self.files.is_asking()
+                    || self.links.has_letters()
+                    || self.unsubscribing.is_asking()
+                {
+                    // Has no shortcuts. These take the keys as they come.
+                    "MailKeys"
+                } else if self.overlay.is_some() {
+                    "MailOverlay"
+                } else if self.types_search() {
+                    "MailSearch"
+                } else {
+                    "Mail"
+                },
+            )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| {
                 if this.files.is_asking() {
                     this.answer(event, window, cx)
+                } else if this.unsubscribing.is_asking() {
+                    this.answer_unsubscribe(event, cx)
                 } else {
                     this.type_letter(event, cx)
                 }
@@ -1085,6 +1192,13 @@ impl Render for Mail {
             .on_action::<Star>(command!(Command::Star))
             .on_action::<Unread>(command!(Command::Unread))
             .on_action::<Label>(command!(Command::Label))
+            .on_action::<Mute>(command!(Command::Mute))
+            .on_action::<Unsubscribe>(command!(Command::Unsubscribe))
+            .on_action::<Select>(command!(Command::Select))
+            .on_action::<SelectDown>(command!(Command::SelectDown))
+            .on_action::<SelectUp>(command!(Command::SelectUp))
+            .on_action::<SelectAll>(command!(Command::SelectAll))
+            .on_action::<SelectSender>(command!(Command::SelectSender))
             .on_action::<Undo>(command!(Command::Undo))
             .on_action::<ShowCommands>(command!(Command::More))
             .on_action::<Search>(command!(Command::Search))
@@ -1130,6 +1244,15 @@ fn main() {
                 KeyBinding::new("s", Star, mail),
                 KeyBinding::new("u", Unread, mail),
                 KeyBinding::new("l", Label, mail),
+                KeyBinding::new("m", Mute, mail),
+                KeyBinding::new("cmd-u", Unsubscribe, mail),
+                KeyBinding::new("x", Select, mail),
+                KeyBinding::new("shift-down", SelectDown, mail),
+                KeyBinding::new("shift-up", SelectUp, mail),
+                KeyBinding::new("shift-j", SelectDown, mail),
+                KeyBinding::new("shift-k", SelectUp, mail),
+                KeyBinding::new("cmd-a", SelectAll, mail),
+                KeyBinding::new("shift-x", SelectSender, mail),
                 KeyBinding::new("z", Undo, mail),
                 KeyBinding::new("cmd-r", Sync, mail),
                 KeyBinding::new("cmd-i", SignIn, mail),

@@ -494,3 +494,237 @@ fn a_change_does_not_wait_for_a_long_first_sync() {
     run.up_to_date();
     assert!(!run.shows("t190") && run.shows("t189"));
 }
+
+/// Many conversations of two messages, all of them here.
+fn many(name: &str, count: usize) -> (Fake, Running, PathBuf, Vec<String>) {
+    let (fake, path) = (Fake::start(0), database(name));
+    fake.state().messages = (0..count * 2)
+        .map(|ix| {
+            let labels: &[&str] = if ix % 2 == 0 {
+                &[]
+            } else {
+                &["INBOX", "UNREAD"]
+            };
+            part(ix + 1, &format!("t{}", ix / 2), labels)
+        })
+        .collect();
+    let run = run(&fake, &path);
+    run.up_to_date();
+    let threads: Vec<_> = (0..count).map(|ix| format!("t{ix}")).collect();
+    eventually("the conversations are complete", || {
+        threads.iter().all(|id| run.store.is_whole(id).unwrap())
+    });
+    (fake, run, path, threads)
+}
+
+#[test]
+fn changes_many_at_once_with_one_undo() {
+    let (fake, mut run, _, threads) = many("many", 40);
+    let before = all_labels(&fake);
+    let acts = [
+        Act::Archive,
+        Act::Trash,
+        Act::Spam,
+        Act::Star(true),
+        Act::Unread(false),
+        label("Travel", true),
+        Act::Mute(true),
+    ];
+    // Before Gmail knows, and after.
+    for offline in [true, false] {
+        for act in &acts {
+            fake.state().offline = offline;
+            fake.state().changes.clear();
+            let undo = run.store.change_all(&threads[1..], act).unwrap();
+            let gone = !matches!(act, Act::Star(_) | Act::Unread(_) | Act::Label { .. });
+            assert!(run.shows("t0"));
+            assert!(
+                threads[1..].iter().all(|id| run.shows(id) != gone),
+                "{act:?}"
+            );
+            if !offline {
+                run.engine.send_changes();
+                run.sent();
+                assert_ne!(all_labels(&fake), before);
+                let changes = fake.state().changes.clone();
+                let changes = changes.iter().filter(|it| !it.starts_with("/labels"));
+                assert_eq!(changes.count(), 1, "one request for {act:?}");
+                run.sync();
+            }
+            run.undo(&undo);
+            assert!(threads.iter().all(|id| run.shows(id)), "{act:?}");
+            fake.state().offline = false;
+            run.engine.send_changes();
+            run.sent();
+            assert_eq!(all_labels(&fake), before, "{act:?}");
+            assert!(run.store.muted().unwrap().is_empty());
+            run.sync();
+        }
+    }
+}
+
+#[test]
+fn a_few_conversations_go_one_by_one_and_so_do_incomplete_ones() {
+    let (fake, mut run, path, threads) = many("few", 8);
+    run.store.change_all(&threads[..3], &Act::Archive).unwrap();
+    run.engine.send_changes();
+    run.sent();
+    let changes = std::mem::take(&mut fake.state().changes);
+    assert_eq!(changes.len(), 3);
+    assert!(changes.iter().all(|change| change.starts_with("/threads/")));
+    // Of one, nobody knows whether every message is here.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("DELETE FROM whole_threads WHERE thread_id = 't1'", [])
+        .unwrap();
+    run.store.change_all(&threads, &Act::Trash).unwrap();
+    run.engine.send_changes();
+    run.sent();
+    let changes = fake.state().changes.clone();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(changes.contains(&"/threads/t1/trash".into()));
+    assert!(
+        all_labels(&fake)
+            .iter()
+            .all(|labels| labels.contains(&"TRASH".into()))
+    );
+}
+
+#[test]
+fn a_big_change_is_fast_and_needs_few_requests() {
+    // Not through the fake, which would take longer than what this looks at.
+    let mut store = Store::open(&database("big")).unwrap();
+    let path = std::env::temp_dir()
+        .join(format!("mail-changes-{}-big", std::process::id()))
+        .join("mail.db");
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999)
+         INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet)
+         SELECT 'm' || i, 't' || (i / 2), i, '', '', '', '' FROM n;
+         INSERT INTO message_labels SELECT id, 'INBOX' FROM messages;",
+    )
+    .unwrap();
+    let threads: Vec<_> = (0..5000).map(|ix| format!("t{ix}")).collect();
+    let start = Instant::now();
+    let undo = store.change_all(&threads, &Act::Archive).unwrap();
+    assert!(store.conversations().unwrap().is_empty());
+    store.undo(&undo).unwrap();
+    assert_eq!(store.conversations().unwrap().len(), 5000);
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn an_answer_nobody_has_seen_stays_when_many_are_archived() {
+    let (fake, run, _, threads) = many("unseen", 20);
+    let mut run = run;
+    fake.state().offline = true;
+    run.store.change_all(&threads, &Act::Archive).unwrap();
+    {
+        let mut state = fake.state();
+        state.add(part(41, "t3", &["INBOX", "UNREAD"]));
+        state.offline = false;
+    }
+    run.sync();
+    run.sent();
+    assert!(run.shows("t3") && !run.shows("t4"));
+    assert_eq!(all_labels(&fake)[40], ["INBOX", "UNREAD"]);
+    assert_eq!(all_labels(&fake)[7], ["UNREAD"]);
+}
+
+#[test]
+fn a_muted_conversation_stays_out_of_the_inbox() {
+    let (fake, mut run, path) = ready("mute");
+    let undo = run.act("a", Act::Mute(true));
+    run.sent();
+    assert!(!run.shows("a"));
+    // With an answer that Gmail puts in the inbox, and one elsewhere.
+    fake.state().add(part(6, "a", &["INBOX", "UNREAD"]));
+    fake.state().add(part(7, "c", &["INBOX", "UNREAD"]));
+    while run.events.try_recv().is_ok() {}
+    run.engine.sync();
+    let new = run.wait_for(|event| match event {
+        Event::NewMail(new) => Some(new),
+        _ => None,
+    });
+    assert_eq!(new.iter().map(|it| &*it.id).collect::<Vec<_>>(), ["m7"]);
+    run.sent();
+    assert!(!run.shows("a"));
+    assert_eq!(all_labels(&fake)[5], ["UNREAD"]);
+
+    // After a restart that has to download everything again.
+    drop(run);
+    {
+        let mut state = fake.state();
+        state.messages.push(part(8, "a", &["INBOX", "UNREAD"]));
+        state.history.push(serde_json::json!({}));
+        state.oldest_history = state.history.len();
+    }
+    let mut run = crate::run(&fake, &path);
+    run.up_to_date();
+    run.sent();
+    assert!(!run.shows("a") && run.shows("c"));
+    assert_eq!(all_labels(&fake)[7], ["UNREAD"]);
+    // Still here to be found.
+    let found = run.store.search(&mail_core::Query::new("is:muted"), 9);
+    assert_eq!(found.unwrap().threads, ["a"]);
+
+    run.act("a", Act::Mute(false));
+    fake.state().add(part(9, "a", &["INBOX", "UNREAD"]));
+    run.sync();
+    assert!(run.shows("a"));
+    // The first change of all, which also muted it.
+    run.act("a", Act::Mute(true));
+    run.undo(&undo);
+    assert!(run.shows("a") && run.store.muted().unwrap().is_empty());
+}
+
+#[test]
+fn what_is_moved_to_the_inbox_elsewhere_counts_also_if_muted() {
+    let (fake, mut run, _) = ready("mute-elsewhere");
+    run.act("a", Act::Mute(true));
+    run.sent();
+    fake.state().relabel("m5", &["INBOX"]);
+    run.sync();
+    assert!(run.shows("a"));
+}
+
+#[test]
+fn signing_out_forgets_what_is_muted() {
+    let (_fake, mut run, _) = ready("mute-out");
+    run.act("a", Act::Mute(true));
+    run.engine.sign_out();
+    run.wait_for(|event| matches!(event, Event::Status(Status::SignedOut { .. })).then_some(()));
+    assert!(run.store.muted().unwrap().is_empty());
+}
+
+#[test]
+fn asks_only_for_the_headers_that_say_how_to_unsubscribe() {
+    let (fake, run, _) = ready("unsubscribe");
+    let https = "https://list.example/stop?u=1";
+    let both = format!("<mailto:stop@list.example>, <{https}>");
+    fake::from_list(&mut fake.state().messages[3], &both, true);
+    fake::from_list(&mut fake.state().messages[4], &both, false);
+    let unsubscriber = run.engine.unsubscriber(false);
+    let ways = |id: &str| {
+        let (send, answer) = channel();
+        unsubscriber.ways(id.into(), move |ways| send.send(ways).unwrap());
+        answer.recv_timeout(Duration::from_secs(10)).unwrap()
+    };
+    let calls = fake.state().calls.values().sum::<usize>();
+    let found = ways("m4").unwrap();
+    assert_eq!(found.one_click.as_deref(), Some(https));
+    assert_eq!(found.mail.as_deref(), Some("mailto:stop@list.example"));
+    assert_eq!(fake.state().calls.values().sum::<usize>(), calls + 1);
+    let found = ways("m5").unwrap();
+    assert_eq!(
+        (found.one_click, found.page.as_deref()),
+        (None, Some(https))
+    );
+    assert_eq!(ways("m2").unwrap(), Default::default());
+    fake.state().relabel("m4", &["SPAM"]);
+    assert!(ways("m4").is_err());
+}

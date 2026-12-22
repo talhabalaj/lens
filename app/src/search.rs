@@ -32,6 +32,8 @@ const MOST: usize = 200;
 /// How long nobody types before Gmail is asked.
 const PAUSE: Duration = Duration::from_millis(450);
 
+const MUTED: &str = "is:muted";
+
 /// Numbers every search, so that a late answer is not taken for one to the current words.
 static TURNS: AtomicU64 = AtomicU64::new(1);
 
@@ -144,12 +146,22 @@ impl Mail {
     ) -> bool {
         match command {
             Command::Search => self.open_search(window, cx),
+            Command::Muted => self.search_muted(window, cx),
             Command::Open if self.types_search() => self.open_first_result(cx),
             Command::Down | Command::Next if self.types_search() => self.enter_results(cx),
             Command::Back if self.search.is_some() && !self.reading => self.leave_search(cx),
             _ => return false,
         }
         true
+    }
+
+    /// What is muted is not in the inbox, so this is how to find it and take that back.
+    fn search_muted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        let Some(search) = &self.search else { return };
+        let input = search.input.clone();
+        input.update(cx, |input, cx| input.set_value(MUTED, window, cx));
+        self.search_for(MUTED.into(), cx);
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,6 +175,7 @@ impl Mail {
             key: self.current().map(|ix| self.messages[ix].key.clone()),
             reading: self.reading,
         };
+        self.selection.clear();
         self.reading = false;
         self.scrolled = false;
         self.opening = None;
@@ -239,6 +252,7 @@ impl Mail {
     /// Puts the inbox back in the list. Which part of it to show is up to the caller.
     pub fn end_search(&mut self, cx: &mut Context<Self>) -> Option<Place> {
         let search = self.search.take()?;
+        self.selection.clear();
         self.messages = match &self.mailbox {
             Mailbox::Demo => search.inbox,
             _ => self.mailbox.messages(),
@@ -273,6 +287,7 @@ impl Mail {
         if search.text == text {
             return;
         }
+        self.selection.clear();
         search.query = Query::new(&text);
         search.text = text;
         // It refers to the old results.
@@ -529,45 +544,50 @@ impl Mail {
     /// only something for sample mail.
     pub fn change_inbox(
         &mut self,
-        key: &SharedString,
+        keys: &[SharedString],
         act: &Act,
         cx: &mut Context<Self>,
-    ) -> Option<Message> {
+    ) -> Vec<Message> {
         if !matches!(self.mailbox, Mailbox::Demo) {
             // Also asks for the results again, in case an answer from before is on its way.
             self.refresh_results(cx);
-            return None;
+            return vec![];
         }
-        let inbox = &mut self.search.as_mut()?.inbox;
-        let message = inbox.iter_mut().find(|it| it.key == *key)?;
-        let before = message.clone();
-        let _ = self.mailbox.change(message, act);
-        Some(before)
+        let inbox = self.search.iter_mut().flat_map(|it| it.inbox.iter_mut());
+        let messages: Vec<_> = inbox.filter(|it| keys.contains(&it.key)).collect();
+        let before = messages.iter().map(|it| (*it).clone()).collect();
+        let _ = self.mailbox.change(keys, messages, act);
+        before
     }
 
-    /// Puts a result back as it was before a change, also if it left the list.
-    pub fn restore_result(&mut self, last: &Change, cx: &mut Context<Self>) {
-        let key = &last.before.key;
-        let message = match self.mailbox {
-            Mailbox::Demo => Some(last.before.clone()),
-            _ => self.mailbox.message(key),
-        };
-        let place = self.messages.iter().position(|it| it.key == *key);
-        match (place, message) {
-            (Some(ix), Some(message)) => self.messages[ix] = message,
-            (None, Some(message)) => {
-                let ix = last.place.min(self.messages.len());
-                self.messages.insert(ix, message);
+    /// Puts results back as they were before a change, also those that left the list.
+    pub fn restore_results(&mut self, last: &Change, cx: &mut Context<Self>) {
+        let is_demo = matches!(self.mailbox, Mailbox::Demo);
+        // The first ones first, so that each finds its place again.
+        for (place, before) in &last.before {
+            let message = match is_demo {
+                true => Some(before.clone()),
+                false => self.mailbox.message(&before.key),
+            };
+            let here = self.messages.iter().position(|it| it.key == before.key);
+            match (here, message) {
+                (Some(ix), Some(message)) => self.messages[ix] = message,
+                (None, Some(message)) => {
+                    let ix = (*place).min(self.messages.len());
+                    self.messages.insert(ix, message);
+                }
+                // Deleted elsewhere meanwhile.
+                (_, None) => {}
             }
-            // Deleted elsewhere meanwhile.
-            (_, None) => {}
         }
-        if let (Some(search), Some(before)) = (&mut self.search, &last.inbox) {
-            if let Some(message) = search.inbox.iter_mut().find(|it| it.key == *key) {
+        if !is_demo {
+            return self.refresh_results(cx);
+        }
+        let inbox = self.search.iter_mut().flat_map(|it| it.inbox.iter_mut());
+        for message in inbox {
+            if let Some(before) = last.inbox.iter().find(|it| it.key == message.key) {
                 *message = before.clone();
             }
-        } else {
-            self.refresh_results(cx);
         }
     }
 
@@ -828,6 +848,7 @@ fn render_help(look: Look) -> AnyElement {
         ("is:unread", "Also is:read and is:starred"),
         ("has:attachment", "Something is attached"),
         ("label:travel", "With this label"),
+        ("is:muted", "Muted on this Mac"),
         ("after:2026/11/30", "Since that day. Also before:"),
         ("newer_than:7d", "Or 2m, 1y. Also older_than:"),
     ];

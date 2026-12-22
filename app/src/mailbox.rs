@@ -9,7 +9,7 @@ use gpui_kit::*;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mail_core::{
     Act, Attachments, Client, Config, Engine, Event, File, Image, Images, Person, Recipients,
-    Status, Store, Summary, Undo, files::Opened,
+    Status, Store, Summary, Undo, Unsubscriber, Ways, files::Opened,
 };
 
 use crate::{
@@ -39,6 +39,8 @@ pub struct Message {
     pub unread: bool,
     pub starred: bool,
     pub done: bool,
+    /// New messages in it stay out of the inbox.
+    pub muted: bool,
     pub labels: Vec<SharedString>,
     /// Its messages, oldest first. Never empty.
     pub parts: Vec<Part>,
@@ -169,6 +171,7 @@ pub struct Attached {
     pub file: File,
 }
 
+type GotWays = Box<dyn FnOnce(mail_core::Result<Ways>) + Send>;
 type GotFile = Box<dyn FnOnce(mail_core::Result<Arc<Vec<u8>>>) + Send>;
 
 pub struct Live {
@@ -176,6 +179,7 @@ pub struct Live {
     images: Arc<Images>,
     database: PathBuf,
     attachments: Arc<Attachments>,
+    unsubscriber: Arc<Unsubscriber>,
     engine: Engine,
     opened: PathBuf,
     pub status: Status,
@@ -210,25 +214,49 @@ impl Mailbox {
         !matches!(self, Self::Broken(_))
     }
 
-    /// Changes a conversation, here at once and at Gmail when it can be reached. Returns how to
-    /// undo that.
-    pub fn change(&self, message: &mut Message, act: &Act) -> mail_core::Result<Option<Undo>> {
+    /// Changes conversations, here at once and at Gmail when it can be reached, and brings the
+    /// messages up to date, which are those of them that are in a list. Returns how to undo it all.
+    pub fn change(
+        &self,
+        keys: &[SharedString],
+        messages: Vec<&mut Message>,
+        act: &Act,
+    ) -> mail_core::Result<Option<Undo>> {
         let Self::Live(live) = self else {
-            fixtures::change(message, act);
+            for message in messages {
+                fixtures::change(message, act);
+            }
             return Ok(None);
         };
         let mut store = live.store.lock().unwrap();
-        let undo = store.change(&message.key, act)?;
-        let now = store.conversation(&message.key)?;
-        let listed = store.in_inbox(&message.key)?;
-        let me = store.account()?.unwrap_or_default();
-        drop(store);
+        let undo = store.change_all(keys, act)?;
         live.engine.send_changes();
-        if !now.is_empty() {
-            *message = conversation(now, &me, live.day);
+        let me = store.account()?.unwrap_or_default();
+        for message in messages {
+            let now = store.conversation(&message.key)?;
+            let listed = store.in_inbox(&message.key)?;
+            if !now.is_empty() {
+                *message = conversation(now, &me, live.day);
+            }
+            message.done = !listed;
         }
-        message.done = !listed;
         Ok(Some(undo))
+    }
+
+    /// How the sender of a message can be told to stop. Answers from another thread.
+    pub fn ways_to_unsubscribe(&self, key: &str, answer: GotWays) {
+        match self {
+            Self::Live(live) => live.unsubscriber.ways(key.into(), answer),
+            _ => answer(Ok(fixtures::ways(key))),
+        }
+    }
+
+    /// Tells them, and whether they took it. Nothing leaves this Mac for sample mail.
+    pub fn unsubscribe(&self, address: String, answer: Box<dyn FnOnce(bool) + Send>) {
+        match self {
+            Self::Live(live) => live.unsubscriber.send(address, answer),
+            _ => answer(true),
+        }
     }
 
     /// The list has to be read again after this.
@@ -598,6 +626,8 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
         let _ = send.send_blocking(event);
     });
     let attachments = Arc::new(engine.attachments(&images));
+    // The fake Gmail's senders are on this computer too.
+    let unsubscriber = Arc::new(engine.unsubscriber(is_fake));
     let events = cx.spawn(async move |mail, cx| {
         while let Ok(event) = events.recv().await {
             let handled = mail.update(cx, |mail, cx| match event {
@@ -626,6 +656,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
         images,
         database,
         attachments,
+        unsubscriber,
         engine,
         opened,
         status: Status::Starting,
@@ -849,6 +880,7 @@ fn conversation(summaries: Vec<Summary>, me: &str, today: Date) -> Message {
         full_time: full_time(newest.date, today, &TimeZone::system()).into(),
         starred: summaries.iter().any(|part| has(part, "STARRED")),
         done: false,
+        muted: newest.muted,
         labels,
         key: newest.thread_id.clone().into(),
         subject: summaries[0].subject.clone().into(),
