@@ -222,26 +222,35 @@ pub fn complete_threads(gmail: &Gmail, store: &mut Store, limit: usize) -> Resul
     }
     let changes = gmail.changes_sent();
     let messages = gmail.threads(&ids)?;
-    if gmail.changes_sent() != changes {
-        // This may be from before the change, and nothing protects it here any more. Ask again.
-        return Ok(Some(false));
-    }
     let mut more = false;
     for message in &messages {
         more |= !store.is_current(&message.id)?;
     }
-    save(gmail, store, &messages)?;
+    if !save_if(gmail, store, &messages, &|| gmail.changes_sent() == changes)? {
+        // This may be from before the change, and nothing protects it here any more. Ask again.
+        return Ok(Some(false));
+    }
     store.set_whole(&ids)?;
     Ok(Some(more))
 }
 
 pub(crate) fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
+    save_if(gmail, store, messages, &|| true).map(drop)
+}
+
+/// See `Store::save_if`.
+pub(crate) fn save_if(
+    gmail: &Gmail,
+    store: &mut Store,
+    messages: &[Message],
+    is_fresh: &dyn Fn() -> bool,
+) -> Result<bool> {
     let labels: Vec<_> = messages
         .iter()
         .flat_map(|message| message.labels.iter().cloned())
         .collect();
     learn_labels(gmail, store, &labels)?;
-    store.save(messages)
+    store.save_if(messages, is_fresh)
 }
 
 /// Asks for the names of the user's labels, but only when there is a new one.

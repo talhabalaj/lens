@@ -1066,22 +1066,23 @@ fn ask_gmail(gmail: &Gmail, store: &mut Store, query: &str) -> Result<Matches> {
         }
         threads.push(thread_id);
     }
-    save_found(gmail, store, &account, &gmail.summaries(&missing)?)?;
+    save_found(gmail, store, &account, &gmail.summaries(&missing)?, &|| {
+        true
+    })?;
     Ok(Matches { threads, more })
 }
 
 fn get_thread(gmail: &Gmail, store: &mut Store, id: &str) -> Result<()> {
     let account = store.account()?;
-    let mut messages;
     loop {
         let changes = gmail.changes_sent();
-        messages = gmail.threads(&[id.into()])?;
+        let messages = gmail.threads(&[id.into()])?;
         // Otherwise this may be from before the change, and nothing protects it here any more.
-        if gmail.changes_sent() == changes {
+        let is_fresh = || gmail.changes_sent() == changes;
+        if save_found(gmail, store, &account, &messages, &is_fresh)? {
             break;
         }
     }
-    save_found(gmail, store, &account, &messages)?;
     if store.has_thread(id)? {
         store.set_whole(&[id.into()])?;
     }
@@ -1094,10 +1095,11 @@ fn save_found(
     store: &mut Store,
     account: &Option<String>,
     messages: &[Message],
-) -> Result<()> {
+    is_fresh: &dyn Fn() -> bool,
+) -> Result<bool> {
     let labels: Vec<_> = messages.iter().flat_map(|it| it.labels.clone()).collect();
     sync::learn_labels(gmail, store, &labels)?;
-    store.save_found(messages, account.as_deref())
+    store.save_found(messages, account.as_deref(), is_fresh)
 }
 
 /// Answers whoever searches, until they are gone. `pause` is how long to leave Gmail alone when
@@ -1533,9 +1535,11 @@ mod tests {
         let before = shown(&store);
         let me = Some("me@x.example");
         let mail = [found("archived", &[]), found("ancient", &["INBOX"])];
-        store.save_found(&mail, me).unwrap();
+        store.save_found(&mail, me, &|| true).unwrap();
         // Known mail keeps its place.
-        store.save_found(&[found("room", &["INBOX"])], me).unwrap();
+        store
+            .save_found(&[found("room", &["INBOX"])], me, &|| true)
+            .unwrap();
         while store.index_some(Duration::MAX).unwrap() > 0 {}
         assert_eq!(find(&store, "zebra").len(), 2);
         assert_eq!(shown(&store), before);
@@ -1556,12 +1560,16 @@ mod tests {
 
         // Signed out, or someone else signed in, while Gmail was answering.
         store
-            .save_found(&[found("late", &[])], Some("other"))
+            .save_found(&[found("late", &[])], Some("other"), &|| true)
             .unwrap();
         assert!(store.conversation("late").unwrap().is_empty());
         store.clear().unwrap();
-        store.save_found(&[found("late", &[])], me).unwrap();
-        store.save_found(&[found("late", &[])], None).unwrap();
+        store
+            .save_found(&[found("late", &[])], me, &|| true)
+            .unwrap();
+        store
+            .save_found(&[found("late", &[])], None, &|| true)
+            .unwrap();
         assert!(store.conversation("late").unwrap().is_empty());
     }
 

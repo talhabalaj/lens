@@ -409,21 +409,44 @@ impl Store {
     }
 
     pub(crate) fn save(&mut self, messages: &[Message]) -> Result<()> {
-        self.save_from(messages, None)
+        self.save_from(messages, None, &|| true).map(drop)
+    }
+
+    /// Asks `is_fresh` when nobody else can write any more, and saves nothing if it says no. An
+    /// answer from before a change would undo the change here once it is no longer in the queue.
+    pub(crate) fn save_if(
+        &mut self,
+        messages: &[Message],
+        is_fresh: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.save_from(messages, None, is_fresh)
     }
 
     /// Saves what a search brought here. The list of the inbox stays as it is, because a single
     /// message from years ago would leave a gap in it. Does nothing unless this is still the
     /// mailbox of `account`.
-    pub(crate) fn save_found(&mut self, messages: &[Message], account: Option<&str>) -> Result<()> {
-        self.save_from(messages, Some(account))
+    pub(crate) fn save_found(
+        &mut self,
+        messages: &[Message],
+        account: Option<&str>,
+        is_fresh: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.save_from(messages, Some(account), is_fresh)
     }
 
-    fn save_from(&mut self, messages: &[Message], search: Option<Option<&str>>) -> Result<()> {
+    fn save_from(
+        &mut self,
+        messages: &[Message],
+        search: Option<Option<&str>>,
+        is_fresh: &dyn Fn() -> bool,
+    ) -> Result<bool> {
         // Immediate, because it reads before it writes, and others may write in between.
         let change = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !is_fresh() {
+            return Ok(false);
+        }
         if let Some(account) = search {
             let now: Option<String> = change
                 .query_row("SELECT value FROM meta WHERE key = 'account'", [], |row| {
@@ -431,7 +454,7 @@ impl Store {
                 })
                 .optional()?;
             if now.is_none() || now.as_deref() != account {
-                return Ok(());
+                return Ok(true);
             }
         }
         for message in messages {
@@ -472,7 +495,7 @@ impl Store {
         let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
         changes::keep(&change, &ids)?;
         change.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Notes what is in Gmail's primary tab, from a list of its newest mail. `all` says that the
@@ -723,6 +746,8 @@ mod tests {
             labels: vec!["INBOX".into()],
             ..Message::default()
         }];
+        // An answer from before a change that was sent meanwhile.
+        assert!(!store.save_if(&as_gmail_has_it, &|| false).unwrap());
         store.save(&as_gmail_has_it).unwrap();
         store.change("t", &crate::Act::Star(true)).unwrap();
         let undo = store.change("t", &crate::Act::Archive).unwrap();
