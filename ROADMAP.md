@@ -179,7 +179,6 @@ Where we differ from Gmail: `O` unfolds everything (Gmail: opens), `U` marks unr
 - The privacy page must mention sending mail when that arrives.
 - Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.
 - Undo reaches one change back, and not past quitting.
-- Signing out while offline loses the changes that Gmail has not heard of. It does not warn.
 - Search finds the start of a word, not its middle. In Chinese, Japanese and Thai, which have no spaces, that misses matches inside a sentence.
 - The Pub/Sub subscription is still called `quillbox-mac`, from an earlier name.
 

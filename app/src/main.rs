@@ -17,7 +17,12 @@ mod theme;
 #[allow(dead_code)]
 mod tokens;
 
-use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -77,6 +82,9 @@ actions!(
     ]
 );
 
+/// How soon signing out again means that the changes may be lost.
+const SIGN_OUT_AGAIN: Duration = Duration::from_secs(60);
+
 /// What the last change did, and the message as it was before.
 struct Change {
     summary: SharedString,
@@ -122,6 +130,8 @@ struct Mail {
     slip: Option<Task<()>>,
     /// Shown there instead, when a change did not work out.
     failure: Option<SharedString>,
+    /// When signing out was last held back, because changes would be lost.
+    sign_out_asked: Option<Instant>,
     notifications_off: bool,
     focus: FocusHandle,
     webview: Entity<WebView>,
@@ -223,6 +233,7 @@ impl Mail {
                 last: None,
                 slip: None,
                 failure: None,
+                sign_out_asked: None,
                 notifications_off: false,
                 focus,
                 webview,
@@ -940,7 +951,13 @@ impl Mail {
                     self.mailbox.sign_in()
                 }
             }
+            Command::SignOut if self.holds_back_sign_out() => {
+                self.sign_out_asked = Some(Instant::now());
+                self.failure = Some("Unsent changes. Sign out again to lose them.".into());
+                self.show_slip(cx);
+            }
             Command::SignOut => {
+                self.sign_out_asked = None;
                 // The mail goes, and its subject with it.
                 self.last = None;
                 self.slip = None;
@@ -958,6 +975,12 @@ impl Mail {
             Command::Undo => self.undo(cx),
             Command::Split(split) => self.show_split(split, cx),
         }
+    }
+
+    /// Changes that Gmail has not heard of go with the mail, so the first try only says so.
+    fn holds_back_sign_out(&self) -> bool {
+        let asked = self.sign_out_asked;
+        self.mailbox.has_unsent() && asked.is_none_or(|at| at.elapsed() > SIGN_OUT_AGAIN)
     }
 
     fn step_split(&mut self, by: usize, cx: &mut Context<Self>) {

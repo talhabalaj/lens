@@ -517,6 +517,14 @@ impl Mailbox {
         }
     }
 
+    /// There are changes that Gmail does not know yet.
+    pub fn has_unsent(&self) -> bool {
+        match self {
+            Self::Live(live) => live.store.lock().unwrap().has_unsent().unwrap_or(false),
+            _ => false,
+        }
+    }
+
     pub fn sign_out(&self) {
         if let Self::Live(live) = self {
             live.engine.sign_out();
