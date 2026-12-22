@@ -1,22 +1,27 @@
-//! Reads Gmail into a local SQLite database, and tells Gmail what the user changes there: read
-//! marks, stars, labels, archive, spam and trash. No UI. It never deletes mail for good, which
-//! `gmail.modify` does not allow anyway, and does not send any, which it would.
+//! Reads Gmail into a local SQLite database, gets attached files when asked, and tells Gmail what
+//! the user changes there: read marks, stars, labels, archive, spam and trash. No UI. It never
+//! deletes mail for good, which `gmail.modify` does not allow anyway, and does not send any, which
+//! it would.
 
+mod attachments;
 mod changes;
 mod engine;
+pub mod files;
 mod gmail;
 mod images;
 mod message;
 mod oauth;
+mod pool;
 mod search;
 mod session;
 mod store;
 mod sync;
 
+pub use attachments::Attachments;
 pub use changes::{Act, Undo};
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use images::{Image, Images};
-pub use message::{File, Person, Recipients};
+pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;
 pub use search::{Matches, Query, Sample};
 pub use store::{Store, Summary};

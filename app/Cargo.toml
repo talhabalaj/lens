@@ -12,14 +12,16 @@ wry.workspace = true
 mail-core = { path = "../mail-core" }
 async-channel = "2.5.0"
 jiff = "1.1.1"
+serde_json = "1.0.157"
+url = "2.5.9"
 
-# What GPUI does not wrap: the notification permission, and scrolling inside the page. The
+# What GPUI does not wrap: the notification permission, the mouse over the page, and Quick Look. The
 # versions are the ones GPUI already uses.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "block2", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSBundle", "NSString", "NSURL"] }
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [features]

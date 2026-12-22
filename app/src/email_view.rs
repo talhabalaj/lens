@@ -2,30 +2,37 @@
 //!
 //! Layers:
 //! - page JavaScript is off in WebKit;
-//! - a CSP response header blocks every load except inline styles, `data:` images and,
-//!   if the user wants them, images that the app downloads;
+//! - a CSP response header blocks every load except inline styles, `data:` images, pictures that
+//!   came with the same message and, if the user wants them, images that the app downloads;
+//! - `<link>` and `<meta http-equiv>` are renamed before WebKit reads them;
 //! - all network traffic goes to a proxy that does not exist, because WebKit opens connections
 //!   for `<link rel=preconnect>` and for navigations it has not been allowed to make yet, and
 //!   neither CSP nor the navigation handler stops those (macOS 14+);
-//! - a navigation handler refuses to leave the current message (links, forms, meta refresh).
+//! - a navigation handler lets through only the page that the app asked for (`Gate`), so links,
+//!   forms and meta refresh lead nowhere. Links open in the browser instead, see `links`.
+//!
+//! What the app itself runs in the page (`evaluate_script`) works although the scripts of the page
+//! are off. A sender can still name elements so that they hide parts of `document`, which is why
+//! `OURS` takes the functions from where no name reaches.
 
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use gpui_kit::{App, Window};
 use gpui_webview::WebView;
-use mail_core::Images;
+use mail_core::{File, Image};
 use wry::{
     BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint,
     WebViewBuilder, http::Response,
 };
 
 use crate::{
-    mailbox::Pages,
+    links::Link,
+    mailbox::Sources,
     tokens::{DARK, LIGHT, Palette},
 };
 
@@ -39,6 +46,41 @@ const CONVERSATION_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; \
      frame-src mail://message/; \
      base-uri 'none'; form-action 'none'";
 const URL_PREFIX: &str = "mail://message/";
+
+/// What a message may load. The pictures in it come from Gmail, like the message, so they show
+/// without asking. The address ends with the message, so that none can ask for those of another.
+fn message_csp(key: &str, images: bool) -> String {
+    let mut sources = "img-src data:".to_owned();
+    if is_plain(key) {
+        sources += &format!(" {URL_PREFIX}{PICTURE_PATH}{key}/");
+    }
+    if images {
+        sources += &IMAGES[IMAGES.find(" mail:").expect("it names the app")..];
+    }
+    CSP.replace("img-src data:", &sources)
+}
+
+/// Nothing that means something in an address or a header. Ids from Gmail are like this.
+fn is_plain(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+const PICTURE_PATH: &str = "picture/";
+
+/// HTML whose `cid:` addresses lead to the pictures that are attached to this message.
+pub fn with_pictures(html: &str, key: &str, files: &[File]) -> String {
+    let mut shown = String::with_capacity(html.len());
+    let mut at = 0;
+    for (range, name) in mail_core::places_of_pictures(html) {
+        let is_it = |file: &&File| file.shown_as.as_ref() == Some(&name);
+        if let Some(file) = files.iter().find(is_it) {
+            shown += &html[at..range.start];
+            shown += &format!("{URL_PREFIX}{PICTURE_PATH}{key}/{}", file.part);
+            at = range.end;
+        }
+    }
+    shown + &html[at..]
+}
 
 /// What the webview can show.
 pub enum Page {
@@ -91,7 +133,7 @@ impl Page {
 const TEXT_STYLE: &str = "<!doctype html><meta charset=utf-8><style>
 :root{color-scheme:light dark}
 body{margin:0;padding:28px 40px 48px;max-width:640px;font:15px/24px ui-rounded,-apple-system,sans-serif;color:#1c1b19;background:#fff;overflow-wrap:anywhere}
-p{margin:0 0 16px}
+p{margin:0 0 16px}a{color:inherit}
 @media(max-width:560px){body{padding:20px 24px 40px}}
 @media(prefers-color-scheme:dark){body{color:#ebe8e2;background:#1e1e1c}}
 </style>";
@@ -108,10 +150,40 @@ fn escape(text: &str) -> String {
 }
 
 fn paragraphs(text: &str) -> String {
-    escape(&text.replace("\r\n", "\n"))
+    text.replace("\r\n", "\n")
         .split("\n\n")
-        .map(|p| format!("<p>{}</p>", p.replace('\n', "<br>")))
+        .map(|p| format!("<p>{}</p>", with_links(p).replace('\n', "<br>")))
         .collect()
+}
+
+/// Plain text as HTML, with links where it has web addresses.
+fn with_links(text: &str) -> String {
+    let mut html = String::new();
+    let mut rest = text;
+    while let Some(at) = ["https://", "http://"]
+        .iter()
+        .filter_map(|it| rest.find(it))
+        .min()
+    {
+        let ends = |c: char| c.is_whitespace() || c.is_control() || "<>\"“”«»".contains(c);
+        let address = &rest[at..];
+        let mut address = &address[..address.find(ends).unwrap_or(address.len())];
+        // What follows an address in a sentence is not part of it.
+        while let Some(last) = address.chars().last()
+            && (".,;:!?'*_]}’".contains(last)
+                || last == ')' && address.matches(')').count() > address.matches('(').count())
+        {
+            address = &address[..address.len() - last.len_utf8()];
+        }
+        html += &escape(&rest[..at]);
+        let shown = escape(address);
+        html += &match Link::new(address) {
+            Some(_) => format!("<a href=\"{shown}\">{shown}</a>"),
+            None => shown,
+        };
+        rest = &rest[at + address.len()..];
+    }
+    html + &escape(rest)
 }
 
 /// A message on the page of its conversation.
@@ -163,7 +235,7 @@ time{flex:none;font-size:12px;color:var(--muted)}
 .files,.text,.missing{background:var(--raised);padding:0 40px 0 24px}
 .files{padding-bottom:12px;font-size:13px;color:var(--soft)}.files+.text{padding-top:0}
 .text{padding-top:10px;padding-bottom:28px;font-size:15px;line-height:24px}
-.text p{max-width:640px;margin:0 0 12px}
+.text p{max-width:640px;margin:0 0 12px}.text a{color:inherit}
 .missing{padding-top:10px;padding-bottom:28px;color:var(--muted)}
 iframe{display:block;width:100%;height:160px;border:0;background:#fff;color-scheme:light}
 @media(max-width:560px){.who{width:96px}[open]>summary{flex-wrap:wrap;gap:2px 10px}[open]>summary>.who{flex:1;max-width:none}[open]>summary>.about{order:3;flex-basis:100%}.files,.text,.missing{padding-right:24px}}
@@ -194,19 +266,20 @@ fn conversation_colors() -> String {
 
 /// All messages of a conversation, oldest first. Folding needs no script: the page is made of
 /// `details` elements.
+fn frame_source(page: &Page) -> String {
+    format!("src=\"{}\"", escape(&page.url()))
+}
+
 pub fn conversation_page(parts: &[Shown], unfold_from: usize, images: bool) -> String {
     let unfold_from = unfold_from.min(parts.len().saturating_sub(1));
     let show = |(ix, part): (usize, &Shown)| {
         let body = match &part.body {
             Body::Html => format!(
-                "<iframe sandbox=allow-same-origin title=Message src=\"{}\"></iframe>",
-                escape(
-                    &Page::Message {
-                        key: part.key.clone(),
-                        images
-                    }
-                    .url()
-                )
+                "<iframe sandbox=allow-same-origin title=Message {}></iframe>",
+                frame_source(&Page::Message {
+                    key: part.key.clone(),
+                    images
+                })
             ),
             Body::Text(text) => format!("<div class=text dir=auto>{}</div>", paragraphs(text)),
             Body::Missing => "<div class=missing>Getting this message.</div>".into(),
@@ -248,7 +321,7 @@ pub fn conversation_page(parts: &[Shown], unfold_from: usize, images: bool) -> S
 /// scripts in the page itself stay off.
 const FIT: &str = "
     const fit = frame => {
-        const page = frame.contentDocument?.documentElement;
+        const page = frame.contentDocument && get(frame.contentDocument, 'documentElement');
         if (!page || !frame.clientWidth) return;
         const at = scrollY;
         frame.style.height = '1px';
@@ -263,9 +336,9 @@ const FIT: &str = "
         self.following = setInterval(() => {
             for (const frame of frames()) {
                 const page = frame.contentDocument;
-                if (!page?.body || page.URL === 'about:blank') continue;
-                const loaded = [...page.images].filter(image => image.complete).length;
-                const state = page.readyState + loaded + page.URL;
+                if (!page || !get(page, 'body') || get(page, 'URL') === 'about:blank') continue;
+                const loaded = [...get(page, 'images')].filter(image => image.complete).length;
+                const state = get(page, 'readyState') + loaded + get(page, 'URL');
                 if (state !== frame.state) fit(frame);
                 frame.state = state;
             }
@@ -275,13 +348,13 @@ const FIT: &str = "
 
 /// For when a page starts to arrive.
 pub fn follow_frames() -> String {
-    format!("(() => {{ {FIT} follow(); }})()")
+    format!("(() => {{ {OURS} {FIT} follow(); }})()")
 }
 
 /// For when everything is here. Frames still follow the width of the window.
 pub fn fit_frames() -> String {
     format!(
-        "(() => {{ {FIT}
+        "(() => {{ {OURS} {FIT}
             clearInterval(self.following);
             for (const row of document.querySelectorAll('summary')) {{
                 row.addEventListener('click', () => {{
@@ -302,7 +375,7 @@ pub fn fit_frames() -> String {
 /// Loads the messages of a conversation again with their images, leaving the page as it is.
 pub fn show_images() -> String {
     format!(
-        "(() => {{ {FIT}
+        "(() => {{ {OURS} {FIT}
             for (const frame of frames())
                 if (frame.src.includes('/part/')) frame.src = frame.src.replace('/part/', '/full/');
             follow();
@@ -379,9 +452,7 @@ fn with_images(html: &str) -> String {
     let mut at = 0;
     for (range, address) in web_images(html) {
         shown += &html[at..range.start];
-        shown += URL_PREFIX;
-        shown += IMAGE_PATH;
-        shown.extend(address.bytes().map(|byte| format!("{byte:02x}")));
+        shown += &web_image_url(&address);
         at = range.end;
     }
     shown += &html[at..];
@@ -391,11 +462,154 @@ fn with_images(html: &str) -> String {
 
 const IMAGE_PATH: &str = "image/";
 
+/// Where the app has an image from the web.
+pub fn web_image_url(address: &str) -> String {
+    let code: String = address.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("{URL_PREFIX}{IMAGE_PATH}{code}")
+}
+
 fn image_address(path: &str) -> Option<String> {
     let code = path.strip_prefix(IMAGE_PATH)?;
     let byte = |at| u8::from_str_radix(code.get(at..at + 2)?, 16).ok();
     let bytes: Option<Vec<u8>> = (0..code.len()).step_by(2).map(byte).collect();
     String::from_utf8(bytes?).ok()
+}
+
+/// Functions for the scripts below that no element of a message can stand in for.
+const OURS: &str = "
+    const doc = Document.prototype, all = (page, what) => [...doc.querySelectorAll.call(page, what)];
+    const get = (page, name) => Object.getOwnPropertyDescriptor(doc, name).get.call(page);
+    const address = link => (link.getAttribute('href') ?? link.getAttribute('xlink:href') ?? '')
+        .replace(/[\\0-\\x1f\\x7f]/g, '');
+";
+
+/// The address of the link at this point of the view, as the sender wrote it, or nothing. Looks
+/// into the frames of a conversation, where WebKit runs no script and so no listener either.
+pub fn link_at(x: f32, y: f32) -> String {
+    format!(
+        "(() => {{ {OURS}
+            const look = (page, x, y) => {{
+                const it = page && doc.elementFromPoint.call(page, x, y);
+                if (!it) return '';
+                if (it.localName === 'iframe') {{
+                    const box = it.getBoundingClientRect();
+                    return look(it.contentDocument, x - box.left, y - box.top);
+                }}
+                const link = Element.prototype.closest.call(it, 'a, area');
+                return link ? address(link) : '';
+            }};
+            return look(document, {x}, {y});
+        }})()"
+    )
+}
+
+/// Where a link is on the screen, if it is there.
+const PLACE: &str = "
+    const place = ([link, frame]) => {
+        const seen = { opacityProperty: true, visibilityProperty: true };
+        if (Element.prototype.checkVisibility.call(link, seen) === false) return;
+        const around = frame?.getBoundingClientRect();
+        if (frame && !around.width) return;
+        const left = around?.left ?? 0, top = around?.top ?? 0;
+        const box = [link, ...Element.prototype.querySelectorAll.call(link, '*')]
+            .flatMap(it => [...Element.prototype.getClientRects.call(it)])
+            .find(it => it.width > 1 && it.height > 1 &&
+                it.bottom + top > 4 && it.top + top < innerHeight - 4 &&
+                it.right + left > 4 && it.left + left < innerWidth - 4);
+        return box && [Math.max(box.left + left, 0) + scrollX, Math.max(box.top + top, 0) + scrollY];
+    };
+";
+
+/// The links on the screen: a line for each, with its number and address. The page keeps them, for
+/// `letter_links`.
+pub fn find_links() -> String {
+    format!(
+        "(() => {{ {OURS} {PLACE}
+            const links = all(document, 'a').map(link => [link]);
+            for (const frame of all(document, 'iframe'))
+                if (frame.contentDocument)
+                    links.push(...all(frame.contentDocument, 'a').map(link => [link, frame]));
+            const found = links.filter(it => address(it[0]) && place(it));
+            self[Symbol.for('lens links')] = found;
+            return found.map(([link], ix) => ix + ' ' + address(link)).join('\\n');
+        }})()"
+    )
+}
+
+/// Puts letters on the links with these numbers, and takes away the ones from before. They are
+/// above everything in the page, and out of reach of its styles.
+pub fn letter_links(letters: &[(&str, usize)]) -> String {
+    let letters: String = letters
+        .iter()
+        .map(|(code, ix)| format!("['{code}',{ix}],"))
+        .collect();
+    let (gold, text) = (LIGHT.gold, LIGHT.on_gold);
+    format!(
+        "(() => {{ {OURS} {PLACE}
+            const kept = Symbol.for('lens letters');
+            clearInterval(self[kept]?.moving);
+            self[kept]?.host.remove();
+            self[kept] = undefined;
+            const letters = [{letters}];
+            if (!letters.length) return;
+            const make = name => doc.createElement.call(document, name);
+            const host = make('div');
+            host.popover = 'manual';
+            const style = {{ all: 'initial', position: 'absolute', inset: '0 auto auto 0', margin: '0',
+                padding: '0', border: '0', background: 'none', overflow: 'visible', width: '0', height: '0' }};
+            for (const name in style) host.style.setProperty(name, style[name], 'important');
+            const inside = host.attachShadow({{ mode: 'closed' }});
+            const look = make('style');
+            look.textContent = `b{{position:absolute;padding:0 5px;border-radius:3px;background:#{gold:06x};
+                color:#{text:06x};font:700 12px/17px ui-rounded,-apple-system,sans-serif;text-transform:uppercase;
+                white-space:nowrap;box-shadow:0 0 0 1px #fff,0 1px 4px #0006}}b.off{{display:none}}`;
+            inside.append(look);
+            const links = self[Symbol.for('lens links')] ?? [];
+            const shown = letters.map(([code, ix]) => {{
+                const letter = make('b');
+                letter.textContent = code;
+                inside.append(letter);
+                return [code, letter, links[ix]];
+            }});
+            // The page can still move, such as when an image arrives. A letter must never be on
+            // another link than its own.
+            const move = () => {{
+                for (const [, letter, link] of shown) {{
+                    const at = link && place(link);
+                    letter.style.visibility = at ? '' : 'hidden';
+                    if (!at) continue;
+                    const right = scrollX + innerWidth - 40;
+                    letter.style.left = Math.min(Math.max(at[0] - 12, scrollX + 2), right) + 'px';
+                    letter.style.top = Math.max(at[1] - 14, scrollY + 2) + 'px';
+                }}
+            }};
+            move();
+            get(document, 'documentElement').append(host);
+            host.showPopover();
+            self[kept] = {{ host, shown, moving: setInterval(move, 50) }};
+        }})()"
+    )
+}
+
+/// Leaves only the letters that can still be meant after these. Takes nothing but plain letters.
+pub fn dim_letters(typed: &str) -> String {
+    format!(
+        "for (const [code, letter] of self[Symbol.for('lens letters')]?.shown ?? []) {{
+            letter.className = code.startsWith('{typed}') ? '' : 'off';
+        }}"
+    )
+}
+
+/// Where the page is, how far it can go, and whether some of it is selected.
+pub fn position() -> String {
+    format!(
+        "(() => {{ {OURS}
+            const end = get(document, 'documentElement').scrollHeight - innerHeight;
+            const selected = [self, ...all(document, 'iframe').map(it => it.contentWindow)]
+                .some(it => String(it?.getSelection() ?? ''));
+            return scrollY + ' ' + end + ' ' + selected;
+        }})()"
+    )
 }
 
 /// Unfolds all messages, or folds all but the newest if they are unfolded.
@@ -461,6 +675,31 @@ pub fn in_conversation(script: &str) -> String {
     )
 }
 
+/// Renames the tags that act as soon as they are read: `<link>`, which can have WebKit connect to a
+/// server, and `<meta http-equiv>`, which can load another page. The other layers stop both too,
+/// except that WebKit goes around the proxy for addresses of this Mac. `<basefont>` can be in the
+/// same places and does nothing.
+fn without_actions(html: &str) -> String {
+    // The same length, so places in one are places in the other.
+    let lower = html.to_ascii_lowercase();
+    let mut kept = String::with_capacity(html.len());
+    let mut at = 0;
+    for (start, _) in lower.match_indices('<') {
+        let rest = &lower[start..];
+        // Too much rather than too little: up to the next one, wherever this one ends.
+        let acts = |rest: &str| {
+            let end = rest.find("<meta").unwrap_or(rest.len());
+            rest[..end].contains("http-equiv")
+        };
+        if rest.starts_with("<link") || rest.strip_prefix("<meta").is_some_and(acts) {
+            kept += &html[at..start];
+            kept += "<basefont";
+            at = start + "<link".len();
+        }
+    }
+    kept + &html[at..]
+}
+
 /// Sender HTML as it came, after defaults for mail that brings no style of its own.
 /// `:where` lets any rule of the sender's win.
 pub fn html_page(html: &str) -> String {
@@ -486,22 +725,112 @@ impl LoadLog {
     }
 }
 
+/// Knows which page the app asked for. WebKit may load that one and nothing else.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<Mutex<Asked>>);
+
+#[derive(Default)]
+struct Asked {
+    url: String,
+    at: Option<Instant>,
+    /// The page of a conversation, once it is there. It names the messages in its frames.
+    frames: Option<String>,
+    /// The user wants to see the images from the web.
+    images: bool,
+}
+
+/// WebKit asks right after the app does.
+const LOADING: Duration = Duration::from_secs(1);
+
+impl Gate {
+    /// Only this page from now on. Returns its address.
+    pub fn open(&self, page: &Page) -> String {
+        let url = page.url();
+        let (Page::Message { images, .. } | Page::Conversation { images, .. }) = page;
+        *self.0.lock().unwrap() = Asked {
+            url: url.clone(),
+            at: Some(Instant::now()),
+            frames: None,
+            images: *images,
+        };
+        url
+    }
+
+    /// Lets the messages in this page load too, if it is the one that the app asked for.
+    fn serves(&self, page: &Page, html: &str) {
+        let mut asked = self.0.lock().unwrap();
+        if matches!(page, Page::Conversation { .. }) && page.url() == asked.url {
+            asked.frames = Some(html.into());
+        }
+    }
+
+    /// The user asked for them while the page was already here.
+    pub fn allow_images(&self) {
+        self.0.lock().unwrap().images = true;
+    }
+
+    fn allows_images(&self) -> bool {
+        self.0.lock().unwrap().images
+    }
+
+    fn lets(&self, url: &str) -> bool {
+        let asked = self.0.lock().unwrap();
+        let (page, place) = match url.split_once('#') {
+            Some((page, _)) => (page, true),
+            None => (url, false),
+        };
+        if page == asked.url {
+            // Not later: a message can ask to be loaded again, over and over.
+            return place || asked.at.is_some_and(|at| at.elapsed() < LOADING);
+        }
+        let page = page.strip_prefix(URL_PREFIX).and_then(Page::parse);
+        let (Some(Page::Message { key, images }), Some(frames)) = (page, &asked.frames) else {
+            return false;
+        };
+        // A frame cannot be told from the page here, but only our own page has any, and what is in
+        // them cannot navigate by itself.
+        let is_in = |images| {
+            let key = key.clone();
+            frames.contains(&frame_source(&Page::Message { key, images }))
+        };
+        (!images || asked.images) && (is_in(true) || is_in(false))
+    }
+}
+
 /// Control run for the blocking test: turns all protections off so the fixture can prove
 /// it would phone home. Never available in release builds.
 pub fn unsafe_control() -> bool {
     cfg!(debug_assertions) && std::env::var_os("MAIL_UNSAFE_CONTROL").is_some()
 }
 
+fn show_image(responder: wry::RequestAsyncResponder) -> impl FnOnce(Option<Image>) + Send {
+    move |image| {
+        let status = if image.is_some() { 200 } else { 404 };
+        let (kind, bytes) = image.map_or_else(Default::default, |it| (it.kind, it.bytes));
+        let response = Response::builder()
+            .status(status)
+            .header("Content-Type", kind)
+            .body(bytes);
+        // A server can send a kind that is no valid header.
+        responder.respond(response.unwrap_or_default());
+    }
+}
+
 pub fn build(
-    pages: Pages,
+    Sources {
+        pages,
+        pictures,
+        images,
+    }: Sources,
     log: Rc<RefCell<LoadLog>>,
-    images: Arc<Images>,
+    gate: Gate,
     loaded: impl Fn(bool) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> wry::Result<WebView> {
     let unprotected = unsafe_control();
 
+    let may_load = gate.clone();
     let mut builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_devtools(false)
@@ -510,38 +839,45 @@ pub fn build(
         .with_background_color((255, 255, 255, 255))
         .with_asynchronous_custom_protocol("mail".into(), move |_, request, responder| {
             let key = request.uri().path().trim_start_matches('/');
-            if let Some(address) = image_address(key) {
-                images.get(address, move |image| {
-                    let status = if image.is_some() { 200 } else { 404 };
-                    let (kind, bytes) =
-                        image.map_or_else(Default::default, |it| (it.kind, it.bytes));
-                    let response = Response::builder()
-                        .status(status)
-                        .header("Content-Type", kind)
-                        .body(bytes);
-                    // A server can send a kind that is no valid header.
-                    responder.respond(response.unwrap_or_default());
-                });
+            if key.starts_with(IMAGE_PATH) {
+                let show = show_image(responder);
+                match image_address(key).filter(|_| may_load.allows_images()) {
+                    Some(address) => images.get(address, show),
+                    None => show(None),
+                }
+                return;
+            }
+            if let Some(path) = key.strip_prefix(PICTURE_PATH) {
+                let show = show_image(responder);
+                match path.split_once('/') {
+                    Some((key, part)) => pictures(key, part, Box::new(show)),
+                    None => show(None),
+                }
                 return;
             }
             let page = Page::parse(key);
             let csp = match page {
                 Some(Page::Conversation { .. }) => CONVERSATION_CSP.into(),
-                Some(Page::Message { images: true, .. }) => CSP.replace("img-src data:", IMAGES),
-                _ => CSP.into(),
+                Some(Page::Message { ref key, images }) => message_csp(key, images),
+                None => CSP.into(),
             };
             let html = page.as_ref().and_then(|page| pages(page));
-            let (status, body) = match html {
-                Some(html) if matches!(page, Some(Page::Message { images: true, .. })) => {
-                    (200, with_images(&html))
+            if let (Some(page), Some(html)) = (&page, &html) {
+                may_load.serves(page, html);
+            }
+            let (status, body) = match (html, &page) {
+                (Some(html), Some(Page::Message { images, .. })) if !unprotected => {
+                    let html = without_actions(&html);
+                    (200, if *images { with_images(&html) } else { html })
                 }
-                Some(html) => (200, html),
-                None => (404, String::new()),
+                (Some(html), _) => (200, html),
+                (None, _) => (404, String::new()),
             };
             let mut response = Response::builder()
                 .status(status)
                 .header("Content-Type", "text/html; charset=utf-8")
-                .header("Referrer-Policy", "no-referrer");
+                .header("Referrer-Policy", "no-referrer")
+                .header("X-DNS-Prefetch-Control", "off");
             if !unprotected {
                 response = response.header("Content-Security-Policy", csp);
             }
@@ -562,6 +898,12 @@ pub fn build(
             loaded(matches!(event, PageLoadEvent::Finished));
         });
 
+    #[cfg(target_os = "macos")]
+    {
+        // Pressing a link hard would load its page, outside this view and its proxy.
+        builder = wry::WebViewBuilderExtDarwin::with_allow_link_preview(builder, false);
+    }
+
     if !unprotected {
         builder = builder
             .with_javascript_disabled()
@@ -570,8 +912,8 @@ pub fn build(
                 host: "127.0.0.1".into(),
                 port: "9".into(),
             }))
-            .with_navigation_handler(|url| {
-                let allowed = url.starts_with(URL_PREFIX);
+            .with_navigation_handler(move |url| {
+                let allowed = gate.lets(&url);
                 if !allowed {
                     eprintln!("blocked navigation: {url}");
                 }
@@ -592,7 +934,7 @@ pub fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::{image_address, web_images, with_images};
+    use super::*;
 
     #[test]
     fn finds_images() {
@@ -631,5 +973,131 @@ mod tests {
         assert_eq!(image_address(path).unwrap(), "https://é.example/a");
         assert!(shown.ends_with("data-srcset=\"x 2x\">!"));
         assert_eq!(image_address("image/zz"), None);
+    }
+
+    #[test]
+    fn pictures_come_from_the_same_message() {
+        let file = |part: &str, name: &str| File {
+            part: part.into(),
+            shown_as: Some(name.into()),
+            ..File::default()
+        };
+        let files = [file("0.1", "logo"), file("2", "photo")];
+        assert_eq!(
+            with_pictures(
+                "<img src=cid:photo><img src='cid:logo'>cid:<img src=cid:x>",
+                "a1",
+                &files
+            ),
+            "<img src=mail://message/picture/a1/2><img src='mail://message/picture/a1/0.1'>cid:<img src=cid:x>"
+        );
+        let csp = message_csp("a1", false);
+        assert!(
+            csp.contains("img-src data: mail://message/picture/a1/;"),
+            "{csp}"
+        );
+        assert!(message_csp("a1", true).contains("/a1/ mail://message/image/;"));
+        for strange in ["", "a b", "a;script-src *", "../a"] {
+            assert!(
+                message_csp(strange, false).contains("img-src data:;"),
+                "{strange}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_page_that_was_asked_for_loads() {
+        let gate = Gate::default();
+        let part = |key: &str, images| Page::Message {
+            key: key.into(),
+            images,
+        };
+        let image = "mail://message/image/68747470733a2f2f612e6578616d706c652f";
+        assert!(!gate.lets(&part("1", false).url()));
+        let url = gate.open(&part("1", false));
+        assert!(gate.lets(&url) && gate.lets(&format!("{url}#place")));
+        assert!(!gate.allows_images());
+        let conversation = Page::Conversation {
+            key: "1".into(),
+            unfold_from: 0,
+            images: true,
+        };
+        for other in [
+            part("1", true).url(),
+            part("2", false).url(),
+            conversation.url(),
+            image.into(),
+            "https://a.example/".into(),
+            "about:blank".into(),
+            "about:srcdoc".into(),
+            "file:///etc/passwd".into(),
+            "javascript:1".into(),
+        ] {
+            assert!(!gate.lets(&other), "{other}");
+        }
+        // Later the same address can only be the message loading itself again.
+        gate.0.lock().unwrap().at = None;
+        assert!(!gate.lets(&url) && gate.lets(&format!("{url}#place")));
+
+        let conversation = Page::Conversation {
+            key: "1".into(),
+            unfold_from: 0,
+            images: false,
+        };
+        let url = gate.open(&conversation);
+        assert!(gate.lets(&url) && !gate.lets(&part("2", false).url()));
+        let shown = |key: &str| Shown {
+            key: key.into(),
+            sender: String::new(),
+            about: String::new(),
+            files: String::new(),
+            snippet: String::new(),
+            time: String::new(),
+            full_time: String::new(),
+            body: Body::Html,
+        };
+        let html = conversation_page(&[shown("1"), shown("2")], 0, false);
+        gate.serves(&part("2", false), &html);
+        assert!(!gate.lets(&part("2", false).url()));
+        gate.serves(&conversation, &html);
+        assert!(gate.lets(&part("2", false).url()) && gate.lets(&part("1", false).url()));
+        // What a link in one of them could name.
+        for other in ["3", "relative", "", "2\""] {
+            assert!(!gate.lets(&part(other, false).url()), "{other}");
+        }
+        assert!(!gate.lets(&part("2", true).url()) && !gate.lets(image));
+        gate.allow_images();
+        assert!(gate.lets(&part("2", true).url()) && !gate.lets(image));
+        gate.open(&part("1", false));
+        assert!(!gate.allows_images());
+    }
+
+    #[test]
+    fn nothing_acts_when_it_is_read() {
+        let html = "<!doctype html><META name=viewport><meta name=\"color-scheme\" content=dark>\
+            <LINK rel=preconnect href=//a.example>\
+            <meta content='1;>url=//a.example' HTTP-Equiv=refresh><p>é &lt;link</p>";
+        assert_eq!(
+            without_actions(html),
+            "<!doctype html><META name=viewport><meta name=\"color-scheme\" content=dark>\
+            <basefont rel=preconnect href=//a.example>\
+            <basefont content='1;>url=//a.example' HTTP-Equiv=refresh><p>é &lt;link</p>"
+        );
+    }
+
+    #[test]
+    fn plain_text_has_links() {
+        let link = |address: &str| format!("<a href=\"{address}\">{address}</a>");
+        assert_eq!(
+            with_links("See https://a.example/x?a=1&b=\"2, (http://b.example/a_(c)). <b>"),
+            format!(
+                "See {}&quot;2, ({}). &lt;b>",
+                link("https://a.example/x?a=1&amp;b="),
+                link("http://b.example/a_(c)")
+            )
+        );
+        for text in ["https://", "a.example javascript:alert(1)", "file:///x"] {
+            assert_eq!(with_links(text), text);
+        }
     }
 }

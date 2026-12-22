@@ -13,8 +13,8 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
-> **Early days.** Lens reads and searches mail, and archives, stars, labels, trashes and reports it
-> as spam. It cannot open links or reply yet. See the [roadmap](ROADMAP.md).
+> **Early days.** Lens reads and searches mail, opens links and attached files, and archives, stars,
+> labels, trashes and reports it as spam. It cannot reply yet. See the [roadmap](ROADMAP.md).
 
 ## Run
 
@@ -55,7 +55,9 @@ that. So you make a sign-in client in your own Google Cloud project:
    (`quillbox-mac` is left over from an earlier name.)
 
 Mail is stored in `~/Library/Application Support/mail-client`. Signing out in Lens deletes it,
-together with changes that have not reached Gmail by then.
+together with changes that have not reached Gmail by then. Attached files stay at Gmail until you ask
+for one. Files you only looked at or opened are deleted at the next start, and files you saved are
+yours.
 
 ## Layout
 
@@ -74,6 +76,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+`MAIL_DEMO=1 MAIL_SELFTEST=blocking MAIL_PROBE_ORIGIN=http://127.0.0.1:PORT cargo run -p app` opens a
+hostile message, presses everything in it and quits. A server of yours on that port sees what got out:
+nothing but four images, and only in the second half, which allows them. WebKit does not use its
+blocked proxy for addresses of this Mac, so pressing links also makes a few empty connections there.
 
 `.github/workflows/ci.yml` runs them on every push. `site-deploy.yml` deploys `site/` from `main` once
 the repository has the variables `CLOUDFLARE_CI_ENABLED=true` and `CLOUDFLARE_ACCOUNT_ID`, and the

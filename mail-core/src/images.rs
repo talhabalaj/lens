@@ -5,7 +5,7 @@
 use std::{
     net::{IpAddr, Ipv6Addr},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,6 +20,8 @@ use ureq::{
     },
 };
 
+use crate::pool::Pool;
+
 const AT_ONCE: usize = 8;
 const LARGEST: u64 = 20_000_000;
 /// The oldest images go when the folder is larger than this at the start.
@@ -30,17 +32,47 @@ pub struct Image {
     pub bytes: Vec<u8>,
 }
 
-type Answer = Box<dyn FnOnce(Option<Image>) + Send>;
+/// Images that were shown before, in a folder.
+#[derive(Clone)]
+pub struct Kept(PathBuf);
+
+impl Kept {
+    fn file(&self, name: &str) -> PathBuf {
+        let name = Sha256::digest(name);
+        let name: String = name.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.0.join(name)
+    }
+
+    pub fn find(&self, name: &str) -> Option<Image> {
+        let kept = std::fs::read(self.file(name)).ok()?;
+        let end = kept.iter().position(|&byte| byte == b'\n')?;
+        Some(Image {
+            kind: String::from_utf8_lossy(&kept[..end]).into(),
+            bytes: kept[end + 1..].to_vec(),
+        })
+    }
+
+    /// Without room on the disk nothing is kept, and the image can still be shown.
+    pub fn add(&self, name: &str, image: &Image) {
+        let file = self.file(name);
+        // Two threads may write the same image, so each writes a file of its own first.
+        let part = file.with_extension(format!("{:?}", std::thread::current().id()));
+        let kept = [image.kind.as_bytes(), b"\n", &image.bytes].concat();
+        let _ = std::fs::create_dir_all(&self.0)
+            .and_then(|()| std::fs::write(&part, kept))
+            .and_then(|()| std::fs::rename(&part, &file));
+    }
+}
 
 /// Its threads end when this is dropped.
-pub struct Images(Arc<Shared>);
+pub struct Images {
+    shared: Arc<Shared>,
+    pool: Pool,
+}
 
 struct Shared {
-    folder: PathBuf,
+    kept: Kept,
     agent: Agent,
-    /// The last one is next: it is for the message that is open now.
-    waiting: Mutex<Vec<(String, Answer)>>,
-    added: Condvar,
 }
 
 impl Images {
@@ -53,81 +85,38 @@ impl Images {
             .user_agent("Mozilla/5.0")
             .build();
         let shared = Arc::new(Shared {
-            folder,
+            kept: Kept(folder.clone()),
             agent: Agent::with_parts(config, DefaultConnector::default(), Outside { anywhere }),
-            waiting: Default::default(),
-            added: Condvar::new(),
         });
-        for ix in 0..AT_ONCE {
-            let shared = Arc::downgrade(&shared);
-            std::thread::Builder::new()
-                .name("mail-image".into())
-                .spawn(move || {
-                    if ix == 0
-                        && let Some(shared) = shared.upgrade()
-                    {
-                        let _ = prune(&shared.folder, ROOM);
-                    }
-                    work(&shared);
-                })
-                .expect("the system can start threads");
-        }
-        Self(shared)
+        let pool = Pool::new("mail-image", AT_ONCE);
+        pool.run(move || drop(prune(&folder, ROOM)));
+        Self { shared, pool }
     }
 
     /// Answers from another thread, with nothing if there is no such image.
     pub fn get(&self, url: String, answer: impl FnOnce(Option<Image>) + Send + 'static) {
-        self.0.waiting.lock().unwrap().push((url, Box::new(answer)));
-        self.0.added.notify_one();
+        let shared = self.shared.clone();
+        self.pool.run(move || answer(shared.get(&url)));
+    }
+
+    /// Where the images are, for others that also have some to keep.
+    pub(crate) fn kept(&self) -> Kept {
+        self.shared.kept.clone()
     }
 
     /// Forgets all images.
     pub fn clear(&self) {
-        let _ = prune(&self.0.folder, 0);
-    }
-}
-
-fn work(shared: &Weak<Shared>) {
-    while let Some(shared) = shared.upgrade() {
-        let waiting = shared.waiting.lock().unwrap();
-        // Looks up now and then to see whether the app still wants images.
-        let (mut waiting, _) = shared
-            .added
-            .wait_timeout_while(waiting, Duration::from_secs(5), |waiting| {
-                waiting.is_empty()
-            })
-            .unwrap();
-        let next = waiting.pop();
-        drop(waiting);
-        if let Some((url, answer)) = next {
-            answer(shared.get(&url));
-        }
+        let _ = prune(&self.shared.kept.0, 0);
     }
 }
 
 impl Shared {
     fn get(&self, url: &str) -> Option<Image> {
-        let name: String = Sha256::digest(url)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let file = self.folder.join(name);
-        if let Ok(kept) = std::fs::read(&file)
-            && let Some(end) = kept.iter().position(|&byte| byte == b'\n')
-        {
-            return Some(Image {
-                kind: String::from_utf8_lossy(&kept[..end]).into(),
-                bytes: kept[end + 1..].to_vec(),
-            });
+        if let Some(image) = self.kept.find(url) {
+            return Some(image);
         }
         let image = self.download(url)?;
-        // Without room on the disk it can still be shown. Two threads may write the same image,
-        // so each writes a file of its own first.
-        let part = file.with_extension(format!("{:?}", std::thread::current().id()));
-        let kept = [image.kind.as_bytes(), b"\n", &image.bytes].concat();
-        let _ = std::fs::create_dir_all(&self.folder)
-            .and_then(|()| std::fs::write(&part, kept))
-            .and_then(|()| std::fs::rename(&part, &file));
+        self.kept.add(url, &image);
         Some(image)
     }
 
@@ -233,7 +222,7 @@ mod tests {
     use std::{
         io::{Read as _, Write as _},
         net::TcpListener,
-        sync::mpsc::channel,
+        sync::{Mutex, mpsc::channel},
     };
 
     use super::*;

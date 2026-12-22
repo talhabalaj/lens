@@ -2,7 +2,7 @@
 
 Written 22 December 2026. What is missing, and in which order to build it.
 
-**In short:** Lens is a fast, private way to read, search and clear the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot open a link or reply. Milestones 1 to 3 fix exactly that. Everything after them makes it better than the tab.
+**In short:** Lens is a fast, private way to read, search and clear the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot reply. Milestone 3 fixes that. Everything after it makes it better than the tab.
 
 Sizes compare the work with each other: **S** is one contained change, **M** touches several parts, **L** is a new subsystem.
 
@@ -16,6 +16,8 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Changes made offline: kept on disk, shown at once, sent when Gmail can be reached
 - Search on `/`: the mail on this Mac while typing, then the rest from Gmail, with Gmail's operators
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
+- Links open in the browser, on a click or by typing the letter that V puts on them. The real address shows on hover, and nothing opens by itself
+- Pictures that come with a message show without asking, and attached files can be looked at, opened and saved (D), with a warning before programs and web pages
 - Notifications, light and dark, layouts from 375 px up, a command list on Cmd K
 
 ## What is missing
@@ -24,12 +26,12 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 
 | Feature | Gmail | Mimestream | Superhuman | Lens | Milestone |
 |---|---|---|---|---|---|
-| Open links | Yes | Yes | Yes | **No, all blocked** | 1 |
+| Open links | Yes | Yes | Yes | Yes | Done |
 | Archive, star, unread, label | Yes | Yes | ? | Yes | Done |
 | Trash, spam | Yes | Yes | ? | Yes | Done |
-| Pictures attached inside a message | Yes | ? | ? | No | 1 |
-| Open and save attachments | Yes | Yes | ? | Names only | 1 |
-| Search | Yes | Yes | ? | Yes | 2 |
+| Pictures attached inside a message | Yes | ? | ? | Yes | Done |
+| Open and save attachments | Yes | Yes | ? | Yes, no dragging out | Done |
+| Search | Yes | Yes | ? | Yes | Done |
 | Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Inbox only | 2 |
 | Mail older than the newest 200 per tab | Yes | Yes | ? | No | 2 |
 | Reply, reply all, forward, compose | Yes | Yes | Yes | No | 3 |
@@ -55,14 +57,15 @@ Most HTML mail uses images from the web and mentions "unsubscribe"; few messages
 
 | Item | Size | Notes |
 |---|---|---|
-| Open links in the browser | S | Only on a real click. Automatic redirects stay blocked. Show the address on hover. |
-| Links by keyboard | S | A key puts a letter on every visible link. Without it, reading still needs a mouse. |
+| Open links in the browser | S | **Done.** Only on a real click. Automatic redirects stay blocked. Shows the address on hover. |
+| Links by keyboard | S | **Done.** V puts a letter on every visible link. |
 | Queue of changes | M | **Done.** Stored on disk, applied at once in the interface, sent when online. |
 | Archive, star, unread, label | M | **Done.** Per conversation, with undo. |
 | Trash and spam | S | **Done.** Gmail never deletes at once with our permission, so undo always works. |
 | Create a label | S | **Done.** From the label list, by typing its name. |
-| Pictures inside messages | S | They come from Gmail, so they show without asking. |
-| Open and save attachments | M | Quick Look, save, drag out. Warn before opening programs. |
+| Pictures inside messages | S | **Done.** They come from Gmail, so they show without asking. |
+| Open and save attachments | M | **Done.** Quick Look, open, save. Warns before opening programs. |
+| Drag attachments out | S | |
 
 No new sign-in is needed: the app already asked for `gmail.modify`, which covers changing **and sending** mail.
 

@@ -1256,6 +1256,7 @@ mod tests {
                 files: vec![crate::File {
                     name: "plan.pdf".into(),
                     bytes: 1,
+                    ..Default::default()
                 }],
                 ..Default::default()
             }])
@@ -1609,7 +1610,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         drop(Store::open(&path).unwrap());
         std::fs::remove_dir_all(folder).unwrap();
     }

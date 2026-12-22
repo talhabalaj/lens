@@ -13,7 +13,7 @@ mod fake;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fake::{Fake, Line, message};
+use fake::{Fake, Line, attach, message};
 
 type Sample = (
     &'static str,
@@ -123,6 +123,28 @@ fn conversations(now: i64) -> Vec<serde_json::Value> {
         old["threadId"] = format!("tax{}", ix / 2).into();
         found.push(old);
     }
+    let mut files = message(
+        "files",
+        now - hour / 2,
+        "Anna Lind <anna@studio.example>",
+        "Scope and a picture",
+        &["INBOX", "UNREAD"],
+        Some(
+            "<div style='padding:20px'><h2>Scope</h2><p>The picture comes with the message.</p>\
+             <img src='cid:icon@studio.example' width=96 alt='[missing]'>\
+             <p>It is also <a href='https://studio.example/scope?from=mail'>on the web</a>, or \
+             <a href='mailto:anna@studio.example?subject=Scope'>write to me</a>.</p></div>",
+        ),
+        "The scope is attached.",
+    );
+    let icon = include_bytes!("../../app/macos/icon.png");
+    let pdf = include_bytes!("../../app/fixtures/sample.pdf");
+    let script = b"#!/bin/sh\n";
+    let id = Some("icon@studio.example");
+    attach(&mut files, "icon.png", "image/png", id, icon);
+    attach(&mut files, "Scope.pdf", "application/pdf", None, pdf);
+    attach(&mut files, "../install.command", "text/plain", None, script);
+    found.push(files);
     found
 }
 

@@ -1,4 +1,4 @@
-//! The two things the app needs from macOS that GPUI does not offer. Elsewhere they do nothing.
+//! What the app needs from macOS that GPUI does not offer. Elsewhere it does nothing.
 
 /// Where macOS lets people allow this app's notifications.
 pub const NOTIFICATION_SETTINGS: &str =
@@ -31,29 +31,93 @@ pub fn ask_if_notifications_are_off(answer: impl Fn(bool) + Send + 'static) {
 #[cfg(not(target_os = "macos"))]
 pub fn ask_if_notifications_are_off(_: impl Fn(bool) + Send + 'static) {}
 
-/// Calls `moved` on every scroll, key press and click in the app, before anything reacts to it. The
-/// page takes these for itself, so GPUI never sees them.
-#[cfg(target_os = "macos")]
-pub fn watch_scrolling(moved: impl Fn() + 'static) {
-    use block2::RcBlock;
-    use objc2_app_kit::{NSEvent, NSEventMask};
+/// What the mouse did with the page, in points from its top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    /// It is here now, or no longer over the page.
+    Over(Option<(f32, f32)>),
+    /// Pressed and let go in the same place.
+    Click(f32, f32),
+    /// The page moved under it.
+    Scroll(Option<(f32, f32)>),
+}
 
+/// Calls `heard` on every scroll, key press and use of the mouse in the app, before anything reacts
+/// to it. The page takes these for itself, so GPUI never sees them.
+#[cfg(target_os = "macos")]
+pub fn watch_input(heard: impl Fn(Option<Pointer>) + 'static) {
+    use std::cell::Cell;
+
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+
+    /// How far a hand may move during a click. Farther is a selection.
+    const STEADY: f32 = 4.;
+
+    let pressed = Cell::new(None);
     let handler = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
         // SAFETY: AppKit passes an event that lives through this call.
-        take_keyboard(unsafe { event.as_ref() });
-        moved();
+        let it = unsafe { event.as_ref() };
+        take_keyboard(it);
+        let kind = it.r#type();
+        match kind {
+            NSEventType::LeftMouseDown => {
+                // With Control it opens a menu, and the second click of two selects a word.
+                let plain = it.clickCount() == 1
+                    && !it.modifierFlags().contains(NSEventModifierFlags::Control);
+                pressed.set(place_in_page(it).filter(|_| plain));
+            }
+            NSEventType::LeftMouseUp => {
+                let down: Option<(f32, f32)> = pressed.take();
+                let click = down.zip(place_in_page(it)).filter(|(down, up)| {
+                    (down.0 - up.0).abs() < STEADY && (down.1 - up.1).abs() < STEADY
+                });
+                heard(click.map(|(_, (x, y))| Pointer::Click(x, y)));
+            }
+            NSEventType::ScrollWheel => heard(Some(Pointer::Scroll(place_in_page(it)))),
+            NSEventType::KeyDown => heard(None),
+            _ => heard(Some(Pointer::Over(place_in_page(it)))),
+        }
         event.as_ptr()
     });
     // SAFETY: the handler returns the event it was given. Called on the main thread, where
     // AppKit also calls the handler.
     let monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::ScrollWheel | NSEventMask::KeyDown | NSEventMask::LeftMouseUp,
+            NSEventMask::ScrollWheel
+                | NSEventMask::KeyDown
+                | NSEventMask::LeftMouseDown
+                | NSEventMask::LeftMouseUp
+                | NSEventMask::MouseMoved
+                | NSEventMask::MouseExited,
             &handler,
         )
     };
     // It stays for as long as the app runs.
     std::mem::forget(monitor);
+}
+
+/// Where in the page a mouse event is, unless something else is there.
+#[cfg(target_os = "macos")]
+fn place_in_page(event: &objc2_app_kit::NSEvent) -> Option<(f32, f32)> {
+    use objc2::{
+        MainThreadMarker,
+        runtime::{AnyClass, NSObjectProtocol},
+    };
+
+    let window = event.window(MainThreadMarker::new()?)?;
+    let at = event.locationInWindow();
+    let page = AnyClass::get(c"WKWebView")?;
+    let mut view = window.contentView()?.hitTest(at)?;
+    while !view.isKindOfClass(page) {
+        // SAFETY: the views are in a window, which keeps them.
+        view = unsafe { view.superview() }?;
+    }
+    let at = view.convertPoint_fromView(at, None);
+    let bounds = view.bounds();
+    let inside = at.x >= 0. && at.y >= 0. && at.x < bounds.size.width && at.y < bounds.size.height;
+    // WebKit's view counts from the top, like pages do.
+    (inside && view.isFlipped()).then_some((at.x as f32, at.y as f32))
 }
 
 /// The page has the keyboard after a click, but only copies with it. All other keys are ours.
@@ -94,4 +158,72 @@ fn take_keyboard(event: &objc2_app_kit::NSEvent) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn watch_scrolling(_: impl Fn() + 'static) {}
+pub fn watch_input(_: impl Fn(Option<Pointer>) + 'static) {}
+
+/// Shows a file in Quick Look, which runs nothing in it.
+#[cfg(target_os = "macos")]
+pub fn quick_look(path: &std::path::Path, _: &gpui_kit::App) {
+    use std::cell::RefCell;
+
+    use objc2::{
+        DefinedClass as _, MainThreadMarker, MainThreadOnly as _, define_class, msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject, NSObject},
+    };
+    use objc2_foundation::{NSInteger, NSObjectProtocol, NSString, NSURL};
+
+    #[link(name = "Quartz", kind = "framework")]
+    unsafe extern "C" {}
+
+    // The panel asks this what to show.
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        #[ivars = Retained<NSURL>]
+        struct Shown;
+
+        unsafe impl NSObjectProtocol for Shown {}
+
+        impl Shown {
+            #[unsafe(method(numberOfPreviewItemsInPreviewPanel:))]
+            fn count(&self, _panel: &AnyObject) -> NSInteger {
+                1
+            }
+
+            #[unsafe(method_id(previewPanel:previewItemAtIndex:))]
+            fn item(&self, _panel: &AnyObject, _ix: NSInteger) -> Retained<NSURL> {
+                self.ivars().clone()
+            }
+        }
+    );
+
+    thread_local! {
+        /// The panel does not keep it.
+        static SHOWN: RefCell<Option<Retained<Shown>>> = const { RefCell::new(None) };
+    }
+
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(class) = AnyClass::get(c"QLPreviewPanel") else {
+        return;
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let shown = Shown::alloc(main).set_ivars(url);
+    // SAFETY: the messages and their types are the ones that QLPreviewPanel documents. It is used
+    // on the main thread, and what it shows outlives its use of it.
+    unsafe {
+        let shown: Retained<Shown> = msg_send![super(shown), init];
+        let panel: Option<Retained<AnyObject>> = msg_send![class, sharedPreviewPanel];
+        let Some(panel) = panel else { return };
+        let () = msg_send![&panel, setDataSource: &*shown];
+        SHOWN.set(Some(shown));
+        let () = msg_send![&panel, reloadData];
+        let () = msg_send![&panel, makeKeyAndOrderFront: None::<&AnyObject>];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn quick_look(path: &std::path::Path, cx: &gpui_kit::App) {
+    cx.open_with_system(path);
+}

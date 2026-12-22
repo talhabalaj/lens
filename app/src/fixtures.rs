@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use mail_core::{Act, Person, Sample};
+use mail_core::{Act, File, Image, Person, Sample, files::safe_name};
 
 use crate::{
     email_view::{self, Page, Shown},
-    mailbox::{Message, Pages, Part, YOU},
+    mailbox::{self, Message, Pages, Part, YOU},
 };
 
 const MESSAGE_COUNT: usize = 5_000;
@@ -290,6 +290,67 @@ const TEMPLATES: &[Template] = &[
     },
 ];
 
+const PDF: &[u8] = include_bytes!("../fixtures/sample.pdf");
+const PNG: &[u8] = include_bytes!("../macos/icon.png");
+const CALENDAR: &[u8] =
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Lens//Sample//EN\r\nEND:VCALENDAR\r\n";
+
+/// Attached to a fixture: the name, and what the HTML calls it if it shows it.
+type Attachment = (&'static str, Option<&'static str>, &'static [u8]);
+
+fn attached(name: &str) -> &'static [Attachment] {
+    match name {
+        "contract" => &[("Signed copy.pdf", None, PDF)],
+        "notes" => &[
+            ("Scope.pdf", None, PDF),
+            ("Pilot start.ics", None, CALENDAR),
+        ],
+        "design" => &[("Empty state.png", None, PNG)],
+        "hostile" => &[
+            ("badge.png", Some("badge@parcel-desk.example"), PNG),
+            (
+                "../../Library/LaunchAgents/label\u{202e}fdp.command",
+                None,
+                b"#!/bin/sh\n",
+            ),
+            ("Invoice.html", None, b"<p>An invoice.</p>"),
+            ("tracking.xyz", None, b"?"),
+        ],
+        _ => &[],
+    }
+}
+
+/// The files of the message with this key. Only the newest of a conversation has any.
+pub fn files(key: &str) -> Vec<File> {
+    let samples = key.parse().map_or(&[][..], |ix: usize| attached(name(ix)));
+    let samples = samples.iter().enumerate();
+    let file = |(at, (name, shown_as, bytes)): (usize, &Attachment)| File {
+        name: safe_name(name),
+        bytes: bytes.len() as u64,
+        part: at.to_string(),
+        kind: "image/png".into(),
+        shown_as: shown_as.map(Into::into),
+    };
+    samples.map(file).collect()
+}
+
+pub fn file(key: &str, part: &str) -> Vec<u8> {
+    let sample = || attached(name(key.parse().ok()?)).get(part.parse::<usize>().ok()?);
+    sample().map_or(vec![], |(_, _, bytes)| bytes.to_vec())
+}
+
+pub fn picture(key: &str, part: &str) -> Option<Image> {
+    let files = files(key);
+    let file = files
+        .into_iter()
+        .find(|file| file.part == part && file.shown_as.is_some())?;
+    let bytes = self::file(key, part);
+    Some(Image {
+        kind: file.kind,
+        bytes,
+    })
+}
+
 /// Which fixture a message was made from.
 pub fn name(ix: usize) -> &'static str {
     TEMPLATES[template_of(ix)].name
@@ -453,7 +514,15 @@ pub fn pages() -> Pages {
     };
     let message = move |key: &str| {
         Some(match template(key)?.body {
-            Body::Html(html) => html.replace("{{ORIGIN}}", &origin),
+            Body::Html(html) => {
+                let coded = email_view::web_image_url(&format!("{origin}/laundered.png"));
+                let host = origin.split_once("//").map_or(&*origin, |(_, host)| host);
+                let html = html
+                    .replace("{{ORIGIN}}", &origin)
+                    .replace("{{ORIGIN_HOST}}", host)
+                    .replace("{{LAUNDERED}}", &coded);
+                email_view::with_pictures(&html, key, &files(key))
+            }
             Body::Text(text) => email_view::text_page(text),
         })
     };
@@ -468,7 +537,6 @@ pub fn pages() -> Pages {
         };
         let source = template(key)?;
         let shown = |key: String, sender: &str, body, snippet: &str, time: &str| Shown {
-            key,
             sender: sender.into(),
             about: match sender {
                 YOU => format!("me@northlight.example, to {}", source.sender),
@@ -478,11 +546,12 @@ pub fn pages() -> Pages {
                     format!("{name}@northlight.example, to you")
                 }
             },
-            files: String::new(),
+            files: mailbox::describe_files(&files(&key)),
             snippet: snippet.replace('\n', " "),
             time: time.into(),
             full_time: time.into(),
             body,
+            key,
         };
         let earlier = source.earlier.iter().enumerate();
         let mut parts: Vec<_> = earlier

@@ -54,6 +54,10 @@ pub struct State {
     pub changes: Vec<String>,
     /// Refuse to change mail, like for a login without permission.
     pub read_only: bool,
+    /// How often a message was sent whole. Each time its files have other ids, like at Gmail.
+    pub round: usize,
+    /// Ids of files from before this round are forgotten.
+    pub oldest_round: usize,
     /// Refuse to push, like for a login without permission.
     pub no_push: bool,
     challenge: String,
@@ -398,6 +402,23 @@ impl Fake {
                     false => (200, json!({ "messages": found })),
                 }
             }
+            path if path.contains("/attachments/") => {
+                let (message, id) = path.split_once("/attachments/").unwrap();
+                let message = message.trim_start_matches("/messages/");
+                let (part, round) = id.split_once('_').unwrap();
+                let mut messages = state.messages.iter();
+                let found = messages.find(|it| it["id"] == message);
+                let found = found.and_then(|it| {
+                    let parts = it["payload"]["parts"].as_array()?;
+                    parts.iter().find(|it| it["partId"] == part)
+                });
+                match found {
+                    Some(part) if round.parse::<usize>().unwrap() >= state.oldest_round => {
+                        (200, json!({ "data": part["body"]["file"] }))
+                    }
+                    _ => error(404, "notFound"),
+                }
+            }
             path => match path.strip_prefix("/messages/").and_then(|id| {
                 state
                     .messages
@@ -413,6 +434,8 @@ impl Fake {
                         message = without_content(&message);
                     } else if query.contains_key("fields") {
                         message["payload"]["headers"] = json!([]);
+                        state.round += 1;
+                        hide_files(&mut message, state.round);
                     }
                     (200, message)
                 }
@@ -456,6 +479,28 @@ fn without_content(message: &Value) -> Value {
     let headers = message["payload"]["headers"].as_array_mut().unwrap();
     headers.retain(|header| header["name"] != "DKIM-Signature");
     message
+}
+
+/// Gives an id in place of each attached file.
+fn hide_files(message: &mut Value, round: usize) {
+    for part in message["payload"]["parts"].as_array_mut().unwrap() {
+        let id = format!("{}_{round}", part["partId"].as_str().unwrap());
+        let body = part["body"].as_object_mut().unwrap();
+        if body.remove("file").is_some() {
+            body.insert("attachmentId".into(), id.into());
+        }
+    }
+}
+
+/// Attaches a file. With an id, the HTML can show it.
+pub fn attach(message: &mut Value, name: &str, kind: &str, id: Option<&str>, bytes: &[u8]) {
+    let parts = message["payload"]["parts"].as_array_mut().unwrap();
+    let headers = id.map(|id| json!({ "name": "Content-ID", "value": format!("<{id}>") }));
+    parts.push(json!({
+        "partId": parts.len().to_string(), "mimeType": kind, "filename": name,
+        "headers": Vec::from_iter(headers),
+        "body": { "size": bytes.len(), "file": BASE64_URL_SAFE.encode(bytes) },
+    }));
 }
 
 /// Like Gmail, puts mail in its primary tab for reasons that the labels do not show.
@@ -612,11 +657,11 @@ pub fn message(
     html: Option<&str>,
     text: &str,
 ) -> Value {
-    let part = |kind: &str, content: &str| json!({ "mimeType": kind, "filename": "", "body": { "data": BASE64_URL_SAFE.encode(content) } });
-    let mut parts = vec![part("text/plain", text)];
-    parts.extend(html.map(|html| part("text/html", html)));
+    let part = |id: &str, kind: &str, content: &str| json!({ "partId": id, "mimeType": kind, "filename": "", "body": { "data": BASE64_URL_SAFE.encode(content) } });
+    let mut parts = vec![part("0", "text/plain", text)];
+    parts.extend(html.map(|html| part("1", "text/html", html)));
     parts.push(json!({
-        "mimeType": "text/html", "filename": "report.html",
+        "partId": parts.len().to_string(), "mimeType": "text/html", "filename": "report.html",
         "body": { "size": 1_258_291, "data": BASE64_URL_SAFE.encode("ATTACHMENT") },
     }));
     json!({

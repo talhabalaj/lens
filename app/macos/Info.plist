@@ -20,6 +20,8 @@
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>To save the attached files that you choose.</string>
 	<!-- New mail should arrive on time while the window is hidden. -->
 	<key>LSAppNapIsDisabled</key>
 	<true/>

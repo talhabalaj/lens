@@ -11,7 +11,9 @@ use std::{
 };
 
 use crate::{
-    Client, Error, Result, Store, changes,
+    Attachments, Client, Error, Images, Result, Store,
+    attachments::Connection,
+    changes,
     gmail::{self, Endpoints, Gmail},
     oauth::Login,
     search::{self, Ask, Matches},
@@ -185,6 +187,7 @@ pub struct Engine {
     requests: Sender<Request>,
     wanted: Wanted,
     asks: Asks,
+    connection: Connection,
 }
 
 impl Drop for Engine {
@@ -216,12 +219,15 @@ impl Engine {
         let worker_wanted = wanted.clone();
         let asks = Asks::default();
         let worker_asks = asks.clone();
+        let connection = Connection::default();
+        let worker_connection = connection.clone();
         std::thread::Builder::new()
             .name("mail-sync".into())
             .spawn(move || match Store::open(&config.database) {
                 Ok(store) => {
                     let mut worker = Worker::new(config, store, on_event, again, worker_wanted);
                     worker.asks = worker_asks;
+                    worker.connection = worker_connection;
                     worker.run(&inbox)
                 }
                 Err(error) => on_event(Event::Status(Status::Failed(error.to_string()))),
@@ -231,7 +237,13 @@ impl Engine {
             requests,
             wanted,
             asks,
+            connection,
         }
+    }
+
+    /// Downloads attachments with this login, and keeps pictures of messages next to the images.
+    pub fn attachments(&self, images: &Images) -> Attachments {
+        Attachments::new(self.connection.clone(), images.kept())
     }
 
     /// Also restarts a sign-in that is already waiting for the browser.
@@ -300,6 +312,7 @@ struct Worker {
     requests: Sender<Request>,
     wanted: Wanted,
     asks: Asks,
+    connection: Connection,
     watched: Option<Instant>,
     failures: u32,
     /// The same for telling Gmail about changes.
@@ -324,6 +337,7 @@ impl Worker {
             requests,
             wanted,
             asks: Asks::default(),
+            connection: Connection::default(),
             watched: None,
             failures: 0,
             unsent: 0,
@@ -412,6 +426,7 @@ impl Worker {
         );
         *self.wanted.lock().unwrap() = Some(session.wanted.clone());
         *self.asks.lock().unwrap() = Some(session.asks.clone());
+        *self.connection.lock().unwrap() = Some(session.gmail.clone());
         self.session = Some(session);
     }
 
@@ -419,6 +434,7 @@ impl Worker {
         self.session = None;
         *self.wanted.lock().unwrap() = None;
         *self.asks.lock().unwrap() = None;
+        *self.connection.lock().unwrap() = None;
     }
 
     /// Mail stays readable, and signing in again carries on from here.
