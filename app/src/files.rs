@@ -18,7 +18,7 @@ use crate::{
     links::logs_opens,
     mac,
     mailbox::{Attached, describe_size},
-    theme::{Glyph, Layout, Look, Typeset as _, glyph},
+    theme::{Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text, time},
 };
 

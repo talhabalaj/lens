@@ -8,7 +8,7 @@ use crate::{
     command::Command,
     lens::bold,
     mailbox::Message,
-    theme::{Glyph, Layout, Look, Typeset as _, glyph},
+    theme::{Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
 

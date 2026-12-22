@@ -11,7 +11,7 @@ use crate::{
     command::Command,
     lens::{bold, checkbox, unread_dot},
     mailbox::Message,
-    theme::{Layout, Look},
+    theme::{Layout, Look, px},
     tokens::size,
 };
 

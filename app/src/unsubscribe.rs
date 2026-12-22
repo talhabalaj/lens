@@ -11,7 +11,7 @@ use crate::{
     links::Link,
     mailbox::YOU,
     selection::conversations,
-    theme::{Glyph, Layout, Look, Typeset as _, glyph},
+    theme::{Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
 

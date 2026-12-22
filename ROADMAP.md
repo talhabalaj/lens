@@ -21,7 +21,10 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
 - Links open in the browser, on a click or by typing the letter that V puts on them. The real address shows on hover, and nothing opens by itself
 - Pictures that come with a message show without asking, and attached files can be looked at, opened and saved (D), with a warning before programs and web pages
-- Notifications, light and dark, layouts from 375 px up, a command list on Cmd K
+- Light and dark, layouts from 375 px up, a command list on Cmd K and all keys on ?
+- Settings on Cmd ,: appearance, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
+- Notifications for all mail, for Primary or for none, with Archive and Mark as read. They go when the mail is read elsewhere, and mail that is already read gets none
+- A menu bar, the number of unread conversations in Primary on the Dock icon, and a local log of errors and crashes without anything from the mail
 
 ## What is missing
 
@@ -48,7 +51,8 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Mute a conversation | Yes | ? | ? | Yes, while Lens runs | Done |
 | Reusable text (templates, snippets) | Yes | Yes | Yes | No | 4 |
 | Several accounts | Yes | Yes | ? | No | 5 |
-| Settings screen, updates, Dock badge | n/a | ? | ? | No | 5 |
+| Settings screen, Dock badge | n/a | ? | ? | Yes | Done |
+| Updates | n/a | ? | ? | No | 5 |
 | Calendar invitations | Yes | Yes | Yes | No | 6 |
 | Filters, vacation responder | Yes | Yes | ? | No | 6 |
 
@@ -111,19 +115,19 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 | Snippets | S | |
 | Mute | S | **Built, on this Mac only.** `M`; again on a result of `is:muted` to unmute. Gmail's API has no mute, so Lens takes new replies out of the inbox itself. While Lens is closed they stay in the inbox, on your phone too, until it runs again. |
 | Own splits | M | Such as "People" or "GitHub", by sender or label. |
-| Notification actions | S | Archive and reply. |
+| Notification actions | S | **Archive and Mark as read done.** Reply needs milestone 3. |
 
 ### 5. Ready for every day
 *Can be mixed in earlier wherever it starts to hurt.*
 
 | Item | Size | Notes |
 |---|---|---|
-| Settings | M | Images, notifications, keys, appearance, text size. |
+| Settings | M | **Done**, except for choosing your own keys. |
 | Several accounts | L | Touches storage, sync and every list. Get the design right before milestone 3 grows. |
-| VoiceOver and larger text | M | Nothing has been checked yet. |
+| VoiceOver and larger text | M | **Larger text done**, up to 130% for the window and 150% for messages. Settings, commands and keys have names for VoiceOver, but nobody has listened to them. The list of mail and the line have none yet. |
 | Updates and notarization | M | Only needed once others install it. |
-| Menu bar, Dock badge, default mail app | S | |
-| Crash and error log, kept local | S | |
+| Menu bar, Dock badge, default mail app | S | **Done**, but email links only open Lens until it can write. |
+| Crash and error log, kept local | S | **Done.** `lens.log`, at most 128 KB. |
 | Encrypt the database | M | Mail is protected only by the Mac's own disk encryption today. |
 
 ### 6. Later, if wanted
@@ -173,14 +177,17 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 | Cmd U | Unsubscribe | Works |
 | B | Snooze | Free |
 | G then a letter | Go to a place | Free |
-| ? | All keys | Free |
+| ? | All keys | Works |
+| Cmd , | Settings | Works |
 
 Where we differ from Gmail: `Shift X` selects all from one sender, `O` unfolds everything (Gmail: opens), `U` marks unread (Gmail: back to the list), `I` downloads images. Keep these unless they get in the way.
 
 ## Small debts
 
 - The speed of fast J/K was not measured again after conversations, the new font and images.
-- Clicking a notification to open its message was never tested with real mail.
+- Notifications were tested with the stand-in for Gmail, in a signed app and through the call that macOS makes for a click. Nobody has clicked a real one yet, or started Lens with one.
+- With the largest text, a window as narrow as a phone shows fewer keys at the bottom. All of them are on ?.
+- In a conversation, Select All in the Edit menu does not copy the messages. Selecting with the mouse and copying is not checked there.
 - A few conversations further down Primary sit up to 14 places from where Gmail has them.
 - The privacy page must mention sending mail when that arrives.
 - Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.

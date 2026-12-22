@@ -8,7 +8,8 @@
 //! and `forget NAME` deletes a label without telling anyone. `Fieldnotes` can be unsubscribed from
 //! with one click, which this server takes itself at `/unsubscribe` of the next port and prints.
 //! `refuse` and `accept` say what it answers. `Eastside Power` wants a page for that and `Harbour
-//! Climbing` an email.
+//! Climbing` an email. `labels ID INBOX UNREAD` changes a
+//! message as another device would.
 
 #[allow(dead_code)]
 #[path = "../tests/fake/mod.rs"]
@@ -248,6 +249,13 @@ fn main() {
             }
             ("forget", name) => {
                 fake.state().labels.retain(|(_, label)| label != name);
+                continue;
+            }
+            ("labels", change) => {
+                let mut words = change.split(' ');
+                let id = words.next().unwrap_or_default();
+                let labels: Vec<_> = words.collect();
+                fake.state().relabel(id, &labels);
                 continue;
             }
             (line, _) => {

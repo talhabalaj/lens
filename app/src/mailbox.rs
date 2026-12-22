@@ -15,8 +15,9 @@ use mail_core::{
 use crate::{
     Mail,
     email_view::{self, Page},
-    fixtures, notify,
+    fixtures, log, notify,
     search::Finder,
+    settings,
 };
 
 /// A conversation, which is one row of the list. Most have a single message.
@@ -524,18 +525,36 @@ impl Mailbox {
         }
     }
 
-    /// Whether images from the web show without asking.
+    /// The address of the mailbox, if it is known yet.
+    pub fn account(&self) -> String {
+        match self {
+            Self::Live(live) => live.store.lock().unwrap().account(),
+            _ => Ok(None),
+        }
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The conversation that a message is in, and whether the inbox has it.
+    pub fn arrived(&self, message: &str) -> Option<(Message, bool)> {
+        let Self::Live(live) = self else {
+            return None;
+        };
+        let (thread, listed) = {
+            let store = live.store.lock().unwrap();
+            let thread = store.thread_of(message).ok()??;
+            let listed = store.in_inbox(&thread).ok()?;
+            (thread, listed)
+        };
+        Some((self.message(&thread)?, listed))
+    }
+
+    /// Whether images from the web show without asking, by the choice from before the settings.
     pub fn shows_images(&self) -> bool {
         match self {
             Self::Live(live) => live.store.lock().unwrap().shows_images().unwrap_or(false),
             _ => false,
-        }
-    }
-
-    pub fn set_shows_images(&self, shown: bool) {
-        if let Self::Live(live) = self {
-            // If this fails the choice lasts until the app closes.
-            let _ = live.store.lock().unwrap().set_shows_images(shown);
         }
     }
 
@@ -585,17 +604,23 @@ impl Mailbox {
     }
 }
 
+/// The environment asks for sample mail.
+pub fn is_demo() -> bool {
+    let mut names = ["MAIL_DEMO", "MAIL_SELFTEST"].iter();
+    names.any(|name| std::env::var_os(name).is_some())
+}
+
 /// Opens the mailbox the environment asks for, real mail by default.
 pub fn open(cx: &mut Context<Mail>) -> Mailbox {
-    let demo = ["MAIL_DEMO", "MAIL_SELFTEST"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some());
-    if demo {
+    if is_demo() {
         return Mailbox::Demo;
     }
     match open_live(cx) {
         Ok(live) => Mailbox::Live(live),
-        Err(error) => Mailbox::Broken(error.to_string().into()),
+        Err(error) => {
+            log::problem("Lens can't start", &error.to_string());
+            Mailbox::Broken(error.to_string().into())
+        }
     }
 }
 
@@ -607,13 +632,8 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
         None => {
             let home = std::env::home_dir()
                 .ok_or_else(|| mail_core::Error::Other("There is no home folder".into()))?;
-            let data = if cfg!(target_os = "macos") {
-                "Library/Application Support/mail-client/mail.db"
-            } else {
-                ".local/share/mail-client/mail.db"
-            };
             let client = Client::load(&home.join(".config/mail-client/oauth_client.json"))?;
-            Config::new(client, home.join(data))
+            Config::new(client, settings::folder().join("mail.db"))
         }
     };
     let store = Arc::new(Mutex::new(Store::open(&config.database)?));
@@ -636,8 +656,11 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
                 Event::MailChanged => mail.reload(cx),
                 Event::Status(status) => mail.set_status(status, cx),
                 Event::BodiesArrived(bodies) => mail.receive_bodies(&bodies, cx),
-                Event::NewMail(new) => notify::new_mail(&new, cx),
-                Event::Refused(why) => mail.say(why.into(), cx),
+                Event::NewMail(new) => mail.announce(&new, cx),
+                Event::Refused(why) => {
+                    log::note("Gmail did not accept a change");
+                    mail.say(why.into(), cx)
+                }
                 Event::Found { turn, result } => mail.receive_found(turn, result, cx),
                 Event::Indexed { left } => mail.receive_index(left, cx),
             });
@@ -685,6 +708,12 @@ impl Mail {
             return;
         };
         let before = std::mem::replace(&mut live.status, status);
+        match &live.status {
+            Status::Failed(reason) => log::problem("Sync failed", reason),
+            Status::SignedOut { note: Some(note) } => log::problem("Signed out", note),
+            Status::UpToDate => log::solved(),
+            _ => {}
+        }
         let new_day = live.day != today();
         match live.status {
             Status::Syncing { .. } if self.messages.is_empty() && self.search.is_none() => {

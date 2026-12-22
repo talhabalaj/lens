@@ -1,8 +1,120 @@
 //! What the app needs from macOS that GPUI does not offer. Elsewhere it does nothing.
 
 /// Where macOS lets people allow this app's notifications.
-pub const NOTIFICATION_SETTINGS: &str =
-    "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=me.balaj.Lens";
+pub fn notification_settings() -> String {
+    let app = bundle_id().unwrap_or_else(|| "me.balaj.Lens".into());
+    format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={app}")
+}
+
+/// The name macOS knows this app by. `cargo run` has none, and then macOS offers less.
+#[cfg(target_os = "macos")]
+pub fn bundle_id() -> Option<String> {
+    let id = objc2_foundation::NSBundle::mainBundle().bundleIdentifier()?;
+    Some(id.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn bundle_id() -> Option<String> {
+    None
+}
+
+/// Asks macOS for all that Lens needs, which it shows to the user the first time only. A number on
+/// the Dock icon takes the same permission as notifications.
+#[cfg(target_os = "macos")]
+pub fn ask_for_notifications() {
+    use objc2_user_notifications::{UNAuthorizationOptions, UNUserNotificationCenter};
+
+    // The notification center aborts programs that are not in an app bundle.
+    if bundle_id().is_none() {
+        return;
+    }
+    let answer = block2::RcBlock::new(|_, _| {});
+    UNUserNotificationCenter::currentNotificationCenter()
+        .requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert
+                | UNAuthorizationOptions::Sound
+                | UNAuthorizationOptions::Badge,
+            &answer,
+        );
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ask_for_notifications() {}
+
+/// Tells the tags of the notifications that are still in Notification Center, also from an earlier
+/// run.
+#[cfg(target_os = "macos")]
+pub fn ask_for_delivered(answer: impl Fn(Vec<String>) + Send + 'static) {
+    use std::ptr::NonNull;
+
+    use objc2_foundation::NSArray;
+    use objc2_user_notifications::{UNNotification, UNUserNotificationCenter};
+
+    if bundle_id().is_none() {
+        return;
+    }
+    let answer = block2::RcBlock::new(move |shown: NonNull<NSArray<UNNotification>>| {
+        // SAFETY: the system passes a list that lives through this call.
+        let shown = unsafe { shown.as_ref() }.iter();
+        answer(
+            shown
+                .map(|it| it.request().identifier().to_string())
+                .collect(),
+        );
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getDeliveredNotificationsWithCompletionHandler(&answer);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ask_for_delivered(_: impl Fn(Vec<String>) + Send + 'static) {}
+
+/// Puts a number on the icon in the Dock, or takes it away for 0.
+#[cfg(target_os = "macos")]
+pub fn set_badge(count: usize) {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        let count = (count > 0).then(|| NSString::from_str(&count.to_string()));
+        let dock = NSApplication::sharedApplication(main).dockTile();
+        dock.setBadgeLabel(count.as_deref());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_badge(_: usize) {}
+
+/// The usual window with the name, the icon and the version.
+#[cfg(target_os = "macos")]
+pub fn about() {
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        objc2_app_kit::NSApplication::sharedApplication(main).orderFrontStandardAboutPanel(None);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn about() {}
+
+/// The app that opens `mailto:` addresses, and whether that is this one.
+#[cfg(target_os = "macos")]
+pub fn mail_app() -> Option<(String, bool)> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSBundle, NSString, NSURL};
+
+    let address = NSURL::URLWithString(&NSString::from_str("mailto:a@example.com"))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&address)?;
+    let path = app.path()?.to_string();
+    let name = std::path::Path::new(&path).file_stem()?;
+    let id = NSBundle::bundleWithURL(&app).and_then(|it| it.bundleIdentifier());
+    let is_this = id.is_some_and(|id| Some(id.to_string()) == bundle_id());
+    Some((name.to_string_lossy().into_owned(), is_this))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mail_app() -> Option<(String, bool)> {
+    None
+}
 
 /// Tells whether the user, or macOS for them, refused notifications from this app.
 #[cfg(target_os = "macos")]
@@ -10,13 +122,12 @@ pub fn ask_if_notifications_are_off(answer: impl Fn(bool) + Send + 'static) {
     use std::ptr::NonNull;
 
     use block2::RcBlock;
-    use objc2_foundation::NSBundle;
     use objc2_user_notifications::{
         UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter,
     };
 
     // The notification center aborts programs that are not in an app bundle.
-    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+    if bundle_id().is_none() {
         return;
     }
     let answer = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {

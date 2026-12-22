@@ -14,7 +14,7 @@ use crate::{
     links,
     mailbox::{Mailbox, Message},
     motion::Travel,
-    theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph},
+    theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
 
@@ -220,7 +220,7 @@ impl Mail {
         }
     }
 
-    fn unread(&self) -> Vec<usize> {
+    pub fn unread(&self) -> Vec<usize> {
         let mut unread = vec![0; self.mailbox.splits().len()];
         for message in self.inbox() {
             if message.unread && !message.done {
@@ -327,22 +327,24 @@ impl Mail {
             scene,
             Scene::SignIn | Scene::WaitingForBrowser | Scene::Stuck { .. }
         );
+        // macOS draws its buttons in the same size and place whatever the text does.
+        let lights = gpui_kit::px(size::TRAFFIC_LIGHTS_W);
         let left = match layout {
             _ if self.searched() => self.render_search_title(look),
             Layout::Wide => div()
                 .flex_1()
                 .min_w_0()
-                .pl(px(size::RAIL_W + 20. - size::TRAFFIC_LIGHTS_W))
+                .pl(px(size::RAIL_W + 20.) - lights)
                 .children(self.render_notice(look, cx)),
             _ if fresh => div().flex_1(),
             _ => self.render_split_tabs(look, cx),
         };
         TitleBar::new()
-            .h(px(size::TITLE_BAR_H))
+            .h(gpui_kit::px(size::TITLE_BAR_H))
             .flex_none()
             .bg(colors.ground)
             .border_color(colors.ground)
-            .pl(px(size::TRAFFIC_LIGHTS_W))
+            .pl(lights)
             .pr(layout.margin())
             .child(
                 // The title bar's own box grows with its content. Laid over it, long words
@@ -505,17 +507,24 @@ impl Mail {
                 .gap(px(8.))
                 .set(text::META)
                 .child(glyph(icon, size::ICON_SMALL, colors.text))
-                .child(bold(title).flex_none())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(colors.text_soft)
-                        .child(details),
-                )
+                // With large text the button matters more.
+                .child(bold(title).when_else(
+                    narrow,
+                    |this| this.min_w_0().truncate(),
+                    |this| this.flex_none(),
+                ))
+                .when(!details.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(colors.text_soft)
+                            .child(details),
+                    )
+                })
                 .children(sign_in.map(|name| {
                     self.render_button(name, "Cmd I", size::BUTTON_H_TITLE_BAR, look, cx)
-                        .ml(px(8.))
+                        .when(!narrow, |this| this.ml(px(8.)))
                 })),
         )
     }
@@ -716,7 +725,10 @@ impl Mail {
             .then(|| glyph(Glyph::Star, size::ICON_SMALL, colors.text));
         let selected = self.acts_on_selection() && self.selection.has(&message.key);
         let above = row < self.selected;
-        let height = f32::from(layout.row_height());
+        let height = match layout {
+            Layout::Narrow => size::ROW_H_NARROW,
+            _ => size::ROW_H,
+        };
         // The row that was on the line until now.
         let leaving = if row.abs_diff(self.selected) == 1 {
             self.travel.leaving(above)
@@ -1483,7 +1495,7 @@ impl Mail {
     /// full height all along and is only covered, so that the page needs no new layout.
     fn render_parting(&self, look: Look, window: Pixels, cx: &mut Context<Self>) -> Div {
         let layout = look.layout;
-        let around = px(size::TITLE_BAR_H)
+        let around = gpui_kit::px(size::TITLE_BAR_H)
             + layout.row_height() * layout.rows_above()
             + layout.line_height();
         // The next message ends up as the bottom row, except where that has the keys.
@@ -1783,17 +1795,32 @@ impl Mail {
             return Some(foot.pl(px(start)).child(says));
         }
         if layout == Layout::Narrow {
-            let bar = foot.pl(px(24.)).justify_between();
-            if let Some(hints) = self.overlay_hints() {
-                return Some(bar.children(hints.iter().map(|&(key, name)| {
-                    div()
-                        .flex()
-                        .gap(px(4.))
-                        .set(text::KEY_NAME)
-                        .text_color(colors.muted)
-                        .child(bold(key).text_color(colors.gold))
-                        .child(name.to_lowercase())
-                })));
+            // What finds no room, as with large text, goes to a second line that nobody sees.
+            let row = div()
+                .w_full()
+                .h(px(20.))
+                .overflow_hidden()
+                .flex()
+                .flex_wrap()
+                .content_start()
+                .justify_between()
+                .gap_x(px(10.))
+                .gap_y(px(8.));
+            let bar = |hints: Vec<AnyElement>| foot.pl(px(24.)).child(row.children(hints));
+            if let Some(hints) = self.overlay_hints(cx) {
+                return Some(bar(hints
+                    .iter()
+                    .map(|&(key, name)| {
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .set(text::KEY_NAME)
+                            .text_color(colors.muted)
+                            .child(bold(key).text_color(colors.gold))
+                            .child(name.to_lowercase())
+                            .into_any_element()
+                    })
+                    .collect()));
             }
             let mut hints = self.hints();
             // No room, and there are other ways: a button to sign in, the wheel to scroll, and links
@@ -1808,10 +1835,14 @@ impl Mail {
             {
                 hints.push(("Cmd K", "Commands", Command::More));
             }
-            return Some(bar.children(hints.into_iter().map(|(key, name, command)| {
-                self.render_hint(key, (key, "", command), look, cx)
-                    .child(name.to_lowercase())
-            })));
+            return Some(bar(hints
+                .into_iter()
+                .map(|(key, name, command)| {
+                    self.render_hint(key, (key, "", command), look, cx)
+                        .child(name.to_lowercase())
+                        .into_any_element()
+                })
+                .collect()));
         }
         if !self.reading
             || self.opening.is_some()
