@@ -259,7 +259,7 @@ impl Mail {
             Scene::FirstSync { .. } if self.messages.is_empty() => return hints,
             Scene::FirstSync { .. } => {
                 hints.push(("Enter", "Start", Command::Open));
-                hints.push(("Cmd K", "Commands", Command::More));
+                hints.push(("⌘K", "Commands", Command::More));
                 return hints;
             }
             Scene::Empty => {
@@ -278,7 +278,7 @@ impl Mail {
                     hints.push(("Z", "Undo", Command::Undo));
                 }
                 if self.mailbox.status().is_some() && !self.mailbox.signed_out() {
-                    hints.push(("Cmd R", "Refresh", Command::Sync));
+                    hints.push(("⌘R", "Refresh", Command::Sync));
                 }
                 return hints;
             }
@@ -336,7 +336,7 @@ impl Mail {
                 hints.push(("Space", "Scroll", Command::ScrollDown));
                 hints.push(links::HINT);
             } else if self.mailbox.signed_out() {
-                hints.push(("Cmd I", "Sign in", Command::SignIn));
+                hints.push(("⌘I", "Sign in", Command::SignIn));
             }
         }
         hints
@@ -416,7 +416,7 @@ impl Mail {
                             ))
                             .child(self.render_hint(
                                 "commands",
-                                ("Cmd K", "commands", Command::More),
+                                ("⌘K", "commands", Command::More),
                                 look,
                                 cx,
                             ))
@@ -570,7 +570,7 @@ impl Mail {
                     )
                 })
                 .children(sign_in.map(|name| {
-                    self.render_button(name, "Cmd I", size::BUTTON_H_TITLE_BAR, look, cx)
+                    self.render_button(name, "⌘I", size::BUTTON_H_TITLE_BAR, look, cx)
                         .when(!narrow, |this| this.ml(px(8.)))
                 })),
         )
@@ -1878,10 +1878,10 @@ impl Mail {
                 "The mail moves. This line stays where it is.",
             ),
             ("Enter", "Open", "Esc takes you back to the same place."),
-            ("Space", "Scroll", "Shift Space goes back up."),
+            ("Space", "Scroll", "⇧ Space goes back up."),
             ("Tab", "Next split", "Primary, Updates, Promotions, Social."),
             ("/", "Search", "Finds mail on this Mac and in Gmail."),
-            ("Cmd K", "Anything else", "Shows the key for every command."),
+            ("⌘K", "Anything else", "Shows the key for every command."),
         ];
         let Look { colors, layout } = look;
         let (key_width, name_width, start) = match layout {
@@ -1990,15 +1990,13 @@ impl Mail {
             let mut hints = self.hints();
             // No room, and there are other ways: a button to sign in, the wheel to scroll, and links
             // to click.
-            hints.retain(|hint| !matches!(hint.0, "Cmd I" | "Space" | "V"));
+            hints.retain(|hint| !matches!(hint.0, "⌘I" | "Space" | "V"));
             if hints.is_empty() {
                 return None;
             }
-            if hints.len() < 5
-                && !self.types_search()
-                && !hints.iter().any(|hint| hint.0 == "Cmd K")
+            if hints.len() < 5 && !self.types_search() && !hints.iter().any(|hint| hint.0 == "⌘K")
             {
-                hints.push(("Cmd K", "Commands", Command::More));
+                hints.push(("⌘K", "Commands", Command::More));
             }
             return Some(bar(hints
                 .into_iter()

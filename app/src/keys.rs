@@ -20,24 +20,24 @@ const OTHERS: &[(&str, &str, &str)] = &[
         "Last conversation, or the end of the message",
         "End",
     ),
-    ("App", "Close the window", "Cmd W"),
-    ("App", "Quit", "Cmd Q"),
-    ("App", "Hide Lens", "Cmd H"),
-    ("App", "Hide the other apps", "Cmd Option H"),
-    ("App", "Minimize the window", "Cmd M"),
-    ("App", "Full screen", "Ctrl Cmd F"),
+    ("App", "Close the window", "⌘W"),
+    ("App", "Quit", "⌘Q"),
+    ("App", "Hide Lens", "⌘H"),
+    ("App", "Hide the other apps", "⌥⌘H"),
+    ("App", "Minimize the window", "⌘M"),
+    ("App", "Full screen", "⌃⌘F"),
 ];
 /// Keys that work while something else has the keyboard.
 const ELSEWHERE: &[(&str, &str, &str)] = &[
     ("While searching", "Open the first result", "Enter"),
     ("While searching", "Go to the results", "Down"),
     ("While searching", "Leave the search", "Esc"),
-    ("While writing", "Send", "Cmd Enter"),
-    ("While writing", "Attach a file", "Cmd U"),
-    ("While writing", "Remove the last file", "Cmd Shift U"),
-    ("While writing", "Show Cc and Bcc", "Cmd Shift B"),
-    ("While writing", "Switch the sender", "Cmd Shift F"),
-    ("While writing", "Throw the draft away", "Cmd Shift Delete"),
+    ("While writing", "Send", "⌘ Enter"),
+    ("While writing", "Attach a file", "⌘U"),
+    ("While writing", "Remove the last file", "⇧⌘U"),
+    ("While writing", "Show Cc and Bcc", "⇧⌘B"),
+    ("While writing", "Switch the sender", "⇧⌘F"),
+    ("While writing", "Throw the draft away", "⇧⌘ Delete"),
     ("While writing", "Save the draft and close", "Esc"),
     ("In settings", "Next setting", "Down"),
     ("In settings", "Previous setting", "Up"),
@@ -67,7 +67,7 @@ pub fn all(commands: Vec<Entry>, keymap: &Keymap) -> Vec<Entry> {
     for &(key, name) in files::KEYS {
         entries.push(entry(FILES, name, key.into()));
     }
-    entries.push(entry(FILES, "Save in another folder", "Cmd Shift S".into()));
+    entries.push(entry(FILES, "Save in another folder", "⇧⌘S".into()));
     for &(group, name, key) in ELSEWHERE {
         entries.push(entry(group, name, key.into()));
     }
@@ -109,29 +109,34 @@ fn unlisted(entries: &[Entry], keymap: &Keymap) -> Vec<(SharedString, String)> {
     found
 }
 
-/// A key the way the window writes it, such as "Cmd Shift S".
+/// A key the way the window writes it, such as "⇧⌘S".
 fn shown(key: &Keystroke) -> String {
     let with = &key.modifiers;
-    let mut words = vec![];
-    for (is_held, name) in [
-        (with.control, "Ctrl"),
-        (with.platform, "Cmd"),
-        (with.alt, "Option"),
-        (with.shift, "Shift"),
+    let mut shown = String::new();
+    // In the order of Apple's menus.
+    for (is_held, sign) in [
+        (with.control, '⌃'),
+        (with.alt, '⌥'),
+        (with.shift, '⇧'),
+        (with.platform, '⌘'),
     ] {
         if is_held {
-            words.push(name.to_owned());
+            shown.push(sign);
         }
     }
-    words.push(match key.key.as_str() {
-        "escape" => "Esc".into(),
+    // A sign and a word would run together.
+    if !shown.is_empty() && key.key.chars().count() > 1 {
+        shown.push(' ');
+    }
+    match key.key.as_str() {
+        "escape" => shown.push_str("Esc"),
         name => {
             let mut letters = name.chars();
-            let first = letters.next().map(|it| it.to_ascii_uppercase());
-            first.into_iter().chain(letters).collect()
+            shown.extend(letters.next().map(|it| it.to_ascii_uppercase()));
+            shown.extend(letters);
         }
-    });
-    words.join(" ")
+    }
+    shown
 }
 
 /// "mail::SelectNext" as "Select next".
@@ -192,7 +197,7 @@ mod tests {
         assert_eq!(with("S"), ["Star"]);
         assert_eq!(with("J"), ["Select next"]);
         assert_eq!(with("G then I"), ["Select next"]);
-        assert_eq!(with("Cmd Q"), ["Quit"]);
+        assert_eq!(with("⌘Q"), ["Quit"]);
         // It means something in another place only.
         assert!(with("X").is_empty());
         // No group begins twice.
@@ -207,11 +212,11 @@ mod tests {
     #[test]
     fn keys_are_written_as_in_the_window() {
         for (key, wanted) in [
-            ("shift-i", "Shift I"),
-            ("cmd-shift-s", "Cmd Shift S"),
+            ("shift-i", "⇧I"),
+            ("cmd-shift-s", "⇧⌘S"),
             ("escape", "Esc"),
-            ("shift-space", "Shift Space"),
-            ("cmd-,", "Cmd ,"),
+            ("shift-space", "⇧ Space"),
+            ("cmd-,", "⌘,"),
             ("#", "#"),
         ] {
             assert_eq!(shown(&Keystroke::parse(key).unwrap()), wanted);

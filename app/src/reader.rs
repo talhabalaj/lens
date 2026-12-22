@@ -186,7 +186,7 @@ impl Mail {
             )
             .child(self.render_hint(
                 "always-images",
-                ("Shift I", "Always", Command::AlwaysImages),
+                ("⇧I", "Always", Command::AlwaysImages),
                 look,
                 cx,
             ))

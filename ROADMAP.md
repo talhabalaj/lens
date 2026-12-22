@@ -14,7 +14,7 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Opening marks as read in Gmail
 - Archive, star, read and unread, labels (also new ones), trash and spam, for a whole conversation, with undo of the last change
 - Several conversations at once: selected by keyboard or mouse, also in search results, then changed and undone together
-- Unsubscribe on Cmd U, always after asking: with one request where the sender supports it safely, otherwise on their page or by an email that you look at and send. Then it offers to clear their mail from the inbox
+- Unsubscribe on ⌘U, always after asking: with one request where the sender supports it safely, otherwise on their page or by an email that you look at and send. Then it offers to clear their mail from the inbox
 - Mute on M, on this Mac: replies leave the inbox again, without a notification, while Lens runs
 - Changes made offline: kept on disk, shown at once, sent when Gmail can be reached
 - Search on `/`: the mail on this Mac while typing, then the rest from Gmail, with Gmail's operators
@@ -23,8 +23,8 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Pictures that come with a message show without asking, and attached files can be looked at, opened and saved (D), with a warning before programs and web pages
 - Starred, Sent, Drafts, All Mail, each label, Spam and Trash on `G` and a letter. The same actions work there, and E puts mail back from Spam and Trash
 - Older mail, 25 messages at a time, on getting near the end of any list. Offline, the list says that Gmail may have more
-- Light and dark, layouts from 375 px up, a command list on Cmd K and all keys on ?
-- Settings on Cmd ,: appearance, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
+- Light and dark, layouts from 375 px up, a command list on ⌘K and all keys on ?
+- Settings on ⌘,: appearance, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
 - Notifications for all mail, for Primary or for none, with Archive and Mark as read. They go when the mail is read elsewhere, and mail that is already read gets none
 - A menu bar, the number of unread conversations in Primary on the Dock icon, and a local log of errors and crashes without anything from the mail
 - Reply, reply all, forward and new mail (R, A, F, C) in plain text, with files, address suggestions, signature and aliases
@@ -112,8 +112,8 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 
 | Item | Size | Notes |
 |---|---|---|
-| Select several | M | **Built.** `X`, Shift with the arrows or J and K, `Cmd A`, `Shift X` for all from this sender in the list, or the mouse. Then any action, with one undo. More than 5 conversations go to Gmail together. Tried only against a stand-in for Gmail so far, also moving many to the trash at once. |
-| Unsubscribe | S | **Built.** `Cmd U`, then Y. One request when the sender supports it (RFC 8058) and Gmail's checks show that the headers are really theirs. Otherwise their page, or an email that you look at and send. Tried only against made-up senders so far. |
+| Select several | M | **Built.** `X`, Shift with the arrows or J and K, `⌘A`, `⇧X` for all from this sender in the list, or the mouse. Then any action, with one undo. More than 5 conversations go to Gmail together. Tried only against a stand-in for Gmail so far, also moving many to the trash at once. |
+| Unsubscribe | S | **Built.** `⌘U`, then Y. One request when the sender supports it (RFC 8058) and Gmail's checks show that the headers are really theirs. Otherwise their page, or an email that you look at and send. Tried only against made-up senders so far. |
 | Snooze | M | **On this Mac only.** Gmail offers no snooze to other apps. |
 | Remind if no reply | M | Same mechanism as snooze. |
 | Send later | M | Found nothing for it in Gmail's API guides, so the Mac must be awake. Say so in the interface. |
@@ -182,13 +182,13 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 | / | Search | Works |
 | # and ! | Trash, spam | Works |
 | X, M | Select, mute | Works |
-| Cmd U | Unsubscribe | Works |
+| ⌘U | Unsubscribe | Works |
 | B | Snooze | Free |
 | G then I, S, T, D, A, L, ! or # | Inbox, Starred, Sent, Drafts, All Mail, a label, Spam, Trash | Works |
 | ? | All keys | Works |
-| Cmd , | Settings | Works |
+| ⌘, | Settings | Works |
 
-Where we differ from Gmail: `Shift X` selects all from one sender, `O` unfolds everything (Gmail: opens), `U` marks unread (Gmail: back to the list), `I` downloads images. Keep these unless they get in the way.
+Where we differ from Gmail: `⇧X` selects all from one sender, `O` unfolds everything (Gmail: opens), `U` marks unread (Gmail: back to the list), `I` downloads images. Keep these unless they get in the way.
 
 ## Small debts
 

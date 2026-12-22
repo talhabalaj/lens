@@ -36,8 +36,8 @@ const QUIT_AGAIN: Duration = Duration::from_secs(10);
 const MOST_SUGGESTIONS: usize = 5;
 const COPY_H: f32 = 32.;
 const KEYS: &[(&str, &str)] = &[
-    ("Cmd Enter", "Send"),
-    ("Cmd U", "Attach"),
+    ("⌘ Enter", "Send"),
+    ("⌘U", "Attach"),
     ("Tab", "Next field"),
     ("Esc", "Close"),
 ];
@@ -1140,7 +1140,7 @@ impl Mail {
                 .child(content)
         };
         let copies = (!compose.copies).then(|| {
-            let hint = ("Cmd Shift B", "Cc, Bcc", Command::Write(Act::Copies));
+            let hint = ("⇧⌘B", "Cc, Bcc", Command::Write(Act::Copies));
             let hint = if layout != Layout::Wide {
                 ("", hint.1, hint.2)
             } else {
@@ -1165,7 +1165,7 @@ impl Mail {
             .set(style);
         let to = field(Field::To, "To").children(copies);
         let switch = (senders.len() > 1).then(|| {
-            let hint = ("Cmd Shift F", "switch", Command::Write(Act::SwitchSender));
+            let hint = ("⇧⌘F", "switch", Command::Write(Act::SwitchSender));
             let hint = if narrow { ("", hint.1, hint.2) } else { hint };
             self.render_hint("switch-sender", hint, look, cx)
         });
@@ -1350,7 +1350,7 @@ impl Mail {
                     let remove = Command::Write(Act::DetachLast);
                     this.child(self.render_hint(
                         "remove-last",
-                        ("Cmd Shift U", "remove the last", remove),
+                        ("⇧⌘U", "remove the last", remove),
                         look,
                         cx,
                     ))
@@ -1358,7 +1358,7 @@ impl Mail {
         });
         let discard = Command::Write(Act::Discard);
         let discard = match layout {
-            Layout::Wide => ("Cmd Shift Delete", "throw away", discard),
+            Layout::Wide => ("⇧⌘ Delete", "throw away", discard),
             _ => ("", "Throw away", discard),
         };
         let foot = div()
@@ -1370,11 +1370,11 @@ impl Mail {
             .flex()
             .items_center()
             .gap(px(if narrow { 10. } else { 12. }))
-            .child(self.act_button("send", "Send", "Cmd Enter", Act::Send, look, cx))
+            .child(self.act_button("send", "Send", "⌘ Enter", Act::Send, look, cx))
             .child(self.act_button(
                 "attach",
                 "Attach",
-                if narrow { "" } else { "Cmd U" },
+                if narrow { "" } else { "⌘U" },
                 Act::Attach,
                 look,
                 cx,

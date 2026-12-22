@@ -16,11 +16,11 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
   kept on your Mac and at Gmail.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
-- **Many at once:** `X`, `Shift` with the arrows, `Cmd A` or `Shift X` (all from one sender) select
+- **Many at once:** `X`, `Shift` with the arrows, `⌘A` or `⇧X` (all from one sender) select
   conversations. One key then changes all of them, and one `Z` takes it back.
-- **Quieter:** `Cmd U` unsubscribes from a list, after asking you. `M` mutes a conversation, so replies
+- **Quieter:** `⌘U` unsubscribes from a list, after asking you. `M` mutes a conversation, so replies
   stay out of the inbox. Gmail offers no mute to other apps, so this works only while Lens runs.
-- **At home on the Mac:** settings on `Cmd ,`, all keys on `?`, a menu bar, unread mail on the Dock icon, and
+- **At home on the Mac:** settings on `⌘,`, all keys on `?`, a menu bar, unread mail on the Dock icon, and
   notifications that can archive or mark as read.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
@@ -79,7 +79,7 @@ Settings are in `settings.json` in the same folder and stay after signing out: t
 this Mac, not about the mail. So does `lens.log`, a file of at most 128 KB that says when Lens started,
 what failed and where it crashed. It holds nothing from your mail, and nothing sends it anywhere.
 
-Lens can be the default mail app (`Cmd ,`). An email link then opens a new mail to look at. Nothing is sent
+Lens can be the default mail app (`⌘,`). An email link then opens a new mail to look at. Nothing is sent
 until you say so.
 
 ## Layout

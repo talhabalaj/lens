@@ -184,7 +184,7 @@ impl Mail {
         cx.notify();
     }
 
-    /// As in other lists: with Cmd one more, with Shift all up to here. Tells whether it was that.
+    /// As in other lists: with ⌘ one more, with ⇧ all up to here. Tells whether it was that.
     pub fn select_by_click(&mut self, row: usize, with: Modifiers, cx: &mut Context<Self>) -> bool {
         if self.types_search() || self.reading || !self.can_act() {
             return false;
@@ -285,7 +285,7 @@ impl Mail {
                 )
                 // Over a list to choose from, the keys mean something else.
                 .when(self.overlay.is_none(), |this| {
-                    let all = ("Cmd A", "all", Command::SelectAll);
+                    let all = ("⌘A", "all", Command::SelectAll);
                     let all =
                         (layout != Layout::Narrow).then(|| self.render_hint("all", all, look, cx));
                     let clear = ("Esc", "clear", Command::Back);

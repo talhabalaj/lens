@@ -47,8 +47,8 @@ pub struct Files {
 
 pub const KEYS: &[(&str, &str)] = &[
     ("Enter", "Look"),
-    ("Cmd Enter", "Open"),
-    ("Cmd S", "Save"),
+    ("⌘ Enter", "Open"),
+    ("⌘S", "Save"),
     ("Esc", "Close"),
 ];
 
@@ -445,9 +445,9 @@ impl Mail {
                 this.children(
                     [
                         ("Enter", "looks at it"),
-                        ("Cmd Enter", "opens it"),
-                        ("Cmd S", "saves it in Downloads"),
-                        ("Cmd Shift S", "asks where"),
+                        ("⌘ Enter", "opens it"),
+                        ("⌘S", "saves it in Downloads"),
+                        ("⇧⌘S", "asks where"),
                     ]
                     .map(|(key, does)| {
                         div()

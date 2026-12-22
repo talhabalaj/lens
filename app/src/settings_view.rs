@@ -422,7 +422,7 @@ impl Mail {
                         .w(px(size::RAIL_W))
                         .pl(px(20.))
                         .child(div().set(text::SPLIT).child("Settings"))
-                        .child(muted("Cmd ,".into())),
+                        .child(muted("⌘,".into())),
                 )
                 .child(
                     div()

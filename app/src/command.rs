@@ -1,4 +1,4 @@
-//! The line as an input: every command with Cmd+K, every key with ?, and labels with L.
+//! The line as an input: every command with ⌘K, every key with ?, and labels with L.
 
 use std::collections::{HashMap, HashSet};
 
@@ -65,7 +65,7 @@ pub enum Command {
     /// Waits for the letter of a place.
     Go,
     To(Goal),
-    /// Every command, as Cmd+K shows.
+    /// Every command, as ⌘K shows.
     More,
     Search,
     Undo,
@@ -320,7 +320,7 @@ impl Mail {
             if all || self.reading {
                 add(this, "Back to the list", "Esc", Command::Back);
                 add(this, "Scroll down", "Space", Command::ScrollDown);
-                add(this, "Scroll up", "Shift Space", Command::ScrollUp);
+                add(this, "Scroll up", "⇧ Space", Command::ScrollUp);
                 add(this, "Open a link", "V", Command::Links);
                 if all || self.hides_images() {
                     add(this, "Download images", "I", Command::Images);
@@ -358,7 +358,7 @@ impl Mail {
                 muted &= target.muted;
             }
             if all || self.can_act() {
-                add(this, "Unsubscribe", "Cmd U", Command::Unsubscribe);
+                add(this, "Unsubscribe", "⌘U", Command::Unsubscribe);
             }
             let this = match !all && self.acts_on_selection() {
                 true => "All selected",
@@ -395,11 +395,11 @@ impl Mail {
             }
             if all || !self.reading && self.can_act() {
                 let select = "Select";
-                add(select, "All in this list", "Cmd A", Command::SelectAll);
+                add(select, "All in this list", "⌘A", Command::SelectAll);
                 let sender = "All from this sender in this list";
-                add(select, sender, "Shift X", Command::SelectSender);
-                add(select, "And go down", "Shift J", Command::SelectDown);
-                add(select, "And go up", "Shift K", Command::SelectUp);
+                add(select, sender, "⇧X", Command::SelectSender);
+                add(select, "And go down", "⇧J", Command::SelectDown);
+                add(select, "And go up", "⇧K", Command::SelectUp);
             }
             add("Go to", "Next conversation", "J", Command::Next);
             add("Go to", "Previous conversation", "K", Command::Previous);
@@ -415,12 +415,7 @@ impl Mail {
         add("Go to", "Search", "/", Command::Search);
         add("Go to", "Muted conversations", "", Command::Muted);
         add("Go to", "Next split", "Tab", Command::NextSplit);
-        add(
-            "Go to",
-            "Previous split",
-            "Shift Tab",
-            Command::PreviousSplit,
-        );
+        add("Go to", "Previous split", "⇧ Tab", Command::PreviousSplit);
         if self.mailbox.has_mail() {
             for (_, keys, name, goal) in GOALS {
                 add("Go to", name, keys, Command::To(*goal));
@@ -436,18 +431,18 @@ impl Mail {
             true => "Ask before downloading images",
             false => "Always download images",
         };
-        add("App", images, "Shift I", Command::AlwaysImages);
+        add("App", images, "⇧I", Command::AlwaysImages);
         match self.mailbox.status() {
             _ if all => {
-                add("App", "Sign in with Google", "Cmd I", Command::SignIn);
-                add("App", "Refresh mail", "Cmd R", Command::Sync);
+                add("App", "Sign in with Google", "⌘I", Command::SignIn);
+                add("App", "Refresh mail", "⌘R", Command::Sync);
             }
             None => {}
             Some(Status::SignedOut { .. } | Status::WaitingForBrowser) => {
-                add("App", "Sign in with Google", "Cmd I", Command::SignIn)
+                add("App", "Sign in with Google", "⌘I", Command::SignIn)
             }
             Some(_) => {
-                add("App", "Refresh mail", "Cmd R", Command::Sync);
+                add("App", "Refresh mail", "⌘R", Command::Sync);
                 add(
                     "App",
                     "Sign out and delete the mail on this Mac",
@@ -460,10 +455,10 @@ impl Mail {
             add("App", "Turn on notifications", "", Command::Notifications);
         }
         if all {
-            add("App", "All commands", "Cmd K", Command::More);
+            add("App", "All commands", "⌘K", Command::More);
         }
         add("App", "All keys", "?", Command::Keys);
-        add("App", "Settings", "Cmd ,", Command::Settings);
+        add("App", "Settings", "⌘,", Command::Settings);
         add("App", "Show the log", "", Command::Log);
         entries
     }
@@ -640,7 +635,7 @@ impl Mail {
         let (title, key, what, tip) = match overlay.kind {
             Kind::Commands => (
                 "Command",
-                "Cmd K",
+                "⌘K",
                 "commands",
                 " Each one shows its key, so next time you can skip this.",
             ),
