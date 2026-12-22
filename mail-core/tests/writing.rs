@@ -528,6 +528,10 @@ fn a_draft_with_formatting_stays_as_it_is_at_gmail() {
 #[test]
 fn asks_when_the_sender_wants_answers_elsewhere() {
     let (fake, mut run, path) = ready("elsewhere");
+    // Nothing else asks about the message after this.
+    eventually("the conversation is complete", || {
+        run.store.is_whole("plan").unwrap()
+    });
     let headers = json!({ "name": "Reply-To", "value": "List <list@x.example>" });
     fake.state().messages[0]["payload"]["headers"]
         .as_array_mut()

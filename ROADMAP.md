@@ -2,7 +2,7 @@
 
 Written 22 December 2026. What is missing, and in which order to build it.
 
-**In short:** Lens is a fast, private way to read, search and clear the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot reply. Milestone 3 fixes that. Everything after it makes it better than the tab.
+**In short:** Lens is a fast, private way to read, search and clear the Gmail inbox. You can also reply in it. Outside the inbox it finds mail only by searching, which milestone 2 fixes. Everything after milestone 3 makes it better than the Gmail tab.
 
 Sizes compare the work with each other: **S** is one contained change, **M** touches several parts, **L** is a new subsystem.
 
@@ -18,6 +18,9 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
 - Links open in the browser, on a click or by typing the letter that V puts on them. The real address shows on hover, and nothing opens by itself
 - Pictures that come with a message show without asking, and attached files can be looked at, opened and saved (D), with a warning before programs and web pages
+- Reply, reply all, forward and new mail (R, A, F, C) in plain text, with files, address suggestions, signature and aliases
+- Sending waits 10 seconds with undo; offline mail waits. A mail is never sent twice, and when it is unclear whether one was sent, Lens says so
+- Drafts kept on this Mac at once and at Gmail soon after
 - Notifications, light and dark, layouts from 375 px up, a command list on Cmd K
 
 ## What is missing
@@ -34,9 +37,9 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Search | Yes | Yes | ? | Yes | Done |
 | Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Inbox only | 2 |
 | Mail older than the newest 200 per tab | Yes | Yes | ? | No | 2 |
-| Reply, reply all, forward, compose | Yes | Yes | Yes | No | 3 |
-| Drafts, signature, address suggestions | Yes | Yes | ? | No | 3 |
-| Undo send | Yes | Yes | ? | No | 3 |
+| Reply, reply all, forward, compose | Yes | Yes | Yes | Plain text | Done |
+| Drafts, signature, address suggestions | Yes | Yes | ? | Yes | Done |
+| Undo send | Yes | Yes | ? | Yes | Done |
 | Select several conversations | Yes | ? | ? | No | 4 |
 | Snooze | Yes | Local only | Yes | No | 4 |
 | Reminder if nobody replies | ? | ? | Yes | No | 4 |
@@ -85,13 +88,13 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 
 | Item | Size | Notes |
 |---|---|---|
-| Editor | L | The main risk. Start with plain text plus bold, lists, links and quotes. Decide native or webview with a short trial first. |
-| Reply, reply all, forward | M | Gmail needs the thread id, matching subject, and `In-Reply-To` and `References`. We do not store those headers yet. |
-| Outbox with undo | M | Wait about 10 seconds before sending. Offline mail waits and is never sent twice. |
-| Drafts in Gmail | M | Saved locally at once, to Gmail now and then. |
-| Address suggestions | S | From mail already here. No new permission. |
-| Signature and aliases | S | Check first whether reading them needs `gmail.settings.basic`. If so, this one needs a new sign-in. |
-| Send attachments | M | |
+| Editor | L | **Done, plain text.** Native, not a webview: emoji, input methods, undo, paste and long text work, and nothing of a stranger's HTML gets into it. Bold, lists and links are missing. |
+| Reply, reply all, forward | M | **Done.** Quotes are plain text. A forward takes the files along, but not the sender's design. |
+| Outbox with undo | M | **Done.** Goes out as a draft of Gmail's, which can be sent only once, and is looked for by its Message-ID when the answer gets lost. |
+| Drafts in Gmail | M | **Done.** When a draft changes in two places, both are kept. |
+| Address suggestions | S | **Done.** From mail already here. |
+| Signature and aliases | S | **Done.** `gmail.modify` is enough to read them. Signatures are used as plain text. |
+| Send attachments | M | **Done.** Up to 25 MB, by picker, paste or drop. |
 | Send and archive | S | |
 
 ### 4. Get to zero faster
@@ -162,7 +165,7 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 | Key | Meaning | Today |
 |---|---|---|
 | E, S, L, Z | Archive, star, label, undo | Works |
-| R, A, F, C | Reply, reply all, forward, compose | Free |
+| R, A, F, C | Reply, reply all, forward, compose | Works |
 | / | Search | Works |
 | # and ! | Trash, spam | Works |
 | X, B, M | Select, snooze, mute | Free |
@@ -176,7 +179,7 @@ Where we differ from Gmail: `O` unfolds everything (Gmail: opens), `U` marks unr
 - The speed of fast J/K was not measured again after conversations, the new font and images.
 - Clicking a notification to open its message was never tested with real mail.
 - A few conversations further down Primary sit up to 14 places from where Gmail has them.
-- The privacy page must mention sending mail when that arrives.
+- Sending and drafts were only tested against the stand-in for Gmail, not against a real mailbox.
 - Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.
 - Undo reaches one change back, and not past quitting.
 - Search finds the start of a word, not its middle. In Chinese, Japanese and Thai, which have no spaces, that misses matches inside a sentence.

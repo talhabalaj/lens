@@ -1,6 +1,7 @@
 extern crate gpui_kit as gpui;
 
 mod command;
+mod compose;
 mod email_view;
 mod files;
 mod fixtures;
@@ -29,6 +30,7 @@ use gpui_kit::*;
 use gpui_webview::WebView;
 
 use command::{Command, Overlay};
+use compose::{Act as WriteAct, Desk};
 use email_view::{Gate, LoadLog, Page};
 use files::{Act as FileAct, Files};
 use links::Links;
@@ -78,7 +80,23 @@ actions!(
         OverlayConfirm,
         OverlayClose,
         Hide,
-        Quit
+        Quit,
+        Reply,
+        ReplyAll,
+        Forward,
+        NewMail,
+        SendMail,
+        AttachFile,
+        DetachFile,
+        DiscardDraft,
+        CloseDraft,
+        NextField,
+        PreviousField,
+        ShowCopies,
+        SwitchSender,
+        NextSuggestion,
+        PreviousSuggestion,
+        AcceptSuggestion
     ]
 );
 
@@ -126,6 +144,8 @@ struct Mail {
     /// The list shows what this found, and not the inbox.
     search: Option<search::Search>,
     last: Option<Change>,
+    /// The mail that the user writes.
+    desk: Desk,
     /// Runs while the row above the line tells what the last change did.
     slip: Option<Task<()>>,
     /// Shown there instead, when a change did not work out.
@@ -208,7 +228,9 @@ impl Mail {
                     }
                 }
             });
+            let desk = Desk::new(&mailbox, window, cx);
             let mut this = Self {
+                desk,
                 messages: mailbox.messages(),
                 with_images: HashSet::new(),
                 always_images: mailbox.shows_images(),
@@ -252,6 +274,7 @@ impl Mail {
                 _activation: activation,
             };
             this.show_split(0, cx);
+            this.desk_changed(cx);
             this.check_notifications(cx);
             this
         })
@@ -744,6 +767,7 @@ impl Mail {
     fn show_page(&mut self, cx: &mut Context<Self>) {
         let show = (self.reading || self.parted > 0.)
             && self.overlay.is_none()
+            && !self.is_writing()
             && self
                 .current()
                 .is_some_and(|ix| self.messages[ix].has_body());
@@ -812,6 +836,7 @@ impl Mail {
             let _ = mail.update(cx, |mail, cx| {
                 mail.slip = None;
                 mail.failure = None;
+                mail.desk.news = None;
                 cx.notify();
             });
         }));
@@ -972,7 +997,9 @@ impl Mail {
             }
             Command::Label => self.open_overlay(command::Kind::Labels, window, cx),
             Command::More => self.open_overlay(command::Kind::Commands, window, cx),
+            Command::Undo if self.last.is_none() => self.take_back(window, cx),
             Command::Undo => self.undo(cx),
+            Command::Write(act) => self.write(act, window, cx),
             Command::Split(split) => self.show_split(split, cx),
         }
     }
@@ -1026,6 +1053,10 @@ impl Render for Mail {
             .key_context(if self.files.is_asking() || self.links.has_letters() {
                 // Has no shortcuts. These take the keys as they come.
                 "MailKeys"
+            } else if self.is_suggesting() {
+                "MailSuggest"
+            } else if self.is_writing() {
+                "MailCompose"
             } else if self.overlay.is_some() {
                 "MailOverlay"
             } else if self.types_search() {
@@ -1088,6 +1119,23 @@ impl Render for Mail {
             .on_action::<Undo>(command!(Command::Undo))
             .on_action::<ShowCommands>(command!(Command::More))
             .on_action::<Search>(command!(Command::Search))
+            .on_action::<Reply>(command!(Command::Write(WriteAct::Reply)))
+            .on_action::<ReplyAll>(command!(Command::Write(WriteAct::ReplyAll)))
+            .on_action::<Forward>(command!(Command::Write(WriteAct::Forward)))
+            .on_action::<NewMail>(command!(Command::Write(WriteAct::New)))
+            .on_action::<SendMail>(command!(Command::Write(WriteAct::Send)))
+            .on_action::<AttachFile>(command!(Command::Write(WriteAct::Attach)))
+            .on_action::<DetachFile>(command!(Command::Write(WriteAct::DetachLast)))
+            .on_action::<DiscardDraft>(command!(Command::Write(WriteAct::Discard)))
+            .on_action::<CloseDraft>(command!(Command::Write(WriteAct::Close)))
+            .on_action::<NextField>(command!(Command::Write(WriteAct::NextField)))
+            .on_action::<PreviousField>(command!(Command::Write(WriteAct::PreviousField)))
+            .on_action::<ShowCopies>(command!(Command::Write(WriteAct::Copies)))
+            .on_action::<SwitchSender>(command!(Command::Write(WriteAct::SwitchSender)))
+            .on_action::<NextSuggestion>(command!(Command::Write(WriteAct::Suggestion(true))))
+            .on_action::<PreviousSuggestion>(command!(Command::Write(WriteAct::Suggestion(false))))
+            .on_action::<AcceptSuggestion>(command!(Command::Write(WriteAct::Accept)))
+            .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
             .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
             .on_action::<OverlayPrevious>(
                 cx.listener(|this, _, _, cx| this.move_highlight(false, cx)),
@@ -1115,6 +1163,7 @@ fn main() {
             // Same depth as the input's own context, and bound later, so these win.
             let overlay = Some("MailOverlay > Input");
             let search = Some("MailSearch > Input");
+            let suggest = Some("MailSuggest > Input");
             cx.bind_keys([
                 KeyBinding::new("down", Down, mail),
                 KeyBinding::new("up", Up, mail),
@@ -1157,6 +1206,36 @@ fn main() {
                 KeyBinding::new("cmd-k", OverlayClose, overlay),
                 KeyBinding::new("cmd-w", Hide, None),
                 KeyBinding::new("cmd-q", Quit, None),
+            ]);
+            cx.bind_keys([
+                KeyBinding::new("r", Reply, mail),
+                KeyBinding::new("a", ReplyAll, mail),
+                KeyBinding::new("f", Forward, mail),
+                KeyBinding::new("c", NewMail, mail),
+                KeyBinding::new("down", NextSuggestion, suggest),
+                KeyBinding::new("up", PreviousSuggestion, suggest),
+            ]);
+            // Also when none of the fields has the keyboard.
+            for writing in ["MailCompose", "MailSuggest"] {
+                let field = format!("{writing} > Input");
+                for place in [writing, &field] {
+                    let place = Some(place);
+                    cx.bind_keys([
+                        KeyBinding::new("cmd-enter", SendMail, place),
+                        KeyBinding::new("cmd-u", AttachFile, place),
+                        KeyBinding::new("cmd-shift-u", DetachFile, place),
+                        KeyBinding::new("cmd-shift-backspace", DiscardDraft, place),
+                        KeyBinding::new("escape", CloseDraft, place),
+                        KeyBinding::new("tab", NextField, place),
+                        KeyBinding::new("shift-tab", PreviousField, place),
+                        KeyBinding::new("cmd-shift-b", ShowCopies, place),
+                        KeyBinding::new("cmd-shift-f", SwitchSender, place),
+                    ]);
+                }
+            }
+            cx.bind_keys([
+                KeyBinding::new("enter", AcceptSuggestion, suggest),
+                KeyBinding::new("tab", AcceptSuggestion, suggest),
             ]);
             cx.on_action(|_: &Hide, cx| cx.hide());
             cx.on_action(|_: &Quit, cx| cx.quit());

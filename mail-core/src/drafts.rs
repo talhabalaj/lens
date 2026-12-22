@@ -920,6 +920,8 @@ fn import(
 pub(crate) fn learn_headers(gmail: &Gmail, store: &Store) -> Result<bool> {
     let ids = store.without_headers(50)?;
     let found = gmail.summaries(&ids)?;
+    // All at once, so that nobody waits for the disk 50 times.
+    let change = store.db.unchecked_transaction()?;
     for id in &ids {
         let headers = found
             .iter()
@@ -927,5 +929,6 @@ pub(crate) fn learn_headers(gmail: &Gmail, store: &Store) -> Result<bool> {
             .map(|it| it.headers.clone());
         store.set_headers(id, &headers.unwrap_or_default())?;
     }
+    change.commit()?;
     Ok(!ids.is_empty())
 }

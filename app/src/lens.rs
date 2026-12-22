@@ -11,6 +11,7 @@ use mail_core::Status;
 use crate::{
     Change, Mail,
     command::Command,
+    compose::{self, draft_mark},
     links,
     mailbox::{Mailbox, Message},
     motion::Travel,
@@ -246,6 +247,12 @@ impl Mail {
         } else {
             ("Enter", "Open", Command::Open)
         });
+        let current = self.current().map(|ix| &self.messages[ix].key);
+        let has_draft = current.is_some_and(|key| self.desk.has_draft(key));
+        if (self.reading || has_draft) && self.mailbox.can_change() {
+            let name = if has_draft { "Draft" } else { "Reply" };
+            hints.push(("R", name, Command::Write(compose::Act::Reply)));
+        }
         let conversation = self.reading && self.in_conversation();
         if conversation {
             hints.extend([
@@ -268,7 +275,9 @@ impl Mail {
                 ("L", "Label", Command::Label),
             ]);
             let name = if unread { "Read" } else { "Unread" };
-            hints.push(("U", name, Command::Unread));
+            if !self.reading {
+                hints.push(("U", name, Command::Unread));
+            }
         } else {
             hints.push(("J", "Next", Command::Next));
             hints.push(("K", "Previous", Command::Previous));
@@ -329,9 +338,18 @@ impl Mail {
                     })
                     // Not while words are typed: these keys are letters then, or do nothing.
                     .when(
-                        !fresh && layout != Layout::Narrow && !self.types_search(),
+                        !fresh
+                            && layout != Layout::Narrow
+                            && !self.types_search()
+                            && !self.is_writing(),
                         |this| {
                             this.child(self.render_hint(
+                                "write",
+                                ("C", "new", Command::Write(compose::Act::New)),
+                                look,
+                                cx,
+                            ))
+                            .child(self.render_hint(
                                 "search",
                                 ("/", "search", Command::Search),
                                 look,
@@ -407,16 +425,24 @@ impl Mail {
                     .when(unread[ix] > 0, |this| {
                         this.child(count(unread[ix], &colors))
                     })
-                    .when(narrow && Some(ix) == next && !self.types_search(), |this| {
-                        this.child(
-                            bold("Tab")
-                                .pl(px(8.))
-                                .text_size(px(12.))
-                                .text_color(colors.gold),
-                        )
-                    })
+                    .when(
+                        narrow && Some(ix) == next && !self.types_search() && !self.is_writing(),
+                        |this| {
+                            this.child(
+                                bold("Tab")
+                                    .pl(px(8.))
+                                    .text_size(px(12.))
+                                    .text_color(colors.gold),
+                            )
+                        },
+                    )
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_split(ix, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_compose(window, cx);
+                        if !this.is_writing() {
+                            this.show_split(ix, cx)
+                        }
+                    }))
             }))
     }
 
@@ -518,11 +544,23 @@ impl Mail {
 
     pub fn render_above(&mut self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
-        if self.scrolled && self.overlay.is_none() {
-            return None;
+        if self.scrolled && self.overlay.is_none() && !self.is_writing() {
+            // Only what cannot wait.
+            return self.render_outgoing(look, cx);
         }
         // The row next to the line is where the app speaks, when it has something to say.
-        let slip = self.render_slip(look, cx).or_else(|| {
+        let slip = self.render_slip(look, cx);
+        // A mail about to leave stays in sight, whatever else is done meanwhile.
+        let leaving = self.desk.is_counting() && self.failure.is_none();
+        let outgoing = (slip.is_none() || leaving).then(|| self.render_outgoing(look, cx));
+        let outgoing = outgoing.flatten();
+        // There is room for one row only.
+        let slip = slip.filter(|_| outgoing.is_none() || layout != Layout::Narrow);
+        let (slip, second) = match slip {
+            Some(slip) => (Some(slip), outgoing),
+            None => (outgoing, None),
+        };
+        let slip = slip.or_else(|| {
             let notice = self.render_notice(look, cx);
             notice.filter(|_| layout != Layout::Wide).map(|notice| {
                 notice
@@ -533,7 +571,8 @@ impl Mail {
                     .border_color(colors.line)
             })
         });
-        let room = layout.rows_above() - usize::from(slip.is_some());
+        let room =
+            layout.rows_above() - usize::from(slip.is_some()) - usize::from(second.is_some());
         let shown = match self.scene() {
             Scene::Message => self.selected.min(room),
             _ => 0,
@@ -570,6 +609,7 @@ impl Mail {
                         .when(layout == Layout::Wide, |this| this.ml(px(size::RAIL_W))),
                     )
                 })
+                .children(second)
                 .children(slip),
         )
     }
@@ -593,6 +633,32 @@ impl Mail {
                 .border_color(colors.line)
                 .text_color(colors.negative);
             return Some(row.child(bold(failure.clone()).truncate()));
+        }
+        if let Some(news) = &self.desk.news {
+            let undo = ("Z", "undo", Command::Undo);
+            let start = if layout == Layout::Wide {
+                size::RAIL_W + 20.
+            } else {
+                24.
+            };
+            return Some(
+                div()
+                    .flex_none()
+                    .h(px(size::ROW_H))
+                    .pl(px(start))
+                    .pr(layout.margin())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .text_color(colors.positive)
+                    .child(glyph(Glyph::Check, size::ICON, colors.positive))
+                    .child(bold(news.clone()).flex_1().min_w_0().truncate())
+                    .when(self.can_take_back() && !self.is_writing(), |this| {
+                        this.child(self.render_hint("undo-writing", undo, look, cx))
+                    }),
+            );
         }
         let Change {
             summary, before, ..
@@ -660,6 +726,10 @@ impl Mail {
         let star = message
             .starred
             .then(|| glyph(Glyph::Star, size::ICON_SMALL, colors.text));
+        let draft = self
+            .desk
+            .has_draft(&message.key)
+            .then(|| draft_mark(&colors));
         let dot = unread_dot(message, &colors);
         let above = row < self.selected;
         let height = f32::from(layout.row_height());
@@ -706,6 +776,7 @@ impl Mail {
                         .gap(px(10.))
                         .child(div().flex_1().min_w_0().child(sender(message, &colors)))
                         .children(labels(message, layout, &colors))
+                        .children(draft)
                         .children(star)
                         .child(small(0.).child(message.time.clone())),
                 )
@@ -752,6 +823,7 @@ impl Mail {
             )
             .child(subject_run(message, &colors))
             .children(labels(message, layout, &colors))
+            .children(draft)
             .children(star)
             .child(end)
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -769,19 +841,23 @@ impl Mail {
 
     pub fn render_line(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Look { colors, layout } = look;
-        let small = self.scrolled && self.overlay.is_none();
+        let small = self.scrolled && self.overlay.is_none() && !self.is_writing();
         let line = div()
             .flex_none()
             .w_full()
             .h(if small {
                 px(size::LINE_H_SCROLLED)
             } else {
-                layout.line_height()
+                self.writing_line_height(layout)
+                    .unwrap_or(layout.line_height())
             })
             .overflow_hidden()
             .bg(colors.raised)
             .border_y_2()
             .border_color(colors.gold);
+        if let Some(content) = self.render_writing_line(look, cx) {
+            return line.child(content).into_any_element();
+        }
         if let Some(content) = self.render_command_line(look, cx) {
             return line.child(content).into_any_element();
         }
@@ -1365,6 +1441,13 @@ impl Mail {
         let layout = look.layout;
         let scene = self.scene();
         let below = div().flex_1().min_h_0().flex();
+        if let Some(editor) = self.render_writing(look, cx) {
+            return below
+                .when(layout == Layout::Wide, |this| {
+                    this.child(self.render_rail(look, cx))
+                })
+                .child(editor);
+        }
         if let Some(results) = self.render_results(look, cx) {
             return below
                 .when(layout == Layout::Wide, |this| {
@@ -1494,7 +1577,7 @@ impl Mail {
     }
 
     fn render_rail(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = if self.reading && self.overlay.is_none() {
+        let colors = if self.reading && self.overlay.is_none() && !self.is_writing() {
             look.colors.on_well()
         } else {
             look.colors
@@ -1536,13 +1619,15 @@ impl Mail {
                         .when(unread[ix] > 0, |this| {
                             this.child(count(unread[ix], &colors))
                         })
-                        .when(at == 0 && on_line, |this| {
+                        .when(at == 0 && on_line && !self.is_writing(), |this| {
                             this.child(div().flex_1())
                                 .child(bold("Tab").text_size(px(12.)).text_color(colors.gold))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.close_overlay(window, cx);
-                            this.show_split(ix, cx)
+                            if !this.is_writing() {
+                                this.show_split(ix, cx)
+                            }
                         }))
                 })),
             )
@@ -1690,6 +1775,9 @@ impl Mail {
 
     /// The bottom row: the keys on a narrow window, or what comes after the open message.
     pub fn render_foot(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        if self.is_writing() {
+            return None;
+        }
         let Look { colors, layout } = look;
         let foot = div()
             .flex_none()

@@ -41,6 +41,7 @@ impl Mail {
                     this.child(self.render_files_bar(look, cx))
                 })
                 .child(div().flex_1().min_h_0().child(self.webview.clone()))
+                .children(self.render_draft_bar(look, cx))
         } else {
             sheet
                 .bg(look.colors.raised)

@@ -260,6 +260,25 @@ impl Mailbox {
         }
     }
 
+    /// Where written mail is kept. `None` for sample mail, which goes nowhere.
+    pub fn store(&self) -> Option<Arc<Mutex<Store>>> {
+        match self {
+            Self::Live(live) => Some(live.store.clone()),
+            _ => None,
+        }
+    }
+
+    /// Looks after what was written or is to be sent.
+    pub fn send_mail(&self) {
+        if let Self::Live(live) = self {
+            live.engine.send_mail();
+        }
+    }
+
+    pub fn is_offline(&self) -> bool {
+        matches!(self.status(), Some(Status::Failed(_)))
+    }
+
     pub fn status(&self) -> Option<&Status> {
         match self {
             Self::Live(live) => Some(&live.status),
@@ -520,7 +539,11 @@ impl Mailbox {
     /// There are changes that Gmail does not know yet.
     pub fn has_unsent(&self) -> bool {
         match self {
-            Self::Live(live) => live.store.lock().unwrap().has_unsent().unwrap_or(false),
+            Self::Live(live) => {
+                let store = live.store.lock().unwrap();
+                let waits = |result: mail_core::Result<bool>| result.unwrap_or(false);
+                waits(store.has_unsent()) || waits(store.has_unsaved_drafts())
+            }
             _ => false,
         }
     }
@@ -589,6 +612,8 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
         }
     };
     let store = Arc::new(Mutex::new(Store::open(&config.database)?));
+    // The time to undo starts again, now that the user can see it.
+    store.lock().unwrap().wait_again(mail_core::UNDO_SEND)?;
     let opened = config.database.with_file_name("opened");
     let images = config.database.with_file_name("images");
     let images = Arc::new(Images::new(images, is_fake));
@@ -607,6 +632,11 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
                 Event::Status(status) => mail.set_status(status, cx),
                 Event::BodiesArrived(bodies) => mail.receive_bodies(&bodies, cx),
                 Event::NewMail(new) => notify::new_mail(&new, cx),
+                Event::DraftsChanged
+                | Event::OutboxChanged
+                | Event::NotSent { .. }
+                | Event::Unclear { .. } => mail.desk_changed(cx),
+                Event::Sent { draft } => mail.mail_left(draft, cx),
                 Event::Refused(why) => mail.say(why.into(), cx),
                 Event::Found { turn, result } => mail.receive_found(turn, result, cx),
                 Event::Indexed { left } => mail.receive_index(left, cx),
@@ -670,6 +700,9 @@ impl Mail {
         if new_day {
             self.reload(cx);
         }
+        if self.mailbox.signed_out() {
+            self.desk_changed(cx);
+        }
         // An earlier try may have failed with the connection.
         if let Mailbox::Live(live) = &mut self.mailbox
             && live.status == Status::UpToDate
@@ -688,7 +721,7 @@ fn today() -> Date {
 }
 
 /// The time of day now.
-fn clock() -> String {
+pub fn clock() -> String {
     let now = Timestamp::now().to_zoned_datetime(TimeZone::system());
     now.strftime("%H:%M").to_string()
 }

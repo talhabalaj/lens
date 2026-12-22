@@ -488,7 +488,12 @@ impl Post<'_> {
             return Ok(());
         }
         let ids = [message.to_owned()];
-        sync::save(self.gmail, &mut self.store, &self.gmail.summaries(&ids)?)?;
+        let changes = self.gmail.changes_sent();
+        let sent = self.gmail.summaries(&ids)?;
+        let is_fresh = || self.gmail.changes_sent() == changes;
+        if !sync::save_if(self.gmail, &mut self.store, &sent, &is_fresh)? {
+            return Ok(());
+        }
         self.store.save_contents(&self.gmail.contents(&ids)?)?;
         (self.on_event)(Event::MailChanged);
         Ok(())

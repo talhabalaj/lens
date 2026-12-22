@@ -9,12 +9,15 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 - **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1, with mail bodies in a locked-down webview.
 - **Local first:** your newest mail is kept in SQLite on your Mac. There is no server.
 - **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
+- **Write:** `R` replies, `A` replies to all, `F` forwards and `C` starts a new mail. Plain text, with
+  files, address suggestions, your signature, and 10 seconds to take a sent mail back. Drafts are
+  kept on your Mac and at Gmail.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
-> **Early days.** Lens reads and searches mail, opens links and attached files, and archives, stars,
-> labels, trashes and reports it as spam. It cannot reply yet. See the [roadmap](ROADMAP.md).
+> **Early days.** Lens reads, searches and writes mail, opens links and attached files, and archives,
+> stars, labels, trashes and reports it as spam. It shows only the inbox so far. See the [roadmap](ROADMAP.md).
 
 ## Run
 
@@ -55,7 +58,8 @@ that. So you make a sign-in client in your own Google Cloud project:
    (`quillbox-mac` is left over from an earlier name.)
 
 Mail is stored in `~/Library/Application Support/mail-client`. Signing out in Lens deletes it,
-together with changes that have not reached Gmail by then. Attached files stay at Gmail until you ask
+together with changes and mail that have not reached Gmail by then. It tries to save drafts at Gmail
+first. Attached files stay at Gmail until you ask
 for one. Files you only looked at or opened are deleted at the next start, and files you saved are
 yours.
 

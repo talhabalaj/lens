@@ -24,7 +24,7 @@ pub use attachments::Attachments;
 pub use changes::{Act, Undo};
 pub use compose::{
     Draft, DraftFile, Headers, Kind, MOST_BYTES, Original, Sender, TOO_LARGE, forward, from_mailto,
-    is_same_address, new_mail, read_people, reply, write_person,
+    is_same_address, new_mail, read_people, reply, send_from, write_person,
 };
 pub use drafts::DraftNote;
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};

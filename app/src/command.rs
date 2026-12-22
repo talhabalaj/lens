@@ -6,7 +6,7 @@ use gpui_kit::*;
 use mail_core::{Act, Status};
 
 use crate::{
-    Mail,
+    Mail, compose,
     files::{self, Act as FileAct},
     lens::{bold, key_column},
     mailbox::Attached,
@@ -53,6 +53,8 @@ pub enum Command {
     SignIn,
     SignOut,
     Notifications,
+    /// Everything about mail that the user writes.
+    Write(compose::Act),
 }
 
 impl Command {
@@ -219,6 +221,10 @@ impl Mail {
                 });
             }
         };
+        let writing = self.writing_commands();
+        let (answers, rest): (Vec<_>, _) = writing
+            .into_iter()
+            .partition(|(group, ..)| *group == "This message");
         if let Some(message) = self.current().map(|ix| &self.messages[ix]) {
             let this = "This message";
             if self.reading {
@@ -242,6 +248,9 @@ impl Mail {
             if !self.files.list().is_empty() {
                 add(this, "Attached files", "D", Command::Files);
             }
+            for (group, name, key, act) in &answers {
+                add(group, name, key, Command::Write(*act));
+            }
             add(this, "Done", "E", Command::Done);
             let star = if message.starred {
                 "Remove the star"
@@ -263,6 +272,14 @@ impl Mail {
             }
             add("Go to", "Next conversation", "J", Command::Next);
             add("Go to", "Previous conversation", "K", Command::Previous);
+        }
+        if self.can_take_back() {
+            let key = if self.last.is_none() { "Z" } else { "" };
+            let back = Command::Write(compose::Act::TakeBack);
+            add("Write", "Undo sending or throwing away", key, back);
+        }
+        for (group, name, key, act) in &rest {
+            add(group, name, key, Command::Write(*act));
         }
         add("Go to", "Search", "/", Command::Search);
         add("Go to", "Next split", "Tab", Command::NextSplit);
@@ -343,6 +360,7 @@ impl Mail {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.stop_asking();
+        self.close_compose(window, cx);
         if self.overlay.take().is_some() {
             self.focus.focus(window, cx);
             cx.notify();

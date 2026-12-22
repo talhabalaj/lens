@@ -230,7 +230,26 @@ fn signature(senders: &[Sender], from: Option<&str>) -> String {
     }
 }
 
-/// `me` is the address of the mailbox.
+/// Has a mail sent from another of the user's addresses, with the signature that belongs to it.
+pub fn send_from(draft: &mut Draft, senders: &[Sender], address: &str) {
+    let before = signature(senders, draft.from.as_deref());
+    let usual = senders.iter().any(|it| it.usual && it.address == address);
+    draft.from = (!usual).then(|| address.to_owned());
+    let after = signature(senders, draft.from.as_deref());
+    let quoted = ["\n\nOn ", "\n\n---------- "];
+    if before.is_empty() {
+        let end = quoted.iter().filter_map(|it| draft.body.find(it)).min();
+        draft
+            .body
+            .insert_str(end.unwrap_or(draft.body.len()), &after);
+    } else if let Some(at) = draft.body.find(&before)
+        // Unless the user has changed it.
+        && matches!(draft.body[at + before.len()..].chars().next(), None | Some('\n'))
+    {
+        draft.body.replace_range(at..at + before.len(), &after);
+    }
+}
+
 pub fn new_mail(senders: &[Sender]) -> Draft {
     Draft {
         body: signature(senders, None),
@@ -238,6 +257,7 @@ pub fn new_mail(senders: &[Sender]) -> Draft {
     }
 }
 
+/// `me` is the address of the mailbox.
 pub fn reply(original: &Original, me: &str, senders: &[Sender], all: bool) -> Draft {
     let is_me = |address: &str| {
         is_same_address(address, me)
@@ -1251,5 +1271,35 @@ mod tests {
         assert!(draft.files.is_empty() && draft.id.is_none());
         assert_eq!(from_mailto("https://x.example", &[]), None);
         assert_eq!(from_mailto("mailto:", &[]).unwrap().to, "");
+    }
+
+    #[test]
+    fn another_sender_brings_the_own_signature() {
+        let sender = |address: &str, signature: &str, usual| Sender {
+            address: address.into(),
+            name: "Me".into(),
+            signature: signature.into(),
+            usual,
+        };
+        let senders = [
+            sender("a@x.example", "Home", true),
+            sender("b@x.example", "Work", false),
+            sender("c@x.example", "", false),
+        ];
+        let mut draft = new_mail(&senders);
+        draft.body.insert_str(0, "Hi");
+        draft.body.push_str("\n\nOn 1 May, Bo wrote:\n> x");
+        let first = draft.body.clone();
+        send_from(&mut draft, &senders, "b@x.example");
+        assert_eq!(draft.from.as_deref(), Some("b@x.example"));
+        assert_eq!(draft.body, first.replace("Home", "Work"));
+        send_from(&mut draft, &senders, "c@x.example");
+        assert_eq!(draft.body, "Hi\n\nOn 1 May, Bo wrote:\n> x");
+        send_from(&mut draft, &senders, "a@x.example");
+        assert_eq!((draft.from.as_deref(), &draft.body), (None, &first));
+        // One that the user changed stays.
+        draft.body = draft.body.replace("Home", "Home, mostly");
+        send_from(&mut draft, &senders, "b@x.example");
+        assert!(draft.body.contains("Home, mostly"));
     }
 }
