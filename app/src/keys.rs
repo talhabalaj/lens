@@ -20,6 +20,7 @@ const OTHERS: &[(&str, &str, &str)] = &[
         "Last conversation, or the end of the message",
         "End",
     ),
+    ("This message", "Select, in the list", "Space"),
     ("App", "Close the window", "⌘W"),
     ("App", "Quit", "⌘Q"),
     ("App", "Hide Lens", "⌘H"),

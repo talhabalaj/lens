@@ -206,7 +206,7 @@ impl Mail {
     }
 
     /// Before the sender: whether it is selected, or whether it is unread. `left` and `top` are
-    /// where the dot goes.
+    /// where the dot goes, and the sender begins 20 (16 if not wide) after the dot does.
     pub fn render_mark(
         &self,
         row: usize,
@@ -224,9 +224,15 @@ impl Mail {
         }
         let selected = selecting && self.selection.has(&message.key);
         let border = if selected { colors.gold } else { colors.border };
-        let left = (left - 4.).max(0.);
+        // With 10 between the box and the sender. There is less room in a smaller window, until the
+        // senders move over for a selection.
+        let left = match look.layout {
+            Layout::Wide => left - 6.,
+            _ if selecting => left,
+            _ => left - 6.,
+        };
         // Easier to hit than the box alone, because next to it a click opens the message.
-        let around = left.min(8.);
+        let around = left.clamp(0., 8.);
         Some(
             div()
                 .id(("select", row))
@@ -248,6 +254,15 @@ impl Mail {
         )
     }
 
+    /// How far the senders move over in a smaller window, to have room for the boxes.
+    pub fn indent(&self, layout: Layout) -> f32 {
+        match layout {
+            Layout::Wide => 0.,
+            _ if self.acts_on_selection() => 10.,
+            _ => 0.,
+        }
+    }
+
     /// The row above the line while something is selected: how many, and from whom.
     pub fn render_selected(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
@@ -259,7 +274,7 @@ impl Mail {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
             .text_color(colors.gold)
             .child(checkbox(true, colors.gold, &colors))
             .child(bold(format!("{} selected", self.selection.len())));
@@ -267,14 +282,14 @@ impl Mail {
             div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(if wide { size::RAIL_W } else { 24. }))
+                .pl(px(if wide { size::RAIL_W - 6. } else { 8. }))
                 .pr(layout.margin())
                 .flex()
                 .items_center()
                 .gap(px(16.))
                 .border_t_1()
                 .border_color(colors.line)
-                .child(count.when(wide, |this| this.min_w(px(size::SENDER_W - 16.))))
+                .child(count.when(wide, |this| this.min_w(px(size::SENDER_W - 10.))))
                 .child(
                     div()
                         .flex_1()

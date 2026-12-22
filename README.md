@@ -16,7 +16,7 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
   kept on your Mac and at Gmail.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
-- **Many at once:** `X`, `Shift` with the arrows, `⌘A` or `⇧X` (all from one sender) select
+- **Many at once:** `Space` or `X`, `Shift` with the arrows, `⌘A` or `⇧X` (all from one sender) select
   conversations. One key then changes all of them, and one `Z` takes it back.
 - **Quieter:** `⌘U` unsubscribes from a list, after asking you. `M` mutes a conversation, so replies
   stay out of the inbox. Gmail offers no mute to other apps, so this works only while Lens runs.

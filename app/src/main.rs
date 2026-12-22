@@ -1357,7 +1357,14 @@ impl Render for Mail {
                 true => this.scroll("scrollTo(0, 1e9)", cx),
                 false => this.move_to(usize::MAX, cx),
             }))
-            .on_action::<ScrollDown>(command!(Command::ScrollDown))
+            // In the list there is nothing to scroll, so it selects.
+            .on_action::<ScrollDown>(cx.listener(|this, _, window, cx| {
+                let command = match this.reading {
+                    true => Command::ScrollDown,
+                    false => Command::Select,
+                };
+                this.press(command, window, cx)
+            }))
             .on_action::<Unfold>(command!(Command::Unfold))
             .on_action::<ShowImages>(command!(Command::Images))
             .on_action::<AlwaysImages>(command!(Command::AlwaysImages))

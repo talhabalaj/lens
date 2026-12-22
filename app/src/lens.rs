@@ -688,7 +688,9 @@ impl Mail {
                         .y_flipped(true)
                         .flex_none()
                         .h(list_size.0)
-                        .when(layout == Layout::Wide, |this| this.ml(px(size::RAIL_W))),
+                        .when(layout == Layout::Wide, |this| {
+                            this.ml(px(size::RAIL_W - size::MARK_W))
+                        }),
                     )
                 })
                 .children(second)
@@ -869,10 +871,11 @@ impl Mail {
                 this.move_to(row, cx);
                 this.open_message(cx);
             }));
+        let indent = self.indent(layout);
         if layout == Layout::Narrow {
             return line
                 .pt(px(9.))
-                .pl(px(24.))
+                .pl(px(24. + indent))
                 .border_b_1()
                 .border_color(colors.line)
                 .children(self.render_mark(row, message, (8., 16.), look, cx))
@@ -893,8 +896,14 @@ impl Mail {
         }
         let (sender_width, start, dot_at, gap, time_width) = match layout {
             // The gap that follows is part of the column here, and not at the smaller width.
-            Layout::Wide => (size::SENDER_W - 16., 20., 0., 16., size::TIME_W),
-            _ => (size::SENDER_W_768, 24., 8., 12., size::TIME_W_768),
+            Layout::Wide => (
+                size::SENDER_W + size::MARK_W - 16.,
+                row_start(layout),
+                size::MARK_W,
+                16.,
+                size::TIME_W,
+            ),
+            _ => (size::SENDER_W_768, 24. + indent, 8., 12., size::TIME_W_768),
         };
         // While something is selected, "Done" on one row could mean that row or all of them.
         let hovered = self.hovered == Some(row) && self.can_act() && !self.acts_on_selection();
@@ -1125,7 +1134,12 @@ impl Mail {
             .flex()
             .pt(px(13.))
             .pr(layout.margin())
-            .child(who.w(px(184.)).pl(px(24.)).pr(px(12.)).pt(px(1.)))
+            .child(
+                who.w(px(184.))
+                    .pl(px(24. + self.indent(layout)))
+                    .pr(px(12.))
+                    .pt(px(1.)),
+            )
             .child(
                 div()
                     .relative()
@@ -1185,7 +1199,7 @@ impl Mail {
             .size_full()
             .pt(px(12.))
             .pr(px(16.))
-            .pl(px(24.))
+            .pl(px(24. + self.indent(look.layout)))
             .children(self.render_mark(self.selected, message, (8., 19.), look, cx))
             .child(
                 div()
@@ -1718,6 +1732,9 @@ impl Mail {
             }),
         )
         .track_scroll(&self.below)
+        .when(look.layout == Layout::Wide, |this| {
+            this.ml(px(-size::MARK_W))
+        })
         .flex_1()
         .min_w_0()
         .h_full()
@@ -1763,13 +1780,13 @@ impl Mail {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.muted)
                             .hover(move |style| style.text_color(colors.text))
-                            .child(names[ix])
+                            .child(div().min_w_0().truncate().child(names[ix]))
                             .when(unread[ix] > 0, |this| {
                                 this.child(count(unread[ix], &colors))
                             })
                             .when(at == 0 && on_line && !self.is_writing(), |this| {
-                                this.child(div().flex_1())
-                                    .child(bold("Tab").text_size(px(12.)).text_color(colors.gold))
+                                let key = bold("Tab").text_size(px(12.)).text_color(colors.gold);
+                                this.child(key.flex_none().ml_auto())
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_overlay(window, cx);
@@ -2147,6 +2164,14 @@ impl KeyName for (&'static str, &'static str) {
 }
 
 /// Stands in for mail that is still on its way.
+/// Where the text of a row begins.
+pub fn row_start(layout: Layout) -> f32 {
+    match layout {
+        Layout::Wide => 20. + size::MARK_W,
+        _ => 24.,
+    }
+}
+
 fn placeholder_row(at: usize, look: Look) -> AnyElement {
     let Look { colors, layout } = look;
     let bar = |width: f32| {
@@ -2174,11 +2199,11 @@ fn placeholder_row(at: usize, look: Look) -> AnyElement {
                 div()
                     .flex_none()
                     .w(px(if layout == Layout::Wide {
-                        size::SENDER_W
+                        size::SENDER_W + size::MARK_W
                     } else {
                         184.
                     }))
-                    .pl(px(if layout == Layout::Wide { 20. } else { 24. }))
+                    .pl(px(row_start(layout)))
                     .child(bar(short)),
             )
             .child(div().flex_1().child(bar(long))),

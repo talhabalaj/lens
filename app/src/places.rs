@@ -633,7 +633,7 @@ impl Mail {
         div()
             .h(layout.row_height())
             .w_full()
-            .pl(px(if layout == Layout::Wide { 20. } else { 24. }))
+            .pl(px(crate::lens::row_start(layout)))
             .pr(layout.margin())
             .flex()
             .items_center()

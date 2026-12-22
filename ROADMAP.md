@@ -112,7 +112,7 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 
 | Item | Size | Notes |
 |---|---|---|
-| Select several | M | **Built.** `X`, Shift with the arrows or J and K, `⌘A`, `⇧X` for all from this sender in the list, or the mouse. Then any action, with one undo. More than 5 conversations go to Gmail together. Tried only against a stand-in for Gmail so far, also moving many to the trash at once. |
+| Select several | M | **Built.** Space or `X`, Shift with the arrows or J and K, `⌘A`, `⇧X` for all from this sender in the list, or the mouse. Then any action, with one undo. More than 5 conversations go to Gmail together. Tried only against a stand-in for Gmail so far, also moving many to the trash at once. |
 | Unsubscribe | S | **Built.** `⌘U`, then Y. One request when the sender supports it (RFC 8058) and Gmail's checks show that the headers are really theirs. Otherwise their page, or an email that you look at and send. Tried only against made-up senders so far. |
 | Snooze | M | **On this Mac only.** Gmail offers no snooze to other apps. |
 | Remind if no reply | M | Same mechanism as snooze. |
@@ -145,7 +145,7 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 
 ## Things that limit the plan
 
-**Google login (needs a decision).** The Google app is in testing, so the login ends every 7 days. Publishing it ends that, and needs the privacy page to be public. Google allows personal use by a few people you know without verification. A public release needs verification, and a security assessment if mail passes through a server.
+**Google login.** The author's Google app is published, so its login no longer ends every 7 days, as it does for an app in testing. Google allows personal use by a few people you know without verification. A public release needs verification, and a security assessment if mail passes through a server.
 
 **Gmail's speed limit.** Gmail allows 6,000 units per minute per user. Costs that matter:
 
