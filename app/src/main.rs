@@ -48,8 +48,6 @@ actions!(
         SignIn,
         ScrollDown,
         ScrollUp,
-        NextPart,
-        PreviousPart,
         Unfold,
         ShowImages,
         AlwaysImages,
@@ -333,6 +331,24 @@ impl Mail {
     fn in_conversation(&self) -> bool {
         self.current()
             .is_some_and(|ix| self.messages[ix].is_conversation())
+    }
+
+    /// Moves between mail in the list. In open mail it scrolls, and in a conversation it also goes
+    /// on to the next message.
+    fn arrow(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.reading {
+            self.step(down, cx);
+        } else if self.in_conversation() {
+            let script = if down {
+                email_view::DOWN
+            } else {
+                email_view::UP
+            };
+            self.in_page(script, cx);
+        } else {
+            let by = if down { 80 } else { -80 };
+            self.scroll(&format!("scrollBy(0, {by})"), cx);
+        }
     }
 
     /// By almost a screen.
@@ -787,8 +803,8 @@ impl Mail {
             Command::ScrollUp => self.scroll_page(-1., cx),
             Command::Images => self.show_images(cx),
             Command::AlwaysImages => self.switch_images(cx),
-            Command::NextPart => self.in_page(email_view::NEXT_PART, cx),
-            Command::PreviousPart => self.in_page(email_view::PREVIOUS_PART, cx),
+            Command::Down => self.arrow(true, cx),
+            Command::Up => self.arrow(false, cx),
             Command::TogglePart => self.in_page(email_view::TOGGLE_PART, cx),
             Command::Unfold => self.in_page(email_view::TOGGLE_FOLDS, cx),
             Command::NextSplit => self.step_split(1, cx),
@@ -861,15 +877,8 @@ impl Render for Mail {
             .on_action::<SelectNext>(command!(Command::Next))
             .on_action::<SelectPrevious>(command!(Command::Previous))
             .on_action::<ScrollUp>(command!(Command::ScrollUp))
-            // In the list these keys move between mail, and in open mail they scroll it.
-            .on_action(cx.listener(|this, _: &Down, _, cx| match this.reading {
-                true => this.scroll("scrollBy(0, 80)", cx),
-                false => this.step(true, cx),
-            }))
-            .on_action(cx.listener(|this, _: &Up, _, cx| match this.reading {
-                true => this.scroll("scrollBy(0, -80)", cx),
-                false => this.step(false, cx),
-            }))
+            .on_action::<Down>(command!(Command::Down))
+            .on_action::<Up>(command!(Command::Up))
             .on_action(cx.listener(|this, _: &First, _, cx| match this.reading {
                 true => this.scroll("scrollTo(0, 0)", cx),
                 false => this.move_to(0, cx),
@@ -882,8 +891,6 @@ impl Render for Mail {
             .on_action::<Unfold>(command!(Command::Unfold))
             .on_action::<ShowImages>(command!(Command::Images))
             .on_action::<AlwaysImages>(command!(Command::AlwaysImages))
-            .on_action::<NextPart>(command!(Command::NextPart))
-            .on_action::<PreviousPart>(command!(Command::PreviousPart))
             .on_action::<NextSplit>(command!(Command::NextSplit))
             .on_action::<PreviousSplit>(command!(Command::PreviousSplit))
             .on_action::<Sync>(command!(Command::Sync))
@@ -942,8 +949,6 @@ fn main() {
                 KeyBinding::new("o", Unfold, mail),
                 KeyBinding::new("i", ShowImages, mail),
                 KeyBinding::new("shift-i", AlwaysImages, mail),
-                KeyBinding::new("n", NextPart, mail),
-                KeyBinding::new("p", PreviousPart, mail),
                 KeyBinding::new("shift-space", ScrollUp, mail),
                 KeyBinding::new("tab", NextSplit, mail),
                 KeyBinding::new("shift-tab", PreviousSplit, mail),

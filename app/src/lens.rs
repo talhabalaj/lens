@@ -235,7 +235,7 @@ impl Mail {
         let conversation = self.reading && self.in_conversation();
         if conversation {
             hints.extend([
-                ("N P", "Move", Command::NextPart),
+                ("Up Down", "Move", Command::Down),
                 ("Enter", "Fold", Command::TogglePart),
                 ("O", "All", Command::Unfold),
                 if self.mailbox.can_change() {

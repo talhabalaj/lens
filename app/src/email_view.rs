@@ -406,9 +406,21 @@ pub const TOGGLE_FOLDS: &str = "
     if (!open) scrollTo(0, 0);
     mark(shown(at) ? at : rows.at(-1));
 ";
-pub const NEXT_PART: &str = "mark(rows.slice(rows.indexOf(at) + 1).find(shown) ?? at);";
-pub const PREVIOUS_PART: &str =
-    "mark(rows.slice(0, rows.indexOf(at)).reverse().find(shown) ?? at);";
+/// Scrolls through the marked message, and goes to the next one at its end.
+pub const DOWN: &str = "
+    const next = rows.slice(rows.indexOf(at) + 1).find(shown);
+    if (away() || below(at) || !next) scroll(80);
+    else mark(next);
+";
+/// The same upwards. A long message is entered at its end.
+pub const UP: &str = "
+    const previous = rows.slice(0, rows.indexOf(at)).reverse().find(shown);
+    if (away() || box(at).top < -1 || !previous) scroll(-80);
+    else {
+        mark(previous);
+        if (below(previous)) scrollBy(0, box(previous).bottom - innerHeight);
+    }
+";
 /// Folds or unfolds the marked message, or shows those behind \"more messages\".
 pub const TOGGLE_PART: &str = "
     const part = at.parentElement;
@@ -431,6 +443,18 @@ pub fn in_conversation(script: &str) -> String {
                 row.classList.add('at');
                 const block = row.parentElement.open ? 'start' : 'nearest';
                 row.scrollIntoView({{ block }});
+            }};
+            const box = row => row.parentElement.getBoundingClientRect();
+            const below = row => box(row).bottom > innerHeight + 1;
+            const away = () => box(at).bottom <= 0 || box(at).top >= innerHeight;
+            // The mark follows when the page was scrolled past its message.
+            const scroll = by => {{
+                scrollBy(0, by);
+                const seen = rows.filter(row => shown(row) && box(row).bottom > 0);
+                if (away() && seen.length) {{
+                    at.classList.remove('at');
+                    seen[0].classList.add('at');
+                }}
             }};
             {script}
         }})()"

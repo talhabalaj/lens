@@ -23,8 +23,9 @@ pub enum Command {
     ScrollUp,
     /// Shows all messages of a conversation in full, or only the newest.
     Unfold,
-    NextPart,
-    PreviousPart,
+    /// Scrolls, and moves between the messages of a conversation.
+    Down,
+    Up,
     TogglePart,
     /// Shows the images of this message that are on the web.
     Images,
@@ -143,8 +144,8 @@ impl Mail {
                 }
                 if message.is_conversation() {
                     let this = "This conversation";
-                    add(this, "Next message", "N", Command::NextPart);
-                    add(this, "Previous message", "P", Command::PreviousPart);
+                    add(this, "Next message", "Down", Command::Down);
+                    add(this, "Previous message", "Up", Command::Up);
                     add(this, "Fold or unfold", "Enter", Command::TogglePart);
                     add(this, "Unfold all", "O", Command::Unfold);
                 }
