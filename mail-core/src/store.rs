@@ -124,6 +124,8 @@ pub struct Summary {
     /// The message itself is downloaded after the list.
     pub has_body: bool,
     pub has_html: bool,
+    /// New messages in its conversation stay out of the inbox.
+    pub muted: bool,
 }
 
 pub struct Store {
@@ -246,7 +248,8 @@ impl Store {
             "SELECT m.id, m.date, m.sender, m.address, m.subject, m.snippet,
                     group_concat(l.label_id, char(31)), group_concat(n.name, char(31)),
                     b.message_id IS NOT NULL, b.html IS NOT NULL,
-                    p.message_id IS NOT NULL, m.thread_id
+                    p.message_id IS NOT NULL, m.thread_id,
+                    m.thread_id IN (SELECT thread_id FROM muted)
              FROM messages m
              LEFT JOIN bodies b ON b.message_id = m.id
              LEFT JOIN primary_tab p ON p.message_id = m.id
@@ -275,6 +278,7 @@ impl Store {
                 has_html: row.get(9)?,
                 primary: row.get(10)?,
                 thread_id: row.get(11)?,
+                muted: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

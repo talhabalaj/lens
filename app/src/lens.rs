@@ -75,6 +75,33 @@ pub fn label(name: &SharedString, colors: &Colors) -> Div {
         .child(div().max_w(px(120.)).truncate().child(name.clone()))
 }
 
+pub fn checkbox(checked: bool, border: Hsla, colors: &Colors) -> Div {
+    div()
+        .flex_none()
+        .size(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size::RADIUS_CHECKBOX))
+        .border_1()
+        .border_color(border)
+        .when(checked, |this| {
+            this.bg(colors.gold)
+                .child(glyph(Glyph::Check, 12., colors.on_gold))
+        })
+}
+
+/// Said in words, because the row is gone from the inbox and this is only seen in a search.
+fn muted(message: &Message, colors: &Colors) -> Option<Div> {
+    message.muted.then(|| {
+        div()
+            .flex_none()
+            .set(text::SMALL)
+            .text_color(colors.muted)
+            .child("Muted")
+    })
+}
+
 /// As many labels as fit in a row, and how many more there are.
 fn labels(message: &Message, layout: Layout, colors: &Colors) -> Vec<Div> {
     let most = if layout == Layout::Wide { 3 } else { 1 };
@@ -97,7 +124,7 @@ fn labels(message: &Message, layout: Layout, colors: &Colors) -> Vec<Div> {
     labels
 }
 
-fn unread_dot(message: &Message, colors: &Colors) -> Option<Div> {
+pub fn unread_dot(message: &Message, colors: &Colors) -> Option<Div> {
     message.unread.then(|| {
         div()
             .absolute()
@@ -241,8 +268,11 @@ impl Mail {
             }
             Scene::Message => {}
         }
+        let selecting = self.acts_on_selection();
         hints.push(if self.reading {
             ("Esc", "Back", Command::Back)
+        } else if selecting {
+            ("Esc", "Clear", Command::Back)
         } else {
             ("Enter", "Open", Command::Open)
         });
@@ -261,7 +291,13 @@ impl Mail {
             return hints;
         }
         if self.mailbox.can_change() {
-            let unread = self.current().is_some_and(|ix| self.messages[ix].unread);
+            let unread = match selecting {
+                true => self.visible.iter().any(|&ix| {
+                    let message = &self.messages[ix];
+                    message.unread && self.selection.has(&message.key)
+                }),
+                false => self.current().is_some_and(|ix| self.messages[ix].unread),
+            };
             hints.extend([
                 ("E", "Done", Command::Done),
                 ("S", "Star", Command::Star),
@@ -518,11 +554,22 @@ impl Mail {
 
     pub fn render_above(&mut self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
-        if self.scrolled && self.overlay.is_none() {
+        if self.scrolled && self.overlay.is_none() && !self.unsubscribing.is_busy() {
             return None;
         }
         // The row next to the line is where the app speaks, when it has something to say.
-        let slip = self.render_slip(look, cx).or_else(|| {
+        let slip = self.render_slip(look, cx);
+        // A selection can wait here while an open message is changed, so it is always told.
+        let slip = slip.map(|row| match self.acts_on_selection() {
+            true => row.child(
+                bold(format!("{} selected", self.selection.len()))
+                    .flex_none()
+                    .pl(px(16.))
+                    .text_color(colors.gold),
+            ),
+            false => row,
+        });
+        let slip = slip.or_else(|| self.render_selected(look, cx)).or_else(|| {
             let notice = self.render_notice(look, cx);
             notice.filter(|_| layout != Layout::Wide).map(|notice| {
                 notice
@@ -577,6 +624,9 @@ impl Mail {
     /// Confirms the last change, for a while.
     fn render_slip(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
+        if let Some(slip) = self.render_unsubscribe_slip(look) {
+            return Some(slip);
+        }
         self.slip.as_ref()?;
         if let Some(failure) = &self.failure {
             let row = div()
@@ -592,10 +642,14 @@ impl Mail {
                 .border_t_1()
                 .border_color(colors.line)
                 .text_color(colors.negative);
-            return Some(row.child(bold(failure.clone()).truncate()));
+            let failure = bold(failure.clone()).flex_1().min_w_0().truncate();
+            return Some(row.child(failure));
         }
         let Change {
-            summary, before, ..
+            summary,
+            about,
+            sender,
+            ..
         } = self.last.as_ref()?;
         let summary = div()
             .flex()
@@ -627,7 +681,7 @@ impl Mail {
                         .min_w_0()
                         .truncate()
                         .text_color(colors.text_soft)
-                        .child(before.subject.clone()),
+                        .child(about.clone()),
                 )
                 .when(layout != Layout::Narrow, |this| {
                     this.child(
@@ -635,7 +689,7 @@ impl Mail {
                             .flex_none()
                             .px(px(12.))
                             .text_color(colors.muted)
-                            .child(before.sender.clone()),
+                            .child(sender.clone()),
                     )
                 })
                 .child(self.render_hint("undo", ("Z", "undo", Command::Undo), look, cx)),
@@ -660,7 +714,7 @@ impl Mail {
         let star = message
             .starred
             .then(|| glyph(Glyph::Star, size::ICON_SMALL, colors.text));
-        let dot = unread_dot(message, &colors);
+        let selected = self.acts_on_selection() && self.selection.has(&message.key);
         let above = row < self.selected;
         let height = f32::from(layout.row_height());
         // The row that was on the line until now.
@@ -684,8 +738,23 @@ impl Mail {
             .w_full()
             .h(layout.row_height())
             .pr(layout.margin())
-            .hover(move |style| style.bg(colors.hover))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .when(selected, |this| this.bg(colors.gold.opacity(0.14)))
+            // A selected row keeps its colour under the mouse.
+            .when(!selected, |this| {
+                this.hover(move |style| style.bg(colors.hover))
+            })
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.hovered = Some(row);
+                } else if this.hovered == Some(row) {
+                    this.hovered = None;
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if this.select_by_click(row, event.modifiers(), cx) {
+                    return;
+                }
                 this.focus.focus(window, cx);
                 this.close_overlay(window, cx);
                 this.show_results(cx);
@@ -698,13 +767,14 @@ impl Mail {
                 .pl(px(24.))
                 .border_b_1()
                 .border_color(colors.line)
-                .children(dot.map(|dot| dot.left(px(8.)).top(px(16.))))
+                .children(self.render_mark(row, message, (8., 16.), look, cx))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.))
                         .child(div().flex_1().min_w_0().child(sender(message, &colors)))
+                        .children(muted(message, &colors))
                         .children(labels(message, layout, &colors))
                         .children(star)
                         .child(small(0.).child(message.time.clone())),
@@ -717,7 +787,9 @@ impl Mail {
             Layout::Wide => (size::SENDER_W - 16., 20., 0., 16., size::TIME_W),
             _ => (size::SENDER_W_768, 24., 8., 12., size::TIME_W_768),
         };
-        let hovered = self.hovered == Some(row) && self.mailbox.can_change();
+        // While something is selected, "Done" on one row could mean that row or all of them.
+        let hovered =
+            self.hovered == Some(row) && self.mailbox.can_change() && !self.acts_on_selection();
         let action = |name: &'static str, command: Command| {
             div()
                 .id(name)
@@ -742,7 +814,7 @@ impl Mail {
         line.flex()
             .items_center()
             .gap(px(gap))
-            .children(dot.map(|dot| dot.left(px(dot_at)).top(px(16.))))
+            .children(self.render_mark(row, message, (dot_at, 16.), look, cx))
             .child(
                 div()
                     .flex_none()
@@ -751,17 +823,10 @@ impl Mail {
                     .child(sender(message, &colors)),
             )
             .child(subject_run(message, &colors))
+            .children(muted(message, &colors))
             .children(labels(message, layout, &colors))
             .children(star)
             .child(end)
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over {
-                    this.hovered = Some(row);
-                } else if this.hovered == Some(row) {
-                    this.hovered = None;
-                }
-                cx.notify();
-            }))
             .into_any_element()
     }
 
@@ -769,7 +834,7 @@ impl Mail {
 
     pub fn render_line(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Look { colors, layout } = look;
-        let small = self.scrolled && self.overlay.is_none();
+        let small = self.scrolled && self.overlay.is_none() && !self.unsubscribing.is_busy();
         let line = div()
             .flex_none()
             .w_full()
@@ -788,6 +853,9 @@ impl Mail {
         if let Some(content) = self.render_search_line(look, cx) {
             return line.child(content).into_any_element();
         }
+        if let Some(content) = self.render_unsubscribe_line(look, cx) {
+            return line.child(content).into_any_element();
+        }
         let scene = self.scene();
         let Some(ix) = self.current().filter(|_| scene == Scene::Message) else {
             let panel = self.panel(&scene, look, cx);
@@ -799,16 +867,25 @@ impl Mail {
         let content = if small {
             self.render_small_line(message, look, cx)
         } else if layout == Layout::Narrow {
-            self.render_narrow_line(message, look)
+            self.render_narrow_line(message, look, cx)
         } else {
             self.render_message_line(message, look, cx)
         };
         // With the mouse the line itself is the way in.
+        let row = self.selected;
         line.id("line")
             .when(!self.reading, |this| {
-                this.on_click(
-                    cx.listener(|this, _, window, cx| this.run(Command::Open, window, cx)),
-                )
+                this.on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    this.hovered = over.then_some(row);
+                    cx.notify();
+                }))
+                .on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        if !this.select_by_click(row, event.modifiers(), cx) {
+                            this.run(Command::Open, window, cx)
+                        }
+                    },
+                ))
             })
             .child(content)
             .into_any_element()
@@ -849,14 +926,12 @@ impl Mail {
                 .child(content)
         };
         let shift = px(self.travel.offset(size::ROW_H));
+        let dot_at = if wide { (0., 11.) } else { (8., 8.) };
         let who = div()
             .relative()
             .top(shift)
             .flex_none()
-            .children(unread_dot(message, &colors).map(|dot| {
-                dot.left(px(if wide { 0. } else { 8. }))
-                    .top(px(if wide { 11. } else { 8. }))
-            }))
+            .children(self.render_mark(self.selected, message, dot_at, look, cx))
             .child(
                 div()
                     .set(text::SENDER)
@@ -888,6 +963,7 @@ impl Mail {
             .flex()
             .gap(px(16.))
             .overflow_hidden()
+            .children(muted(message, &colors))
             .children(message.labels.iter().map(|name| label(name, &colors)))
             .when(message.starred, |this| {
                 this.child(glyph(Glyph::Star, size::ICON_SMALL, colors.text))
@@ -981,7 +1057,7 @@ impl Mail {
             .children(files)
     }
 
-    fn render_narrow_line(&self, message: &Message, look: Look) -> Div {
+    fn render_narrow_line(&self, message: &Message, look: Look, cx: &mut Context<Self>) -> Div {
         let colors = look.colors;
         div()
             .relative()
@@ -990,7 +1066,7 @@ impl Mail {
             .pt(px(12.))
             .pr(px(16.))
             .pl(px(24.))
-            .children(unread_dot(message, &colors).map(|dot| dot.left(px(8.)).top(px(19.))))
+            .children(self.render_mark(self.selected, message, (8., 19.), look, cx))
             .child(
                 div()
                     .flex()
@@ -1049,6 +1125,7 @@ impl Mail {
                     .mt(px(9.))
                     .flex()
                     .gap(px(16.))
+                    .children(muted(message, &colors))
                     .children(
                         message
                             .labels

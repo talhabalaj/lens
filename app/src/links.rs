@@ -58,6 +58,17 @@ impl Link {
         Some(Self { address, host })
     }
 
+    /// The server it leads to.
+    pub fn host(&self) -> &str {
+        &self.address[self.host.clone()]
+    }
+
+    /// The email address of a `mailto:` link.
+    pub fn mailbox(&self) -> &str {
+        let address = self.address.trim_start_matches("mailto:");
+        address.split('?').next().unwrap_or_default()
+    }
+
     /// The address to show, and where in it the server is.
     pub fn shown(&self) -> (String, Range<usize>) {
         let (host, start) = (&self.address[self.host.clone()], self.host.start);
@@ -210,7 +221,7 @@ impl Mail {
         }
     }
 
-    fn open_link(&self, link: &Link, cx: &App) {
+    pub fn open_link(&self, link: &Link, cx: &App) {
         if logs_opens() {
             println!("open {}", link.address);
         } else {

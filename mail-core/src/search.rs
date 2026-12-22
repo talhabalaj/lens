@@ -563,6 +563,7 @@ pub struct Sample {
     pub text: Option<String>,
     /// Gmail's own label ids, or the names of others.
     pub labels: Vec<String>,
+    pub muted: bool,
 }
 
 /// The condition for one part of a query, and what goes in its gaps.
@@ -668,6 +669,12 @@ impl Store {
         let mut names = vec![];
         let (mut messages, mut contents) = (vec![], vec![]);
         for sample in samples {
+            if sample.muted {
+                store.db.execute(
+                    "INSERT OR IGNORE INTO muted VALUES (?1)",
+                    [&sample.thread_id],
+                )?;
+            }
             for label in &sample.labels {
                 if label.to_uppercase() != *label && !names.contains(label) {
                     names.push(label.clone());
@@ -1208,6 +1215,7 @@ mod tests {
             html: Some(html.into()),
             text: None,
             labels: vec!["INBOX".into()],
+            muted: false,
         }
     }
 
@@ -1402,6 +1410,18 @@ mod tests {
         let unclear = query("dinner after:20");
         assert_eq!(unclear.unclear, ["after:20"]);
         assert_eq!(unclear.for_gmail(), Some("dinner"));
+    }
+
+    #[test]
+    fn finds_what_is_muted_and_does_not_ask_gmail_for_it() {
+        let mut store = store();
+        assert!(find(&store, "is:muted").is_empty());
+        store.change("old", &crate::Act::Mute(true)).unwrap();
+        assert_eq!(find(&store, "is:muted"), ["old"]);
+        assert_eq!(find(&store, "is:muted invoice"), ["old"]);
+        assert!(find(&store, "-is:muted").iter().all(|id| id != "old"));
+        // Gmail's own mute is another one.
+        assert_eq!(query("is:muted invoice").for_gmail(), None);
     }
 
     #[test]
