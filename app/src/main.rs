@@ -14,6 +14,7 @@ mod mailto;
 mod menu;
 mod motion;
 mod notify;
+mod places;
 mod reader;
 mod search;
 mod selection;
@@ -80,6 +81,7 @@ actions!(
         PreviousValue,
         NextValue,
         Search,
+        Go,
         Sync,
         SignIn,
         ScrollDown,
@@ -114,7 +116,7 @@ struct Change {
     sender: SharedString,
     /// Those in the list, each with its place there.
     before: Vec<(usize, Message)>,
-    /// The same in the inbox, when this was done to sample mail in a search.
+    /// The same in the inbox, when this was done to sample mail in another list.
     inbox: Vec<Message>,
     /// `None` for sample mail, where `before` is enough.
     undo: Option<mail_core::Undo>,
@@ -149,6 +151,13 @@ struct Mail {
     overlay: Option<Overlay>,
     /// The list shows what this found, and not the inbox.
     search: Option<search::Search>,
+    /// The list shows this place, and not the inbox. A search goes on top of it.
+    elsewhere: Option<places::Elsewhere>,
+    /// The mail of the inbox, while the list shows something else.
+    aside: Vec<Message>,
+    lists: places::Lists,
+    /// Waits for whoever moves through the list to stop at a message.
+    stopping: Option<Task<()>>,
     last: Option<Change>,
     /// Runs while the row above the line tells what the last change did.
     slip: Option<Task<()>>,
@@ -275,6 +284,10 @@ impl Mail {
                 first_sync: false,
                 overlay: None,
                 search: None,
+                elsewhere: None,
+                aside: vec![],
+                lists: places::Lists::default(),
+                stopping: None,
                 last: None,
                 slip: None,
                 failure: None,
@@ -483,7 +496,7 @@ impl Mail {
     }
 
     fn refilter(&mut self) {
-        let everywhere = self.search.is_some();
+        let everywhere = self.is_away();
         let split = |ix: usize| everywhere || self.messages[ix].split == self.split;
         self.visible = (0..self.messages.len())
             .filter(|&ix| split(ix) && !self.messages[ix].done)
@@ -495,6 +508,8 @@ impl Mail {
     fn show_split(&mut self, split: usize, cx: &mut Context<Self>) {
         self.end_search(cx);
         self.selection.clear();
+        self.leave_place(cx);
+        self.stop_going(cx);
         self.split = split;
         self.motion = None;
         self.refilter();
@@ -504,13 +519,22 @@ impl Mail {
 
     /// Shows the mailbox as it is now, staying on the same message.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if !self.mailbox.has_mail() {
+            // Signed out.
+            self.forget_lists();
+        }
         if self.search.is_some() {
             return self.refresh_results(cx);
         }
-        let key = self.current().map(|ix| self.messages[ix].key.clone());
-        self.messages = self.mailbox.messages();
+        if self.elsewhere.is_some() && !self.mailbox.has_mail() {
+            return self.show_split(0, cx);
+        }
         self.refresh_label_list();
-        self.refilter();
+        self.read_again(cx);
+    }
+
+    /// The list is a new one, and should still show this message.
+    fn stay_on(&mut self, key: Option<SharedString>, cx: &mut Context<Self>) {
         let row = self
             .visible
             .iter()
@@ -574,6 +598,8 @@ impl Mail {
         self.above.scroll_to_item_strict(0, ScrollStrategy::Bottom);
         self.below.scroll_to_item_strict(0, ScrollStrategy::Top);
         cx.notify();
+        // Also if nothing is left here, because Gmail may have older mail.
+        self.near_row(self.selected, true, cx);
         let Some(message) = self.current() else {
             self.close_message(cx);
             return;
@@ -589,16 +615,17 @@ impl Mail {
     fn load_current(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.current() else { return };
         let message = &self.messages[ix];
-        let wanted = Some((message.key.clone(), message.parts.len()));
+        let page: SharedString = message.page_key().into();
+        let wanted = Some((page.clone(), message.parts.len()));
         if self.loaded != wanted {
-            let same = self.loaded.as_ref().map(|(key, _)| key) == Some(&message.key);
+            let same = self.loaded.as_ref().map(|(key, _)| key) == Some(&page);
             if !same {
                 self.files.forget();
             }
             self.loaded = wanted;
             self.load_page(cx);
             self.load_details();
-            self.want_current_bodies();
+            self.want_bodies_soon(cx);
         }
     }
 
@@ -669,7 +696,7 @@ impl Mail {
                 images,
             },
             _ => Page::Conversation {
-                key: message.key.to_string(),
+                key: message.page_key(),
                 unfold_from: message.unfold_from(),
                 images,
             },
@@ -682,6 +709,20 @@ impl Mail {
         self.match_page_background(cx);
         self.loads.borrow_mut().request(&url);
         self.webview.update(cx, |view, _| view.load_url(&url));
+    }
+
+    /// Whoever only passes by does not need the text, and each costs a share of what Gmail allows
+    /// in a minute.
+    fn want_bodies_soon(&mut self, cx: &mut Context<Self>) {
+        if self.reading {
+            self.stopping = None;
+            return self.want_current_bodies();
+        }
+        self.stopping = Some(cx.spawn(async move |mail, cx| {
+            let wait = Duration::from_millis(time::STOP);
+            cx.background_executor().timer(wait).await;
+            let _ = mail.update(cx, |mail, _| mail.want_current_bodies());
+        }));
     }
 
     fn want_current_bodies(&self) {
@@ -701,11 +742,12 @@ impl Mail {
         let loaded = self.loaded.as_ref().map(|(key, _)| key);
         let (mut shown, mut described) = (false, false);
         for message in &mut self.messages {
+            let is_loaded = loaded
+                .is_some_and(|page| page.starts_with(&*message.key) && *page == message.page_key());
             for part in &mut message.parts {
                 let Some((_, html)) = bodies.iter().find(|(id, _)| *part.key == **id) else {
                     continue;
                 };
-                let is_loaded = loaded == Some(&message.key);
                 shown |= is_loaded && !part.has_body;
                 // Also when only the attachments were missing.
                 described |= is_loaded;
@@ -724,7 +766,14 @@ impl Mail {
 
     fn open_by_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.end_search(cx);
+        self.leave_place(cx);
+        self.stop_going(cx);
         let has = |message: &Message| message.parts.iter().any(|part| part.key == key);
+        if !self.messages.iter().any(has) && matches!(self.mailbox, Mailbox::Live(_)) {
+            // It may have come in a moment ago.
+            self.touched();
+            self.messages = self.mailbox.messages();
+        }
         let found = self.messages.iter().position(has);
         self.close_overlay(window, cx);
         let Some(ix) = found else {
@@ -765,10 +814,12 @@ impl Mail {
     }
 
     fn mark_read(&mut self, ix: usize) {
-        if self.search.is_some() {
-            let key = self.messages[ix].key.clone();
+        let key = self.messages[ix].key.clone();
+        if self.is_away() {
             self.mailbox.complete(&key);
             self.read_in_inbox(&key);
+        } else {
+            self.mailbox.complete_if_left(&key);
         }
         let message = &mut self.messages[ix];
         message.unread = false;
@@ -777,6 +828,7 @@ impl Mail {
             .filter_map(|part| std::mem::take(&mut part.unread).then(|| part.key.clone()))
             .collect();
         if !unread.is_empty() {
+            self.touched();
             self.mailbox.mark_read(unread.iter());
         }
     }
@@ -791,6 +843,7 @@ impl Mail {
         self.reading = true;
         self.first_sync = false;
         self.scrolled = false;
+        self.want_current_bodies();
         self.mark_read(message);
         cx.notify();
     }
@@ -808,6 +861,7 @@ impl Mail {
     fn show_page(&mut self, cx: &mut Context<Self>) {
         let show = (self.reading || self.parted > 0.)
             && self.overlay.is_none()
+            && !self.shows_goals()
             && self
                 .current()
                 .is_some_and(|ix| self.messages[ix].has_body());
@@ -849,12 +903,15 @@ impl Mail {
             Ok(undo) => undo,
             Err(error) => return self.say(error.to_string().into(), cx),
         };
+        self.touched();
         let mut inbox = vec![];
         if self.search.is_some() {
             // A result still matches when it is not in the inbox any more.
             for &ix in &places {
                 self.messages[ix].done = matches!(act, Act::Trash | Act::Spam);
             }
+        }
+        if self.is_away() {
             inbox = self.change_inbox(&keys, &act, cx);
         }
         let (about, sender) = match (&before[..], &act) {
@@ -924,10 +981,30 @@ impl Mail {
         self.show_slip(cx);
     }
 
-    fn run_on(&mut self, keys: Vec<SharedString>, command: Command, cx: &mut Context<Self>) {
-        let wanted: HashSet<_> = keys.iter().collect();
-        let messages = self.messages.iter().filter(|it| wanted.contains(&it.key));
-        let messages: Vec<_> = messages.collect();
+    fn run_on(&mut self, mut keys: Vec<SharedString>, command: Command, cx: &mut Context<Self>) {
+        let wanted: HashSet<_> = keys.iter().cloned().collect();
+        let mut messages = vec![];
+        let mut here = None;
+        let mut refused = None;
+        for message in self.messages.iter().filter(|it| wanted.contains(&it.key)) {
+            match self.act_here(message, command) {
+                Ok(other) => {
+                    here = other;
+                    messages.push(message);
+                }
+                Err(why) => refused = Some(why),
+            }
+        }
+        if let Some(why) = refused {
+            if messages.is_empty() {
+                return self.refuse(why, cx);
+            }
+            // The others of a selection still can.
+            keys.retain(|key| messages.iter().any(|it| it.key == *key));
+        }
+        if let Some((act, summary)) = here {
+            return self.change(keys, act, summary.into(), cx);
+        }
         // What switches something does the same to all of them.
         let all = |is: fn(&&Message) -> bool| messages.iter().all(is);
         let (act, summary) = match command {
@@ -965,6 +1042,7 @@ impl Mail {
         let Some(last) = self.last.take() else {
             return;
         };
+        self.touched();
         let (before, undo) = (&last.before, &last.undo);
         self.slip = None;
         self.failure = None;
@@ -982,7 +1060,7 @@ impl Mail {
                 if let Err(error) = self.mailbox.undo(undo) {
                     return self.say(error.to_string().into(), cx);
                 }
-                if self.search.is_none() {
+                if !self.is_away() {
                     self.messages = self.mailbox.messages();
                 }
             }
@@ -994,7 +1072,7 @@ impl Mail {
                 }
             }
         }
-        if self.search.is_some() {
+        if self.is_away() {
             self.restore_results(&last, cx);
         }
         if before.len() > 1 && !was_done {
@@ -1011,8 +1089,8 @@ impl Mail {
         if self.messages[ix].unread {
             self.close_message(cx);
         }
-        // The results of a search are all in one list.
-        let same_split = self.search.is_some() || self.split == self.messages[ix].split;
+        // Other lists have no splits.
+        let same_split = self.is_away() || self.split == self.messages[ix].split;
         if !same_split {
             self.split = self.messages[ix].split;
         }
@@ -1043,13 +1121,18 @@ impl Mail {
         if !matches!(command, Command::Unsubscribe) {
             self.unsubscribing.leave();
         }
-        if self.run_selection(command, cx) || self.run_in_search(command, window, cx) {
+        if self.run_selection(command, cx)
+            || self.run_in_search(command, window, cx)
+            || self.run_in_place(command, window, cx)
+        {
             return;
         }
         match command {
             // Handled above.
             Command::Search
             | Command::Muted
+            | Command::Go
+            | Command::To(_)
             | Command::Select
             | Command::SelectDown
             | Command::SelectUp
@@ -1110,7 +1193,7 @@ impl Mail {
                 let is_selection = self.acts_on_selection();
                 self.run_on(self.targets(), command, cx);
                 // So that nothing is done to them by the way later.
-                if is_selection {
+                if is_selection && self.failure.is_none() {
                     self.selection.clear();
                 }
             }
@@ -1193,6 +1276,7 @@ impl Render for Mail {
             .key_context(
                 if self.files.is_asking()
                     || self.links.has_letters()
+                    || self.is_going()
                     || self.unsubscribing.is_asking()
                 {
                     // Has no shortcuts. These take the keys as they come.
@@ -1213,6 +1297,8 @@ impl Render for Mail {
                     this.answer(event, window, cx)
                 } else if this.unsubscribing.is_asking() {
                     this.answer_unsubscribe(event, cx)
+                } else if this.is_going() {
+                    this.go_by_key(event, window, cx)
                 } else {
                     this.type_letter(event, cx)
                 }
@@ -1279,6 +1365,7 @@ impl Render for Mail {
                 cx.listener(|this, _, window, cx| this.following_value(window, cx)),
             )
             .on_action::<Search>(command!(Command::Search))
+            .on_action::<Go>(command!(Command::Go))
             .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
             .on_action::<OverlayPrevious>(
                 cx.listener(|this, _, _, cx| this.move_highlight(false, cx)),
@@ -1366,6 +1453,7 @@ fn main() {
                 KeyBinding::new("space", OverlayConfirm, settings),
                 KeyBinding::new("escape", OverlayClose, settings),
                 KeyBinding::new("/", Search, mail),
+                KeyBinding::new("g", Go, mail),
                 KeyBinding::new("enter", Open, search),
                 KeyBinding::new("down", Down, search),
                 KeyBinding::new("escape", Back, search),

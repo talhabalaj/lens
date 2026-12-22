@@ -21,6 +21,8 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
 - Links open in the browser, on a click or by typing the letter that V puts on them. The real address shows on hover, and nothing opens by itself
 - Pictures that come with a message show without asking, and attached files can be looked at, opened and saved (D), with a warning before programs and web pages
+- Starred, Sent, Drafts (to read), All Mail, each label, Spam and Trash on `G` and a letter. The same actions work there, and E puts mail back from Spam and Trash
+- Older mail, 25 messages at a time, on getting near the end of any list. Offline, the list says that Gmail may have more
 - Light and dark, layouts from 375 px up, a command list on Cmd K and all keys on ?
 - Settings on Cmd ,: appearance, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
 - Notifications for all mail, for Primary or for none, with Archive and Mark as read. They go when the mail is read elsewhere, and mail that is already read gets none
@@ -38,8 +40,8 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Pictures attached inside a message | Yes | ? | ? | Yes | Done |
 | Open and save attachments | Yes | Yes | ? | Yes, no dragging out | Done |
 | Search | Yes | Yes | ? | Yes | Done |
-| Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Inbox only | 2 |
-| Mail older than the newest 200 per tab | Yes | Yes | ? | No | 2 |
+| Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Yes, drafts only to read | Done |
+| Mail older than the newest 200 per tab | Yes | Yes | ? | Yes | Done |
 | Reply, reply all, forward, compose | Yes | Yes | Yes | No | 3 |
 | Drafts, signature, address suggestions | Yes | Yes | ? | No | 3 |
 | Undo send | Yes | Yes | ? | No | 3 |
@@ -84,8 +86,8 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 |---|---|---|
 | Search on this Mac | M | **Built.** SQLite FTS5, results while typing. `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `is:read`, `is:starred`, `label:`, `before:`, `after:`, `newer_than:`, `older_than:`. Other operators, such as `cc:` and `larger:`, are answered by Gmail only. |
 | Search the rest in Gmail | M | **Built.** The same words go to Gmail, and its results follow the local ones. At most 25 conversations that are not on this Mac are added per search. Tried only against a stand-in for Gmail so far. |
-| Other places | M | Sent, Drafts, Starred, All Mail, Trash, each label. `G` then a letter, as in Gmail. |
-| Older mail | M | Load more on reaching the end of the list. |
+| Other places | M | **Built.** Starred, Sent, Drafts, All Mail, Spam, Trash, each label. `G` then a letter, as in Gmail. Drafts can only be read until milestone 3. All Mail leaves drafts out. Tried only against a stand-in for Gmail so far. |
+| Older mail | M | **Built.** The next 25 messages come on getting near the end of a list, the inbox tabs included. Tried only against a stand-in for Gmail so far. |
 | Faster first sync | M | See "Gmail's speed limit" below. |
 
 ### 3. Write mail
@@ -153,7 +155,10 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 | Trash one conversation | 20 |
 | Change up to 1,000 messages together | 50 |
 | One search that adds 25 conversations | up to 505 |
+| The next 25 messages of a list | from 505 |
 | Send | 100 |
+
+Lens counts what it spent in the last minute. Downloads in the background wait at 4,800 units and lists of older mail at 5,500, so new mail and your own changes find room.
 
 By these numbers, a first sync of 889 messages in 755 conversations costs about 101,000 units, so at least 17 minutes however fast the line is. Two changes should bring it to about 9:
 1. Learn which conversations have more messages from cheap lists, instead of asking for all 755. Saves about 30,000.
@@ -176,7 +181,7 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 | X, M | Select, mute | Works |
 | Cmd U | Unsubscribe | Works |
 | B | Snooze | Free |
-| G then a letter | Go to a place | Free |
+| G then I, S, T, D, A, L, ! or # | Inbox, Starred, Sent, Drafts, All Mail, a label, Spam, Trash | Works |
 | ? | All keys | Works |
 | Cmd , | Settings | Works |
 
@@ -192,6 +197,8 @@ Where we differ from Gmail: `Shift X` selects all from one sender, `O` unfolds e
 - The privacy page must mention sending mail when that arrives.
 - Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.
 - Signing out forgets which conversations are muted.
+- When a conversation is only partly in the trash, a star or unread set from Trash goes to the part that is not.
+- Older mail and other places start over when Gmail no longer knows what changed since the last sync, such as after a long time offline.
 - Undo reaches one change back, and not past quitting.
 - Search finds the start of a word, not its middle. In Chinese, Japanese and Thai, which have no spaces, that misses matches inside a sentence.
 - The Pub/Sub subscription is still called `quillbox-mac`, from an earlier name.

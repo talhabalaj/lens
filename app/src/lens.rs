@@ -14,6 +14,7 @@ use crate::{
     links,
     mailbox::{Mailbox, Message},
     motion::Travel,
+    places::name_of,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
@@ -184,6 +185,12 @@ impl Mail {
         } else if self.search.is_some() {
             return Scene::Empty;
         }
+        if self.elsewhere.is_some() {
+            return match self.visible.is_empty() {
+                true => Scene::Empty,
+                false => Scene::Message,
+            };
+        }
         if self.messages.is_empty() {
             match &self.mailbox {
                 Mailbox::Demo => {}
@@ -238,6 +245,9 @@ impl Mail {
 
     /// What the keys do on this screen. Only what works.
     fn hints(&self) -> Vec<Hint> {
+        if self.shows_goals() {
+            return vec![("Esc", "Cancel", Command::Back)];
+        }
         if self.types_search() {
             return self.search_hints();
         }
@@ -257,7 +267,12 @@ impl Mail {
                     hints.push(("/", "Search", Command::Search));
                     return hints;
                 }
-                hints.push(("Tab", "Next split", Command::NextSplit));
+                if self.elsewhere.is_some() {
+                    hints.push(("Esc", "Inbox", Command::Back));
+                    hints.push(("G", "Go to", Command::Go));
+                } else {
+                    hints.push(("Tab", "Next split", Command::NextSplit));
+                }
                 if self.last.is_some() {
                     hints.push(("Z", "Undo", Command::Undo));
                 }
@@ -282,15 +297,15 @@ impl Mail {
                 ("Up Down", "Move", Command::Down),
                 ("Enter", "Fold", Command::TogglePart),
                 ("O", "All", Command::Unfold),
-                if self.mailbox.can_change() {
-                    ("E", "Done", Command::Done)
+                if self.can_act() {
+                    ("E", self.done_name(), Command::Done)
                 } else {
                     ("J", "Next", Command::Next)
                 },
             ]);
             return hints;
         }
-        if self.mailbox.can_change() {
+        if self.can_act() {
             let unread = match selecting {
                 true => self.visible.iter().any(|&ix| {
                     let message = &self.messages[ix];
@@ -299,7 +314,7 @@ impl Mail {
                 false => self.current().is_some_and(|ix| self.messages[ix].unread),
             };
             hints.extend([
-                ("E", "Done", Command::Done),
+                ("E", self.done_name(), Command::Done),
                 ("S", "Star", Command::Star),
                 ("L", "Label", Command::Label),
             ]);
@@ -337,7 +352,10 @@ impl Mail {
                 .pl(px(size::RAIL_W + 20.) - lights)
                 .children(self.render_notice(look, cx)),
             _ if fresh => div().flex_1(),
-            _ => self.render_split_tabs(look, cx),
+            _ => match self.render_place_title(look) {
+                Some(title) => title,
+                None => self.render_split_tabs(look, cx),
+            },
         };
         TitleBar::new()
             .h(gpui_kit::px(size::TITLE_BAR_H))
@@ -357,14 +375,17 @@ impl Mail {
                     .gap(px(20.))
                     .set(text::KEY_NAME)
                     .child(left)
-                    .when(self.searched() && !self.reading, |this| {
-                        this.child(self.render_hint(
-                            "inbox",
-                            ("Esc", "inbox", Command::Back),
-                            look,
-                            cx,
-                        ))
-                    })
+                    .when(
+                        self.is_away() && !self.types_search() && !self.reading,
+                        |this| {
+                            this.child(self.render_hint(
+                                "inbox",
+                                ("Esc", "inbox", Command::Back),
+                                look,
+                                cx,
+                            ))
+                        },
+                    )
                     // Not while words are typed: these keys are letters then, or do nothing.
                     .when(
                         !fresh && layout != Layout::Narrow && !self.types_search(),
@@ -800,8 +821,7 @@ impl Mail {
             _ => (size::SENDER_W_768, 24., 8., 12., size::TIME_W_768),
         };
         // While something is selected, "Done" on one row could mean that row or all of them.
-        let hovered =
-            self.hovered == Some(row) && self.mailbox.can_change() && !self.acts_on_selection();
+        let hovered = self.hovered == Some(row) && self.can_act() && !self.acts_on_selection();
         let action = |name: &'static str, command: Command| {
             div()
                 .id(name)
@@ -817,7 +837,7 @@ impl Mail {
         let end = if hovered && layout == Layout::Wide {
             small(time_width)
                 .gap(px(16.))
-                .child(action("Done", Command::Done))
+                .child(action(self.done_name(), Command::Done))
                 .child(action("Star", Command::Star))
                 .child(action("Label", Command::Label))
         } else {
@@ -904,10 +924,11 @@ impl Mail {
     }
 
     /// What the list shows.
-    fn place(&self) -> &'static str {
-        match self.search {
-            Some(_) => "Search",
-            None => self.mailbox.splits()[self.split],
+    pub fn place(&self) -> SharedString {
+        match (&self.search, self.elsewhere()) {
+            (Some(_), _) => "Search".into(),
+            (None, Some(place)) => name_of(place),
+            (None, None) => self.mailbox.splits()[self.split].into(),
         }
     }
 
@@ -915,6 +936,9 @@ impl Mail {
     fn render_split_cell(&self, look: Look) -> Div {
         if self.search.is_some() {
             return rail_cell("Search".into(), self.found(), &look.colors);
+        }
+        if self.elsewhere.is_some() {
+            return rail_cell(self.place(), self.place_note(), &look.colors);
         }
         let unread = self.unread()[self.split];
         rail_cell(
@@ -1159,7 +1183,7 @@ impl Mail {
         let line = match layout {
             Layout::Wide => line
                 .child(
-                    bold(self.place().into())
+                    bold(self.place())
                         .flex_none()
                         .w(px(size::RAIL_W))
                         .pl(px(20.)),
@@ -1345,6 +1369,18 @@ impl Mail {
                     .child(big((*title).into()))
                     .child(soft(reason.clone()).mt(px(8.)).line_clamp(2)),
             },
+            Scene::Empty | Scene::Message if self.elsewhere().is_some() => {
+                let (title, details) = self.empty_place().unwrap_or_default();
+                Panel {
+                    title: self.place(),
+                    note: "".into(),
+                    head: "".into(),
+                    head_note: "".into(),
+                    content: div()
+                        .child(big(title.into()))
+                        .child(soft(details.into()).mt(px(8.)).line_clamp(2)),
+                }
+            }
             Scene::Empty | Scene::Message => {
                 let unread = self.unread();
                 let name = self.place();
@@ -1353,7 +1389,7 @@ impl Mail {
                     .find(|&ix| unread[ix] > 0)
                     .map(|ix| (self.mailbox.splits()[ix], unread[ix]));
                 Panel {
-                    title: name.into(),
+                    title: name.clone(),
                     note: "0 unread".into(),
                     head: "Clear".into(),
                     head_note: "".into(),
@@ -1454,6 +1490,13 @@ impl Mail {
         let layout = look.layout;
         let scene = self.scene();
         let below = div().flex_1().min_h_0().flex();
+        if let Some(goals) = self.render_goals(look, cx) {
+            return below
+                .when(layout == Layout::Wide, |this| {
+                    this.child(self.render_rail(look, cx))
+                })
+                .child(goals);
+        }
         if let Some(results) = self.render_results(look, cx) {
             return below
                 .when(layout == Layout::Wide, |this| {
@@ -1560,14 +1603,22 @@ impl Mail {
             _ => (0, STILL_COMING),
         };
         let rows = self.visible.len().saturating_sub(start);
+        // The last row says whether that is all.
+        let end = usize::from(*scene == Scene::Message && self.end_says().is_some());
         uniform_list(
             "below",
-            rows + missing,
+            rows + missing + end,
             cx.processor(move |this, range: Range<usize>, _, cx| {
+                if end > 0 {
+                    // Also for whoever only scrolls.
+                    this.near_row(start + range.end, false, cx);
+                }
                 range
                     .map(|down| {
                         if down < rows {
                             this.render_row(start + down, look, cx)
+                        } else if end > 0 {
+                            this.render_end(look)
                         } else {
                             placeholder_row(down, look)
                         }
@@ -1592,8 +1643,7 @@ impl Mail {
         let unread = self.unread();
         let names = self.mailbox.splits();
         // The line has the active split, except when it shows progress.
-        let searching = self.search.is_some();
-        let on_line = !matches!(self.scene(), Scene::FirstSync { .. }) && !searching;
+        let on_line = !matches!(self.scene(), Scene::FirstSync { .. }) && !self.is_away();
         let splits: Vec<usize> = if on_line {
             self.next_splits().collect()
         } else {
@@ -1609,31 +1659,52 @@ impl Mail {
             .justify_between()
             .overflow_hidden()
             .child(
-                div().children(splits.into_iter().enumerate().map(|(at, ix)| {
-                    div()
-                        .id(names[ix])
-                        .h(px(size::ROW_H))
-                        .pl(px(20.))
-                        .pr(px(20.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors.muted)
-                        .hover(move |style| style.text_color(colors.text))
-                        .child(names[ix])
-                        .when(unread[ix] > 0, |this| {
-                            this.child(count(unread[ix], &colors))
-                        })
-                        .when(at == 0 && on_line, |this| {
-                            this.child(div().flex_1())
-                                .child(bold("Tab").text_size(px(12.)).text_color(colors.gold))
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_overlay(window, cx);
-                            this.show_split(ix, cx)
-                        }))
-                })),
+                div()
+                    .children(splits.into_iter().enumerate().map(|(at, ix)| {
+                        div()
+                            .id(names[ix])
+                            .h(px(size::ROW_H))
+                            .pl(px(20.))
+                            .pr(px(20.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors.muted)
+                            .hover(move |style| style.text_color(colors.text))
+                            .child(names[ix])
+                            .when(unread[ix] > 0, |this| {
+                                this.child(count(unread[ix], &colors))
+                            })
+                            .when(at == 0 && on_line, |this| {
+                                this.child(div().flex_1())
+                                    .child(bold("Tab").text_size(px(12.)).text_color(colors.gold))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_overlay(window, cx);
+                                this.show_split(ix, cx)
+                            }))
+                    }))
+                    .when(self.mailbox.has_mail(), |this| {
+                        this.child(
+                            div()
+                                .id("places")
+                                .h(px(size::ROW_H))
+                                .px(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.muted)
+                                .hover(move |style| style.text_color(colors.text))
+                                .child("Other places")
+                                .child(bold("G").text_size(px(12.)).text_color(colors.gold))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_overlay(window, cx);
+                                    this.run(Command::Go, window, cx)
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1658,13 +1729,9 @@ impl Mail {
                     .children(self.render_state(look))
                     .when(
                         !self.visible.is_empty()
-                            && (on_line || self.searched())
+                            && (on_line || self.is_away() && !self.types_search())
                             && self.mailbox.status().is_some(),
-                        |this| {
-                            this.child(muted(
-                                format!("{} of {}", self.selected + 1, self.visible.len()).into(),
-                            ))
-                        },
+                        |this| this.child(muted(self.count_says())),
                     ),
             )
     }
@@ -1847,6 +1914,7 @@ impl Mail {
         if !self.reading
             || self.opening.is_some()
             || self.overlay.is_some()
+            || self.shows_goals()
             || self.scene() != Scene::Message
         {
             return None;
@@ -1868,7 +1936,10 @@ impl Mail {
                 None => div()
                     .pl(px(if wide { 20. } else { 0. }))
                     .text_color(colors.muted)
-                    .child(format!("This is the last message in {}", self.place())),
+                    .child(match self.end_says().filter(|_| self.is_partial()) {
+                        Some(says) => says,
+                        None => format!("This is the last message in {}", self.place()),
+                    }),
                 Some(message) => div()
                     .relative()
                     .top(px(self.travel.offset(size::KEY_BAR_H)))

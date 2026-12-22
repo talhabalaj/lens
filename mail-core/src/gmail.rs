@@ -18,6 +18,7 @@ use crate::{
     changes::{Delivery, FEW, Target},
     message::{Content, Message, Resource, Source, decode, sources},
     oauth::{Client, Login, USE_MAIL},
+    quota::{self, Meter},
 };
 
 const ATTEMPTS: u32 = 6;
@@ -242,6 +243,8 @@ pub struct Gmail {
     backoff: Duration,
     /// Shared by everyone with this login.
     changes_sent: Arc<AtomicUsize>,
+    /// What everyone with this login asked for lately.
+    pub(crate) meter: Arc<Meter>,
     /// The most tries for one request.
     patience: u32,
 }
@@ -262,6 +265,8 @@ impl Gmail {
             access: Default::default(),
             backoff,
             changes_sent: Arc::default(),
+            // A minute, unless this is a test.
+            meter: Arc::new(Meter::new(backoff * 60)),
             patience: ATTEMPTS,
         }
     }
@@ -276,6 +281,7 @@ impl Gmail {
             access: self.access.clone(),
             backoff: self.backoff,
             changes_sent: self.changes_sent.clone(),
+            meter: self.meter.clone(),
             patience: 2,
         }
     }
@@ -333,6 +339,9 @@ impl Gmail {
     fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
         self.retry(|| {
             let token = self.access_token()?;
+            let format = query.iter().find(|(name, _)| *name == "format");
+            let format = format.map_or(String::new(), |(_, value)| format!("format={value}"));
+            self.meter.note(quota::cost(path, &format));
             let response = self
                 .agent
                 .get(format!("{}{path}", self.endpoints.api))
@@ -407,6 +416,8 @@ impl Gmail {
         }
         body += &format!("--{BOUNDARY}--\r\n");
         let token = self.access_token()?;
+        let cost = quota::cost(&format!("{kind}/id"), query);
+        self.meter.note(cost * ids.len() as u32);
         let response = self
             .agent
             .post(&self.endpoints.batch)
@@ -454,6 +465,29 @@ impl Gmail {
             ("maxResults", limit.as_str()),
             ("fields", "messages/id,nextPageToken"),
         ];
+        query.extend(page.map(|page| ("pageToken", page)));
+        self.get("/messages", &query)
+    }
+
+    /// The messages in one place, newest first, 500 at a time. A label finds them faster than a
+    /// search, and the search can also say from when on.
+    pub fn list(
+        &self,
+        label: Option<&str>,
+        search: &str,
+        page: Option<&str>,
+    ) -> Result<MessagePage> {
+        let mut query = vec![
+            ("maxResults", "500"),
+            ("fields", "messages/id,nextPageToken"),
+        ];
+        query.extend(label.map(|label| ("labelIds", label)));
+        if matches!(label, Some("SPAM" | "TRASH")) {
+            query.push(("includeSpamTrash", "true"));
+        }
+        if !search.is_empty() {
+            query.push(("q", search));
+        }
         query.extend(page.map(|page| ("pageToken", page)));
         self.get("/messages", &query)
     }
@@ -604,6 +638,7 @@ impl Gmail {
         let url = format!("{}{path}", self.endpoints.api);
         self.retry(|| {
             let token = self.access_token()?;
+            self.meter.note(quota::cost(path, ""));
             let request = self
                 .agent
                 .post(&url)

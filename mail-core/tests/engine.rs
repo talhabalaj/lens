@@ -330,6 +330,7 @@ fn hears_about_new_mail_at_once() {
         | Event::BodiesArrived(_)
         | Event::Refused(_)
         | Event::Found { .. }
+        | Event::Listed { .. }
         | Event::Indexed { .. } => None,
         Event::OpenUrl(_) => panic!("no login is needed"),
     });

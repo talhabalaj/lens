@@ -228,4 +228,8 @@ pub mod time {
     pub const LINE_SHRINK: u64 = 100;
     pub const PROGRESS: u64 = 120;
     pub const SLIP_VISIBLE: u64 = 8_000;
+    /// How long G waits for its letter before it shows them all.
+    pub const GOALS: u64 = 250;
+    /// Whoever stays on a message this long gets its text.
+    pub const STOP: u64 = 200;
 }

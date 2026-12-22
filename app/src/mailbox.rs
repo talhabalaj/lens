@@ -8,8 +8,8 @@ use std::{
 use gpui_kit::*;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mail_core::{
-    Act, Attachments, Client, Config, Engine, Event, File, Image, Images, Person, Recipients,
-    Status, Store, Summary, Undo, Unsubscriber, Ways, files::Opened,
+    Act, Attachments, Client, Config, Engine, Event, File, Image, Images, Person, Place,
+    Recipients, Shelf, Status, Store, Summary, Undo, Unsubscriber, Ways, files::Opened,
 };
 
 use crate::{
@@ -43,8 +43,22 @@ pub struct Message {
     /// New messages in it stay out of the inbox.
     pub muted: bool,
     pub labels: Vec<SharedString>,
+    /// The list it is in, which decides which of its messages show. Any tab stands for the inbox,
+    /// and for what a search found.
+    pub place: Place,
+    pub kept: Kept,
     /// Its messages, oldest first. Never empty.
     pub parts: Vec<Part>,
+}
+
+/// Where a conversation is at Gmail, whichever list shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kept {
+    #[default]
+    Inbox,
+    Archive,
+    Spam,
+    Trash,
 }
 
 /// One message of a conversation.
@@ -66,6 +80,17 @@ pub const YOU: &str = "You";
 impl Message {
     pub fn is_conversation(&self) -> bool {
         self.parts.len() > 1
+    }
+
+    /// Names it in the webview's address, together with which of its messages to show.
+    pub fn page_key(&self) -> String {
+        let shelf = match self.place.shelf() {
+            Shelf::Mail => return self.key.to_string(),
+            Shelf::Drafts => DRAFTS,
+            Shelf::Spam => SPAM,
+            Shelf::Trash => TRASH,
+        };
+        format!("{}{shelf}", self.key)
     }
 
     fn newest(&self) -> &Part {
@@ -142,6 +167,93 @@ impl Message {
         self.unread = self.parts.iter().any(|part| part.unread);
         self
     }
+}
+
+const DRAFTS: &str = "~drafts";
+const SPAM: &str = "~spam";
+const TRASH: &str = "~trash";
+
+/// Takes `Message::page_key` apart.
+pub fn shelf_of(key: &str) -> (&str, Shelf) {
+    for (name, shelf) in [
+        (DRAFTS, Shelf::Drafts),
+        (SPAM, Shelf::Spam),
+        (TRASH, Shelf::Trash),
+    ] {
+        if let Some(key) = key.strip_suffix(name) {
+            return (key, shelf);
+        }
+    }
+    (key, Shelf::Mail)
+}
+
+/// Which part of a place to read.
+pub struct ListAsk {
+    pub place: Place,
+    pub most: usize,
+    /// Also what may have gaps.
+    pub loose: bool,
+    /// The conversation on the line, which must not go just because it is below a gap.
+    pub keep: Option<SharedString>,
+}
+
+/// The mail of a place, as far as it is here.
+#[derive(Default)]
+pub struct Listed {
+    pub messages: Vec<Message>,
+    pub cut: bool,
+    pub loose: bool,
+    pub whole: bool,
+    pub unknown: bool,
+}
+
+/// What `read_lists` found, and the day its times are written for.
+pub struct Lists {
+    pub inbox: Option<Vec<Message>>,
+    pub list: Option<Listed>,
+    pub day: Date,
+}
+
+/// Reads the inbox if asked to, and a place if the list shows one.
+pub fn read_lists(store: &Store, inbox: bool, ask: Option<&ListAsk>) -> mail_core::Result<Lists> {
+    let day = today();
+    Ok(Lists {
+        inbox: inbox.then(|| read_inbox(store, day)).transpose()?,
+        list: ask.map(|ask| read_list(store, ask, day)).transpose()?,
+        day,
+    })
+}
+
+fn read_inbox(store: &Store, day: Date) -> mail_core::Result<Vec<Message>> {
+    let found = store.conversations()?.into_iter();
+    let me = store.account()?.unwrap_or_default();
+    Ok(found
+        .map(|summaries| conversation(summaries, &me, day))
+        .collect())
+}
+
+fn read_list(store: &Store, ask: &ListAsk, day: Date) -> mail_core::Result<Listed> {
+    let mut found = store.listing(&ask.place, ask.most, ask.loose)?;
+    if let Some(keep) = &ask.keep
+        && !found.cut
+        && !found
+            .rows
+            .iter()
+            .any(|(_, parts)| parts[0].thread_id == **keep)
+        && store.listed_by(&ask.place, keep)?.is_some()
+    {
+        found = store.listing(&ask.place, ask.most, true)?;
+    }
+    let me = store.account()?.unwrap_or_default();
+    let rows = found.rows.into_iter();
+    let rows = rows.map(|(date, parts)| listed(store, parts, &ask.place, date, &me, day));
+    Ok(Listed {
+        messages: rows.collect::<mail_core::Result<_>>()?,
+        cut: found.cut,
+        loose: found.loose,
+        whole: found.whole,
+        unknown: found.unknown,
+    })
 }
 
 /// Short enough for a list of names.
@@ -226,20 +338,23 @@ impl Mailbox {
         let Self::Live(live) = self else {
             for message in messages {
                 fixtures::change(message, act);
+                if !matches!(message.place, Place::Tab(_)) {
+                    message.done = !fixtures::is_in(message, &message.place);
+                }
             }
             return Ok(None);
         };
         let mut store = live.store.lock().unwrap();
         let undo = store.change_all(keys, act)?;
         live.engine.send_changes();
-        let me = store.account()?.unwrap_or_default();
         for message in messages {
-            let now = store.conversation(&message.key)?;
-            let listed = store.in_inbox(&message.key)?;
-            if !now.is_empty() {
-                *message = conversation(now, &me, live.day);
+            if let Some(now) = live.message_in(&store, &message.key, &message.place)? {
+                *message = now;
             }
-            message.done = !listed;
+            message.done = match &message.place {
+                Place::Tab(_) => !store.in_inbox(&message.key)?,
+                place => store.listed_by(place, &message.key)?.is_none(),
+            };
         }
         Ok(Some(undo))
     }
@@ -309,25 +424,42 @@ impl Mailbox {
             Self::Broken(_) => vec![],
             Self::Live(live) => {
                 live.day = today();
-                let store = live.store.lock().unwrap();
-                let found = store.conversations();
-                let me = store.account().ok().flatten().unwrap_or_default();
-                drop(store);
-                match found {
-                    Ok(found) => found
-                        .into_iter()
-                        .map(|summaries| conversation(summaries, &me, live.day))
-                        .collect(),
-                    Err(error) => {
-                        live.status = Status::Failed(error.to_string());
-                        vec![]
-                    }
-                }
+                let found = read_inbox(&live.store.lock().unwrap(), live.day);
+                found.unwrap_or_else(|error| {
+                    live.status = Status::Failed(error.to_string());
+                    vec![]
+                })
             }
         }
     }
 
-    /// The same for conversations that a search found, in that order.
+    /// The mail of another place. Demo mail is all in the `inbox`, also what left that.
+    pub fn read_list(&self, ask: &ListAsk, inbox: &[Message]) -> Listed {
+        match self {
+            Self::Live(live) => {
+                let store = live.store.lock().unwrap();
+                read_list(&store, ask, live.day).unwrap_or_default()
+            }
+            _ => Listed {
+                messages: fixtures::place(inbox, &ask.place),
+                whole: true,
+                ..Listed::default()
+            },
+        }
+    }
+
+    /// Asks Gmail for the next part of a list, or for what is missing at its `top`. `false` if
+    /// nobody is signed in.
+    pub fn list(&self, place: &Place, top: bool) -> bool {
+        matches!(self, Self::Live(live) if live.engine.list(place, top))
+    }
+
+    pub fn set_day(&mut self, day: Date) {
+        if let Self::Live(live) = self {
+            live.day = day;
+        }
+    }
+
     /// There is a mailbox, even if its inbox is empty.
     pub fn has_mail(&self) -> bool {
         match self {
@@ -337,15 +469,16 @@ impl Mailbox {
         }
     }
 
-    /// One conversation as it is now, also if it is not in the inbox.
-    pub fn message(&self, key: &str) -> Option<Message> {
+    /// One conversation as it is now in this place, also if it is not in the inbox.
+    pub fn message(&self, key: &str, place: &Place) -> Option<Message> {
         let Self::Live(live) = self else {
             return None;
         };
-        let found = live.store.lock().unwrap().threads(&[key.into()]);
-        self.as_messages(found.ok()?).pop()
+        let store = live.store.lock().unwrap();
+        live.message_in(&store, key, place).ok()?
     }
 
+    /// The same for conversations that a search found, in that order.
     pub fn as_messages(&self, found: Vec<Vec<Summary>>) -> Vec<Message> {
         let Self::Live(live) = self else {
             return vec![];
@@ -386,6 +519,20 @@ impl Mailbox {
         }
     }
 
+    /// The same for a conversation in the inbox, but only if nothing else will.
+    pub fn complete_if_left(&self, key: &str) {
+        if let Self::Live(live) = self
+            && live
+                .store
+                .lock()
+                .unwrap()
+                .is_left_alone(key)
+                .unwrap_or(false)
+        {
+            live.engine.complete_thread(key);
+        }
+    }
+
     pub fn pages(&self) -> Pages {
         match self {
             Self::Demo => fixtures::pages(),
@@ -401,7 +548,8 @@ impl Mailbox {
                             unfold_from,
                             images,
                         } => {
-                            let parts = store.conversation(key).ok()?;
+                            let (key, shelf) = shelf_of(key);
+                            let parts = store.conversation_in(key, shelf).ok()?;
                             Some(email_view::conversation_page(
                                 &shown_parts(&store, parts).ok()?,
                                 *unfold_from,
@@ -424,7 +572,8 @@ impl Mailbox {
             let since = match self {
                 Self::Live(live) => {
                     let store = live.store.lock().unwrap();
-                    let parts = store.conversation(&message.key).unwrap_or_default();
+                    let parts = store.conversation_in(&message.key, message.place.shelf());
+                    let parts = parts.unwrap_or_default();
                     let first = parts.first();
                     first.map(|first| full_time(first.date, live.day, &TimeZone::system()))
                 }
@@ -547,7 +696,7 @@ impl Mailbox {
             let listed = store.in_inbox(&thread).ok()?;
             (thread, listed)
         };
-        Some((self.message(&thread)?, listed))
+        Some((self.message(&thread, &Place::Tab(0))?, listed))
     }
 
     /// Whether images from the web show without asking, by the choice from before the settings.
@@ -610,6 +759,24 @@ pub fn is_demo() -> bool {
     names.any(|name| std::env::var_os(name).is_some())
 }
 
+impl Live {
+    fn message_in(
+        &self,
+        store: &Store,
+        key: &str,
+        place: &Place,
+    ) -> mail_core::Result<Option<Message>> {
+        let parts = store.conversation_in(key, place.shelf())?;
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let me = store.account()?.unwrap_or_default();
+        let date = store.listed_by(place, key)?;
+        let date = date.unwrap_or(parts[parts.len() - 1].date);
+        listed(store, parts, place, date, &me, self.day).map(Some)
+    }
+}
+
 /// Opens the mailbox the environment asks for, real mail by default.
 pub fn open(cx: &mut Context<Mail>) -> Mailbox {
     if is_demo() {
@@ -662,6 +829,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
                     mail.say(why.into(), cx)
                 }
                 Event::Found { turn, result } => mail.receive_found(turn, result, cx),
+                Event::Listed { place, result } => mail.receive_listed(place, result, cx),
                 Event::Indexed { left } => mail.receive_index(left, cx),
             });
             if handled.is_err() {
@@ -703,7 +871,8 @@ fn fake_gmail() -> Option<Config> {
 }
 
 impl Mail {
-    fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+    pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        let is_away = self.is_away();
         let Mailbox::Live(live) = &mut self.mailbox else {
             return;
         };
@@ -716,7 +885,7 @@ impl Mail {
         }
         let new_day = live.day != today();
         match live.status {
-            Status::Syncing { .. } if self.messages.is_empty() && self.search.is_none() => {
+            Status::Syncing { .. } if self.messages.is_empty() && !is_away => {
                 self.first_sync = true
             }
             Status::Syncing { .. } => {}
@@ -736,6 +905,7 @@ impl Mail {
         {
             live.synced = Some(clock().into());
             self.want_current_bodies();
+            self.try_list_again();
         }
         cx.notify();
     }
@@ -910,6 +1080,10 @@ fn conversation(summaries: Vec<Summary>, me: &str, today: Date) -> Message {
         starred: summaries.iter().any(|part| has(part, "STARRED")),
         done: false,
         muted: newest.muted,
+        kept: match summaries.iter().any(|part| has(part, "INBOX")) {
+            true => Kept::Inbox,
+            false => Kept::Archive,
+        },
         labels,
         key: newest.thread_id.clone().into(),
         subject: summaries[0].subject.clone().into(),
@@ -917,6 +1091,50 @@ fn conversation(summaries: Vec<Summary>, me: &str, today: Date) -> Message {
         ..Message::default()
     }
     .with_parts(parts)
+}
+
+/// A conversation as a place lists it: by the date that put it where it is, and mail of the user's
+/// own by who it goes to.
+fn listed(
+    store: &Store,
+    parts: Vec<Summary>,
+    place: &Place,
+    date: i64,
+    me: &str,
+    today: Date,
+) -> mail_core::Result<Message> {
+    let newest = parts.iter().rev();
+    let sent = newest
+        .into_iter()
+        .find(|part| writer(part, me) == YOU)
+        .map(|part| part.id.clone());
+    let mut message = conversation(parts, me, today);
+    message.place = place.clone();
+    match place {
+        Place::Tab(_) => return Ok(message),
+        Place::Spam => message.kept = Kept::Spam,
+        Place::Trash => message.kept = Kept::Trash,
+        _ => {}
+    }
+    message.time = short_time(date, today, &TimeZone::system()).into();
+    if let (Place::Sent | Place::Drafts, Some(id)) = (place, sent) {
+        let (recipients, _) = store.details(&id)?;
+        let people = recipients.to.iter().chain(&recipients.cc);
+        let names = people.clone().map(|person| {
+            let is_me = person.address.eq_ignore_ascii_case(me);
+            if is_me { "you" } else { &*person.name }.to_owned()
+        });
+        message.people = match join_names(names.collect()) {
+            Some(names) => format!("To {names}").into(),
+            None => "To nobody yet".into(),
+        };
+        if !message.is_conversation() {
+            message.sender = message.people.clone();
+            let address = people.map(|person| person.address.clone()).next();
+            message.address = address.unwrap_or_default().into();
+        }
+    }
+    Ok(message)
 }
 
 fn short_time(milliseconds: i64, today: Date, zone: &TimeZone) -> String {
@@ -963,9 +1181,48 @@ fn is_recent(date: Date, today: Date) -> bool {
 mod tests {
     // Not `*`: GPUI has a `test` attribute of its own.
     use super::{
-        File, Message, Part, Person, Recipients, TimeZone, Timestamp, YOU, describe_files,
-        describe_recipients, full_time, short_time,
+        File, Kept, Message, Part, Person, Place, Recipients, Shelf, TimeZone, Timestamp, YOU,
+        describe_files, describe_recipients, fixtures, full_time, shelf_of, short_time,
     };
+
+    #[test]
+    fn a_page_shows_the_messages_of_its_place() {
+        let mut message = Message {
+            key: "18f0a".into(),
+            ..Message::default()
+        };
+        assert_eq!(message.page_key(), "18f0a");
+        for (place, shelf) in [
+            (Place::Starred, Shelf::Mail),
+            (Place::Drafts, Shelf::Drafts),
+            (Place::Spam, Shelf::Spam),
+            (Place::Trash, Shelf::Trash),
+        ] {
+            message.place = place;
+            assert!(shelf_of(&message.page_key()) == ("18f0a", shelf));
+        }
+    }
+
+    #[test]
+    fn demo_mail_moves_between_places() {
+        use mail_core::Act;
+        let mut messages = fixtures::messages();
+        let there = |messages: &[Message], place| {
+            let found = fixtures::place(messages, &place);
+            found.iter().any(|it| it.key == messages[0].key)
+        };
+        assert!(there(&messages, Place::All) && !there(&messages, Place::Trash));
+        fixtures::change(&mut messages[0], &Act::Star(true));
+        assert!(there(&messages, Place::Starred));
+        fixtures::change(&mut messages[0], &Act::Trash);
+        assert!(there(&messages, Place::Trash) && messages[0].done);
+        assert!(!there(&messages, Place::Starred) && !there(&messages, Place::All));
+        fixtures::change(&mut messages[0], &Act::PutBack);
+        assert!(messages[0].kept == Kept::Inbox && !messages[0].done);
+        assert!(there(&messages, Place::Starred));
+        fixtures::change(&mut messages[0], &Act::Archive);
+        assert!(there(&messages, Place::All) && messages[0].done);
+    }
 
     #[test]
     fn times() {

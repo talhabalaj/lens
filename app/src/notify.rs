@@ -205,7 +205,10 @@ impl Mail {
         };
         let key = [message.key.clone()];
         match self.mailbox.change(&key, vec![&mut message], &act) {
-            Ok(_) => self.reload(cx),
+            Ok(_) => {
+                self.touched();
+                self.reload(cx)
+            }
             Err(error) => self.say(error.to_string().into(), cx),
         }
     }

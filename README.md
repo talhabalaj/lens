@@ -8,6 +8,8 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 
 - **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1, with mail bodies in a locked-down webview.
 - **Local first:** your newest mail is kept in SQLite on your Mac. There is no server.
+- **All your mail:** `G` and a letter goes to Starred, Sent, Drafts, All Mail, a label, Spam or Trash.
+  What is on your Mac shows at once, and older mail comes from Gmail when you get near the end.
 - **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
@@ -61,7 +63,10 @@ that. So you make a sign-in client in your own Google Cloud project:
 
    (`quillbox-mac` is left over from an earlier name.)
 
-Mail is stored in `~/Library/Application Support/mail-client`. Signing out in Lens deletes it,
+Mail is stored in `~/Library/Application Support/mail-client`: the newest 200 messages of each inbox
+tab with their conversations, and what you reach by scrolling, searching or going to another place.
+For older mail and other places that is only who, when, the subject and the first line, until you stop
+at a message. Signing out in Lens deletes it,
 together with changes that have not reached Gmail by then. Attached files stay at Gmail until you ask
 for one. Files you only looked at or opened are deleted at the next start, and files you saved are
 yours.
@@ -79,7 +84,8 @@ write mail.
 app/         GPUI app: the line, the list, the reader, commands
 app/macos/   Info.plist, icon, bundle script
 mail-core/   Gmail, sync, search and SQLite, no UI. examples/fake_gmail.rs is a stand-in server,
-             examples/search_speed.rs times a search in 50,000 made-up messages
+             examples/search_speed.rs times a search in 50,000 made-up messages,
+             examples/list_speed.rs the lists
 site/        lens.apps.balaj.me (Cloudflare Worker)
 ```
 

@@ -61,6 +61,8 @@ pub enum Act {
     Archive,
     Trash,
     Spam,
+    /// Out of the trash or the spam: what was received goes to the inbox, the rest to where it was.
+    PutBack,
     /// Like in Gmail, a star goes on the newest message, and comes off all of them.
     Star(bool),
     /// The same for marking as unread and as read.
@@ -271,6 +273,12 @@ fn label_id(db: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
     Ok(same.into_iter().next())
 }
 
+impl Store {
+    pub(crate) fn label_named(&self, name: &str) -> Result<Option<String>> {
+        Ok(label_id(&self.db, name)?)
+    }
+}
+
 fn same_name(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
@@ -303,7 +311,8 @@ pub(crate) fn keep(db: &Connection, saved: &[&str]) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Does to one conversation what an act asks for, which is `steps` for its messages.
+/// Does to one conversation what an act asks for, which is `steps` for its messages, and what
+/// depends on where they are.
 fn change_one(
     db: &Connection,
     thread_id: &str,
@@ -336,13 +345,25 @@ fn change_one(
         ..Before::default()
     };
 
+    let is_any = |label: &str| messages.iter().any(|(_, labels, _)| has(labels, label));
+    let mut steps = steps.to_vec();
     match act {
+        Act::Spam if is_any(TRASH) => steps.insert(0, (TRASH.into(), false)),
+        Act::PutBack => {
+            let out = [TRASH, SPAM].into_iter().filter(|label| is_any(label));
+            steps.extend(out.map(|label| (label.to_owned(), false)));
+            if !steps.is_empty() {
+                steps.push((INBOX.into(), true));
+            }
+        }
         Act::Trash => {
-            // Gmail's documentation does not say what the trash does to the inbox label, so
-            // undoing puts it back in any case. Until then nothing should.
+            // Gmail's documentation does not say what the trash does to these labels, so
+            // undoing puts them back in any case. Until then nothing should.
             for (id, labels, _) in &messages {
-                if has(labels, INBOX) {
-                    before.labels.push((id.clone(), INBOX.into(), true));
+                for label in [INBOX, SPAM] {
+                    if has(labels, label) {
+                        before.labels.push((id.clone(), label.into(), true));
+                    }
                 }
                 db.prepare_cached(
                     "DELETE FROM changes WHERE message_id = ?1 AND label_id = 'INBOX'
@@ -364,10 +385,14 @@ fn change_one(
     let one = match act {
         Act::Star(true) | Act::Unread(true) => {
             let hidden = ["DRAFT", SPAM, TRASH];
+            // In the trash and the spam there is nothing else.
+            let all = messages
+                .iter()
+                .all(|(_, labels, _)| hidden.iter().any(|label| has(labels, label)));
             let mut shown = messages
                 .iter()
                 .rev()
-                .filter(|(_, labels, _)| !hidden.iter().any(|label| has(labels, label)));
+                .filter(|(_, labels, _)| all || !hidden.iter().any(|label| has(labels, label)));
             let newest = shown.next();
             let received = newest
                 .into_iter()
@@ -381,7 +406,7 @@ fn change_one(
         }
         _ => None,
     };
-    for (label, added) in steps {
+    for (label, added) in &steps {
         let own = [INBOX, UNREAD, STARRED].contains(&label.as_str());
         if !own
             && messages
@@ -394,12 +419,17 @@ fn change_one(
             if one.is_some_and(|one| one != Some(id)) {
                 continue;
             }
+            let back = *act == Act::PutBack && label == INBOX;
+            let was_out = has(labels, TRASH) || has(labels, SPAM);
+            if back && (!was_out || has(labels, "SENT") || has(labels, "DRAFT")) {
+                continue;
+            }
             let had = has(labels, label);
             if had != *added {
                 before.labels.push((id.clone(), label.clone(), had));
             }
             // Also for messages that need no change here, so that it counts as whole.
-            set(db, id, label, *added, one.is_none(), seq)?;
+            set(db, id, label, *added, one.is_none() && !back, seq)?;
         }
     }
     Ok(before)
@@ -420,7 +450,8 @@ impl Store {
         let seq = next_seq(&change)?;
         let steps: Vec<(String, bool)> = match act {
             Act::Archive | Act::Mute(true) => vec![(INBOX.into(), false)],
-            Act::Mute(false) => vec![],
+            // Putting back depends on where each message is.
+            Act::Mute(false) | Act::PutBack => vec![],
             Act::Spam => vec![(SPAM.into(), true), (INBOX.into(), false)],
             Act::Trash => vec![(TRASH.into(), true)],
             Act::Star(on) => vec![(STARRED.into(), *on)],

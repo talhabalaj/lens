@@ -53,7 +53,10 @@ impl Finder {
         }
     }
 
-    fn with<T>(&self, ask: impl FnOnce(&Store) -> mail_core::Result<T>) -> mail_core::Result<T> {
+    pub fn with<T>(
+        &self,
+        ask: impl FnOnce(&Store) -> mail_core::Result<T>,
+    ) -> mail_core::Result<T> {
         let mut store = self.store.lock().unwrap();
         if store.is_none() {
             *store = Some((self.open)()?);
@@ -100,9 +103,7 @@ pub struct Search {
     /// Someone pressed Enter before the results were here.
     open_first: bool,
     finder: Arc<Finder>,
-    /// The mail of the inbox, meanwhile.
-    pub inbox: Vec<Message>,
-    from: Place,
+    from: Spot,
     looking: Option<Task<()>>,
     asking: Option<Task<()>>,
     adding: Option<Task<()>>,
@@ -110,12 +111,12 @@ pub struct Search {
     _typing: Subscription,
 }
 
-/// Where in the inbox the search began.
-pub struct Place {
-    split: usize,
-    row: usize,
-    key: Option<SharedString>,
-    reading: bool,
+/// Where in a list something else took its place.
+pub struct Spot {
+    pub split: usize,
+    pub row: usize,
+    pub key: Option<SharedString>,
+    pub reading: bool,
 }
 
 impl Mail {
@@ -138,14 +139,6 @@ impl Mail {
         self.search.is_some() && !self.types_search()
     }
 
-    /// The mail of the inbox, also while the list shows something else.
-    pub fn inbox(&self) -> &[Message] {
-        match &self.search {
-            Some(search) => &search.inbox,
-            None => &self.messages,
-        }
-    }
-
     /// Whether the command means something else in a search, and was run.
     pub fn run_in_search(
         &mut self,
@@ -158,7 +151,9 @@ impl Mail {
             Command::Muted => self.search_muted(window, cx),
             Command::Open if self.types_search() => self.open_first_result(cx),
             Command::Down | Command::Next if self.types_search() => self.enter_results(cx),
-            Command::Back if self.search.is_some() && !self.reading => self.leave_search(cx),
+            Command::Back if self.search.is_some() && !self.reading && !self.is_going() => {
+                self.leave_search(cx)
+            }
             _ => return false,
         }
         true
@@ -178,12 +173,7 @@ impl Mail {
         if !self.mailbox.has_mail() {
             return;
         }
-        let place = Place {
-            split: self.split,
-            row: self.selected,
-            key: self.current().map(|ix| self.messages[ix].key.clone()),
-            reading: self.reading,
-        };
+        let from = self.spot();
         self.selection.clear();
         self.reading = false;
         self.scrolled = false;
@@ -211,8 +201,12 @@ impl Mail {
         // They refer to the inbox.
         self.last = None;
         self.slip = None;
-        let inbox = std::mem::take(&mut self.messages);
-        let finder = Arc::new(self.mailbox.finder(&inbox));
+        self.touched();
+        let messages = std::mem::take(&mut self.messages);
+        if self.elsewhere.is_none() {
+            self.aside = messages;
+        }
+        let finder = Arc::new(self.mailbox.finder(&self.aside));
         let warm = finder.clone();
         // So that the first letter does not wait for it.
         cx.background_spawn(async move {
@@ -229,8 +223,7 @@ impl Mail {
             gmail: Gmail::Unasked,
             open_first: false,
             finder,
-            inbox,
-            from: place,
+            from,
             looking: None,
             asking: None,
             adding: None,
@@ -242,30 +235,24 @@ impl Mail {
         cx.notify();
     }
 
-    /// Back to the inbox, to the same place.
+    /// Back to the inbox, or the place that was in the list, and to the same message.
     fn leave_search(&mut self, cx: &mut Context<Self>) {
-        let Some(from) = self.end_search(cx) else {
-            return;
-        };
-        self.split = from.split;
-        self.refilter();
-        let row = from.key.as_ref().and_then(|key| {
-            let mut rows = self.visible.iter();
-            rows.position(|&ix| self.messages[ix].key == *key)
-        });
-        // Not if it is gone, because then this would open another one.
-        self.reading = from.reading && row.is_some();
-        self.select(row.unwrap_or(from.row), cx);
+        if let Some(from) = self.end_search(cx) {
+            self.return_to(from, cx);
+        }
     }
 
-    /// Puts the inbox back in the list. Which part of it to show is up to the caller.
-    pub fn end_search(&mut self, cx: &mut Context<Self>) -> Option<Place> {
+    /// Puts back what was in the list. Which part of it to show is up to the caller.
+    pub fn end_search(&mut self, cx: &mut Context<Self>) -> Option<Spot> {
         let search = self.search.take()?;
         self.selection.clear();
-        self.messages = match &self.mailbox {
-            Mailbox::Demo => search.inbox,
-            _ => self.mailbox.messages(),
-        };
+        self.touched();
+        if self.elsewhere.is_some() {
+            self.read_place();
+        } else {
+            self.messages = std::mem::take(&mut self.aside);
+            self.read_again(cx);
+        }
         self.visible.clear();
         self.reading = false;
         self.scrolled = false;
@@ -397,16 +384,12 @@ impl Mail {
 
     /// Demo mail is made up here, so its results are the messages of the list themselves.
     fn as_messages(&self, found: Conversations) -> Vec<Message> {
-        let Some(search) = self
-            .search
-            .as_ref()
-            .filter(|_| matches!(self.mailbox, Mailbox::Demo))
-        else {
+        if !matches!(self.mailbox, Mailbox::Demo) {
             return self.mailbox.as_messages(found);
-        };
+        }
         let keys = found.iter().map(|parts| parts[0].thread_id.as_str());
         let messages = keys.filter_map(|key| {
-            let mut message = search.inbox.iter().find(|it| it.key == *key)?.clone();
+            let mut message = self.aside.iter().find(|it| it.key == *key)?.clone();
             message.done = false;
             Some(message)
         });
@@ -480,18 +463,15 @@ impl Mail {
     /// Something changed in the mailbox: brings the results up to date where they are.
     pub fn refresh_results(&mut self, cx: &mut Context<Self>) {
         self.refresh_label_list();
-        let inbox = self.mailbox.messages();
         let has_mail = self.mailbox.has_mail();
         let Some(search) = &mut self.search else {
             return;
         };
         if !has_mail {
             // Signed out, and the results are gone too.
-            self.end_search(cx);
             self.show_split(0, cx);
             return;
         }
-        search.inbox = inbox;
         let finder = search.finder.clone();
         let ids: Vec<_> = self.messages.iter().map(|it| it.key.to_string()).collect();
         let look = cx.background_spawn(async move { finder.with(|store| store.threads(&ids)) });
@@ -499,6 +479,7 @@ impl Mail {
             let Ok(found) = look.await else { return };
             let _ = mail.update(cx, |mail, cx| mail.replace_results(found, cx));
         }));
+        self.read_again(cx);
         cx.notify();
     }
 
@@ -559,10 +540,10 @@ impl Mail {
     ) -> Vec<Message> {
         if !matches!(self.mailbox, Mailbox::Demo) {
             // Also asks for the results again, in case an answer from before is on its way.
-            self.refresh_results(cx);
+            self.reload(cx);
             return vec![];
         }
-        let inbox = self.search.iter_mut().flat_map(|it| it.inbox.iter_mut());
+        let inbox = self.aside.iter_mut();
         let messages: Vec<_> = inbox.filter(|it| keys.contains(&it.key)).collect();
         let before = messages.iter().map(|it| (*it).clone()).collect();
         let _ = self.mailbox.change(keys, messages, act);
@@ -576,7 +557,7 @@ impl Mail {
         for (place, before) in &last.before {
             let message = match is_demo {
                 true => Some(before.clone()),
-                false => self.mailbox.message(&before.key),
+                false => self.mailbox.message(&before.key, &before.place),
             };
             let here = self.messages.iter().position(|it| it.key == before.key);
             match (here, message) {
@@ -590,10 +571,9 @@ impl Mail {
             }
         }
         if !is_demo {
-            return self.refresh_results(cx);
+            return self.reload(cx);
         }
-        let inbox = self.search.iter_mut().flat_map(|it| it.inbox.iter_mut());
-        for message in inbox {
+        for message in &mut self.aside {
             if let Some(before) = last.inbox.iter().find(|it| it.key == message.key) {
                 *message = before.clone();
             }
@@ -602,10 +582,7 @@ impl Mail {
 
     /// Notes that a result was read, for the count beside its split.
     pub fn read_in_inbox(&mut self, key: &SharedString) {
-        let Some(search) = &mut self.search else {
-            return;
-        };
-        if let Some(message) = search.inbox.iter_mut().find(|it| it.key == *key) {
+        if let Some(message) = self.aside.iter_mut().find(|it| it.key == *key) {
             message.unread = false;
             for part in &mut message.parts {
                 part.unread = false;

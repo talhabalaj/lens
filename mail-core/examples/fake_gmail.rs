@@ -195,6 +195,67 @@ fn conversations(now: i64) -> Vec<serde_json::Value> {
     found
 }
 
+/// Mail that is not in the inbox: the user's own, drafts, spam, trash, and old mail with a star or
+/// a label.
+fn elsewhere(now: i64) -> Vec<serde_json::Value> {
+    let hour = 3_600_000;
+    let me = "Me <me@personal.example>";
+    let shop = "Prize Office <win@prizes.example>";
+    let lena = "Lena Vogt <lena@x.example>";
+    let mut found = vec![];
+    let mut add = |id: String, hours: i64, from: &str, subject: String, labels: &[&str]| {
+        let text = format!("{subject}\n\nThis one is not in the inbox.");
+        let date = now - hours * hour;
+        found.push(message(&id, date, from, &subject, labels, None, &text));
+    };
+    for ix in 0..120 {
+        let day = ix as i64 * 24;
+        add(
+            format!("s{ix}"),
+            3 + day,
+            me,
+            format!("Answer {ix}"),
+            &["SENT"],
+        );
+    }
+    for ix in 0..60 {
+        let labels = [&["STARRED"][..], &["Label_2"], &["Label_2", "STARRED"]][ix % 3];
+        let subject = format!("Harbour papers {ix}");
+        add(
+            format!("h{ix}"),
+            4_000 + ix as i64 * 70,
+            lena,
+            subject,
+            labels,
+        );
+    }
+    for ix in 0..3 {
+        let hours = 5 + ix as i64 * 30;
+        add(
+            format!("d{ix}"),
+            hours,
+            me,
+            format!("Draft {ix}"),
+            &["DRAFT"],
+        );
+        add(
+            format!("j{ix}"),
+            hours,
+            shop,
+            format!("You won {ix}"),
+            &["SPAM", "UNREAD"],
+        );
+        add(
+            format!("t{ix}"),
+            hours,
+            lena,
+            format!("Old plan {ix}"),
+            &["TRASH"],
+        );
+    }
+    found
+}
+
 fn main() {
     let port = std::env::args().nth(1).map_or(0, |port| {
         port.parse().expect("the argument is a port number")
@@ -207,11 +268,13 @@ fn main() {
     };
     let fake = Fake::start(port);
     let list = take_unsubscribes(if port == 0 { 0 } else { port + 1 });
-    let count = 300;
+    // More than the 200 of a tab that are here at first.
+    let count = 1_500;
     fake.state().messages = (0..count)
         .rev()
         .map(|ix| sample(ix, now() - ix as i64 * 2 * 3_600_000, list))
         .chain(conversations(now()))
+        .chain(elsewhere(now()))
         .collect();
     for (ix, name) in ["Clients/Harbour", "Follow up", "Travel", "Waiting"]
         .into_iter()

@@ -118,7 +118,7 @@ impl Mail {
         let works = !self.reading
             && !self.first_sync
             && !self.types_search()
-            && self.mailbox.can_change()
+            && self.can_act()
             && !self.visible.is_empty();
         match command {
             Command::Back if self.acts_on_selection() => {
@@ -186,7 +186,7 @@ impl Mail {
 
     /// As in other lists: with Cmd one more, with Shift all up to here. Tells whether it was that.
     pub fn select_by_click(&mut self, row: usize, with: Modifiers, cx: &mut Context<Self>) -> bool {
-        if self.types_search() || self.reading || !self.mailbox.can_change() {
+        if self.types_search() || self.reading || !self.can_act() {
             return false;
         }
         if with.platform {
@@ -218,7 +218,7 @@ impl Mail {
         let colors = look.colors;
         let selecting = self.acts_on_selection();
         let hovered = self.hovered == Some(row) && !self.reading && !self.types_search();
-        if !selecting && !(hovered && self.mailbox.can_change()) {
+        if !selecting && !(hovered && self.can_act()) {
             let dot = unread_dot(message, &colors)?;
             return Some(dot.left(px(left)).top(px(top)).into_any_element());
         }
