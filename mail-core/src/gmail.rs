@@ -16,6 +16,7 @@ use ureq::Agent;
 use crate::{
     Error, Result,
     changes::{Delivery, Target},
+    compose::{self, Draft, DraftFile, Headers, Kind, Sender},
     message::{Content, Message, Resource, Source, decode, sources},
     oauth::{Client, Login, USE_MAIL},
 };
@@ -44,6 +45,8 @@ pub struct Endpoints {
     pub token: String,
     pub revoke: String,
     pub api: String,
+    /// Takes whole messages.
+    pub upload: String,
     /// Takes many API calls in one request.
     pub batch: String,
     pub pubsub: String,
@@ -56,6 +59,7 @@ impl Endpoints {
             token: "https://oauth2.googleapis.com/token".into(),
             revoke: "https://oauth2.googleapis.com/revoke".into(),
             api: "https://gmail.googleapis.com/gmail/v1/users/me".into(),
+            upload: "https://gmail.googleapis.com/upload/gmail/v1/users/me".into(),
             batch: "https://gmail.googleapis.com/batch/gmail/v1".into(),
             pubsub: "https://pubsub.googleapis.com/v1".into(),
         }
@@ -68,6 +72,7 @@ impl Endpoints {
             token: format!("{origin}/token"),
             revoke: format!("{origin}/revoke"),
             api: format!("{origin}/me"),
+            upload: format!("{origin}/upload/me"),
             batch: format!("{origin}/batch"),
             pubsub: format!("{origin}/pubsub"),
         }
@@ -221,6 +226,21 @@ pub struct Label {
     pub kind: Option<String>,
 }
 
+/// A draft and the message in it. Each change makes another message, but the draft stays the same.
+#[derive(Deserialize)]
+pub struct GmailDraft {
+    pub id: String,
+    pub message: Sent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    pub id: String,
+    #[serde(default)]
+    pub thread_id: String,
+}
+
 struct Access {
     token: String,
     until: Instant,
@@ -228,7 +248,9 @@ struct Access {
 
 /// What to ask for to show a message in the list.
 const SUMMARY: &str = "format=metadata&metadataHeaders=From&metadataHeaders=Subject\
-     &metadataHeaders=To&metadataHeaders=Cc";
+     &metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Reply-To&metadataHeaders=Message-ID\
+     &metadataHeaders=References&metadataHeaders=In-Reply-To\
+     &metadataHeaders=X-Google-Original-Message-ID";
 const SUMMARY_FIELDS: &str = "id,threadId,labelIds,snippet,internalDate,payload/headers";
 
 /// A signed-in connection. Shared between the threads that download messages.
@@ -606,6 +628,197 @@ impl Gmail {
                 answer => Err(answer.error()),
             }
         })
+    }
+
+    /// Makes a request once, or twice if the login has to be renewed: then Gmail did not do it.
+    /// Everything else is for the caller to think about.
+    fn once<T>(&self, mut request: impl FnMut(&str) -> Result<T>) -> Result<T> {
+        match request(&self.access_token()?) {
+            Err(Error::Gmail { status: 401, .. }) => {
+                *self.access.lock().unwrap() = None;
+                request(&self.access_token()?)
+            }
+            result => result,
+        }
+    }
+
+    /// Makes or replaces a draft. Not repeated here, because that could make two of them.
+    pub fn save_draft(
+        &self,
+        id: Option<&str>,
+        thread: Option<&str>,
+        message: &[u8],
+    ) -> Result<GmailDraft> {
+        // The message has its lines cut short, so it cannot contain this.
+        let border = format!("lens={}", compose::random());
+        let about = match thread {
+            Some(thread) => json!({ "message": { "threadId": thread } }),
+            None => json!({ "message": {} }),
+        };
+        let mut body = format!(
+            "--{border}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n\
+             --{border}\r\nContent-Type: message/rfc822\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend(message);
+        body.extend(format!("\r\n--{border}--\r\n").into_bytes());
+        let kind = format!("multipart/related; boundary=\"{border}\"");
+        let upload = &self.endpoints.upload;
+        self.once(|token| {
+            let request = match id {
+                Some(id) => self.agent.put(format!("{upload}/drafts/{id}")),
+                None => self.agent.post(format!("{upload}/drafts")),
+            };
+            let request = request
+                .query("uploadType", "multipart")
+                .header("Authorization", format!("Bearer {token}"))
+                .content_type(&kind);
+            json(&read(request.send(&body[..]))?)
+        })
+    }
+
+    /// Sends a draft, and deletes it by that. Never repeated here: an error may mean that it was
+    /// sent.
+    pub fn send_draft(&self, id: &str) -> Result<Sent> {
+        let url = format!("{}/drafts/send", self.endpoints.api);
+        self.once(|token| {
+            let request = self.agent.post(&url);
+            let request = request.header("Authorization", format!("Bearer {token}"));
+            json(&read(request.send_json(json!({ "id": id })))?)
+        })
+    }
+
+    pub fn delete_draft(&self, id: &str) -> Result<()> {
+        let url = format!("{}/drafts/{id}", self.endpoints.api);
+        self.retry(|| {
+            let token = self.access_token()?;
+            let request = self.agent.delete(&url);
+            let request = request.header("Authorization", format!("Bearer {token}"));
+            match read(request.call())? {
+                answer if (200..300).contains(&answer.status) || answer.status == 404 => Ok(()),
+                answer => Err(answer.error()),
+            }
+        })
+    }
+
+    /// `None` if there is no such draft any more.
+    pub fn draft(&self, id: &str) -> Result<Option<GmailDraft>> {
+        let query = [("format", "minimal"), ("fields", "id,message(id,threadId)")];
+        missing_as_none(self.get(&format!("/drafts/{id}"), &query))
+    }
+
+    /// The drafts in Gmail, and whether these are all.
+    pub fn drafts(&self) -> Result<(Vec<GmailDraft>, bool)> {
+        self.list_drafts(&[("maxResults", "100")])
+    }
+
+    fn list_drafts(&self, query: &[(&str, &str)]) -> Result<(Vec<GmailDraft>, bool)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            drafts: Vec<GmailDraft>,
+            next_page_token: Option<String>,
+        }
+        let page: Page = self.get("/drafts", query)?;
+        Ok((page.drafts, page.next_page_token.is_none()))
+    }
+
+    /// The draft whose message has this `Message-ID`.
+    pub fn find_draft(&self, message_id: &str) -> Result<Option<GmailDraft>> {
+        let query = format!("rfc822msgid:{message_id}");
+        Ok(self.list_drafts(&[("q", &query)])?.0.into_iter().next())
+    }
+
+    /// A draft that was written elsewhere: what it says, what it answers, whether it has more to
+    /// it than text, and its `Message-ID`.
+    pub fn whole_draft(&self, id: &str) -> Result<Option<(Draft, Headers, bool, String)>> {
+        #[derive(Deserialize)]
+        struct Whole {
+            message: Resource,
+        }
+        let found = self.get(&format!("/drafts/{id}"), &[("format", "full")]);
+        let Some(Whole { message }) = missing_as_none(found)? else {
+            return Ok(None);
+        };
+        let header = |name: &str| message.header(name).to_owned();
+        let headers = Headers {
+            id: header("In-Reply-To"),
+            references: header("References"),
+            reply_to: String::new(),
+        };
+        let mut draft = Draft {
+            kind: match headers.id.is_empty() {
+                true => Kind::New,
+                false => Kind::Reply,
+            },
+            to: header("To"),
+            cc: header("Cc"),
+            bcc: header("Bcc"),
+            subject: header("Subject"),
+            from: crate::message::parse_people(message.header("From"))
+                .pop()
+                .map(|person| person.address),
+            ..Draft::default()
+        };
+        let message_id = header("Message-ID").trim_matches(['<', '>']).to_owned();
+        let source = message.id.clone();
+        draft.edited = message.internal_date();
+        let content = Content::from(message);
+        let formatted = content.html.as_deref().is_some_and(compose::has_formatting);
+        draft.body = match (content.text, content.html) {
+            (Some(text), _) if !text.trim().is_empty() => compose::clean(&text),
+            (_, Some(html)) => compose::readable(&html, false),
+            _ => String::new(),
+        };
+        draft.files = content
+            .files
+            .into_iter()
+            .map(|file| DraftFile {
+                id: 0,
+                name: file.name,
+                kind: file.kind,
+                bytes: file.bytes,
+                source: Some((source.clone(), file.part)),
+            })
+            .collect();
+        Ok(Some((draft, headers, formatted, message_id)))
+    }
+
+    /// The addresses that mail can be sent from.
+    pub fn senders(&self) -> Result<Vec<Sender>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SendAs {
+            send_as_email: String,
+            #[serde(default)]
+            display_name: String,
+            #[serde(default)]
+            signature: String,
+            #[serde(default)]
+            is_default: bool,
+            #[serde(default)]
+            is_primary: bool,
+            #[serde(default)]
+            verification_status: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            #[serde(default)]
+            send_as: Vec<SendAs>,
+        }
+        let page: Page = self.get("/settings/sendAs", &[])?;
+        let usable = page.send_as.into_iter();
+        let usable = usable.filter(|it| it.is_primary || it.verification_status != "pending");
+        Ok(usable
+            .map(|it| Sender {
+                address: it.send_as_email,
+                name: it.display_name,
+                signature: compose::readable(&it.signature, true),
+                usual: it.is_default,
+            })
+            .collect())
     }
 
     pub fn create_label(&self, name: &str) -> Result<Label> {

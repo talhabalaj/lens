@@ -9,7 +9,7 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::files::safe_name;
+use crate::{compose::Headers, files::safe_name};
 
 /// Gmail pads its base64url, but that is not documented, so accept both.
 const BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -61,6 +61,7 @@ struct Body {
 }
 
 /// What the inbox shows of a message.
+#[derive(Default)]
 pub struct Message {
     pub id: String,
     pub thread_id: String,
@@ -71,19 +72,38 @@ pub struct Message {
     pub snippet: String,
     pub labels: Vec<String>,
     pub recipients: Recipients,
+    /// For answering it.
+    pub headers: Headers,
+    /// Its `Message-ID` before Gmail replaced it, if it did.
+    pub original_id: String,
+}
+
+impl Resource {
+    pub(crate) fn internal_date(&self) -> i64 {
+        self.internal_date.parse().unwrap_or_default()
+    }
+
+    /// Empty if the message has no such header.
+    pub(crate) fn header(&self, name: &str) -> &str {
+        let mut headers = self.payload.headers.iter();
+        let found = headers.find(|header| header.name.eq_ignore_ascii_case(name));
+        found.map(|header| header.value.trim()).unwrap_or_default()
+    }
 }
 
 impl From<Resource> for Message {
     fn from(resource: Resource) -> Self {
-        let header = |name: &str| {
-            resource
-                .payload
-                .headers
-                .iter()
-                .find(|header| header.name.eq_ignore_ascii_case(name))
-                .map(|header| header.value.trim())
-                .unwrap_or_default()
+        let header = |name: &str| resource.header(name);
+        let headers = Headers {
+            id: header("Message-ID").into(),
+            references: match header("References") {
+                // Some programs only name the last one.
+                "" => header("In-Reply-To").into(),
+                references => references.into(),
+            },
+            reply_to: header("Reply-To").into(),
         };
+        let original_id = header("X-Google-Original-Message-ID").to_owned();
         let (sender, address) = parse_sender(header("From"));
         let recipients = Recipients {
             to: parse_people(header("To")),
@@ -95,7 +115,7 @@ impl From<Resource> for Message {
         }
         .to_owned();
         Self {
-            date: resource.internal_date.parse().unwrap_or_default(),
+            date: resource.internal_date(),
             sender,
             address,
             subject,
@@ -104,6 +124,8 @@ impl From<Resource> for Message {
             thread_id: resource.thread_id,
             labels: resource.label_ids,
             recipients,
+            headers,
+            original_id,
         }
     }
 }
@@ -123,7 +145,7 @@ pub struct Recipients {
     pub cc: Vec<Person>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Person {
     /// The address when the sender gave no name.
     pub name: String,
@@ -242,7 +264,7 @@ pub fn places_of_pictures(html: &str) -> Vec<(Range<usize>, String)> {
     found
 }
 
-fn decode_percent(text: &str) -> String {
+pub(crate) fn decode_percent(text: &str) -> String {
     let mut bytes = vec![];
     let mut rest = text.as_bytes();
     while let [first, after @ ..] = rest {
@@ -282,7 +304,7 @@ pub(crate) fn decode(data: &str) -> Option<Vec<u8>> {
 }
 
 /// Splits a `To` or `Cc` header, whose names may hold commas inside quotes.
-fn parse_people(list: &str) -> Vec<Person> {
+pub(crate) fn parse_people(list: &str) -> Vec<Person> {
     let (mut quoted, mut escaped) = (false, false);
     list.split(|c| {
         let ends = c == ',' && !quoted;

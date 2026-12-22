@@ -684,6 +684,7 @@ impl Store {
                     to: sample.to,
                     cc: vec![],
                 },
+                ..Message::default()
             });
         }
         store.save(&messages)?;
@@ -967,7 +968,7 @@ fn text_of(html: &str) -> String {
 }
 
 /// What follows a tag, whose quoted values may hold a `>`.
-fn after_tag(tag: &str) -> &str {
+pub(crate) fn after_tag(tag: &str) -> &str {
     let mut quote = None;
     let mut value = false;
     for (at, byte) in tag.bytes().enumerate() {
@@ -984,7 +985,7 @@ fn after_tag(tag: &str) -> &str {
     tag.find('>').map_or("", |at| &tag[at + 1..])
 }
 
-fn after_element<'a>(content: &'a str, name: &str) -> &'a str {
+pub(crate) fn after_element<'a>(content: &'a str, name: &str) -> &'a str {
     let mut from = 0;
     while let Some(at) = content[from..].find("</") {
         let tag = from + at + 2;
@@ -1527,7 +1528,7 @@ mod tests {
             subject: "Zebra".into(),
             snippet: String::new(),
             labels: labels.iter().map(|label| label.to_string()).collect(),
-            recipients: Recipients::default(),
+            ..Message::default()
         };
         let before = shown(&store);
         let me = Some("me@x.example");
@@ -1610,7 +1611,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         drop(Store::open(&path).unwrap());
         std::fs::remove_dir_all(folder).unwrap();
     }

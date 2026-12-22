@@ -1,16 +1,19 @@
 //! Reads Gmail into a local SQLite database, gets attached files when asked, and tells Gmail what
-//! the user changes there: read marks, stars, labels, archive, spam and trash. No UI. It never
-//! deletes mail for good, which `gmail.modify` does not allow anyway, and does not send any, which
-//! it would.
+//! the user changes there: read marks, stars, labels, archive, spam and trash. It also keeps drafts,
+//! and sends mail when the user says so. No UI. Only drafts are ever
+//! deleted for good.
 
 mod attachments;
 mod changes;
+mod compose;
+mod drafts;
 mod engine;
 pub mod files;
 mod gmail;
 mod images;
 mod message;
 mod oauth;
+mod outbox;
 mod pool;
 mod search;
 mod session;
@@ -19,10 +22,16 @@ mod sync;
 
 pub use attachments::Attachments;
 pub use changes::{Act, Undo};
+pub use compose::{
+    Draft, DraftFile, Headers, Kind, MOST_BYTES, Original, Sender, TOO_LARGE, forward, from_mailto,
+    is_same_address, new_mail, read_people, reply, write_person,
+};
+pub use drafts::DraftNote;
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use images::{Image, Images};
 pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;
+pub use outbox::{Leaving, Outgoing, UNDO_SEND};
 pub use search::{Matches, Query, Sample};
 pub use store::{Store, Summary};
 

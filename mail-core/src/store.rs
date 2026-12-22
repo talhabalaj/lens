@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{
-    Result, changes,
+    Result, changes, drafts,
     gmail::Label,
     message::{Content, File, Message, Recipients},
     search,
@@ -189,6 +189,10 @@ impl Store {
         }
         if version < 9 {
             create.execute_batch(ADD_PARTS)?;
+        }
+        if version < 10 {
+            create.execute_batch(drafts::ADD_WRITING)?;
+            create.pragma_update(None, "user_version", 10)?;
         }
         create.commit()?;
         Ok(Self { db })
@@ -439,9 +443,11 @@ impl Store {
                 .exists([&message.id])?;
             // Not a replacement: the body stays, and a message's text never changes.
             change.execute(
-                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients",
+                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients,
+                     headers)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients,
+                     headers = excluded.headers",
                 params![
                     message.id,
                     message.thread_id,
@@ -450,7 +456,8 @@ impl Store {
                     message.address,
                     message.subject,
                     message.snippet,
-                    serde_json::to_string(&message.recipients).expect("plain data")
+                    serde_json::to_string(&message.recipients).expect("plain data"),
+                    drafts::write_headers(&message.headers),
                 ],
             )?;
             change.execute(
@@ -639,7 +646,8 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the whole mailbox.
+    /// Forgets the whole mailbox. Drafts have to go on their own, because signing in to another
+    /// mailbox should not lose any.
     pub(crate) fn clear(&mut self) -> Result<()> {
         self.db.execute_batch(&format!(
             "BEGIN;
@@ -713,7 +721,7 @@ mod tests {
             subject: String::new(),
             snippet: String::new(),
             labels: vec!["INBOX".into()],
-            recipients: Recipients::default(),
+            ..Message::default()
         }];
         store.save(&as_gmail_has_it).unwrap();
         store.change("t", &crate::Act::Star(true)).unwrap();

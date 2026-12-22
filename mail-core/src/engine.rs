@@ -16,6 +16,7 @@ use crate::{
     changes,
     gmail::{self, Endpoints, Gmail},
     oauth::Login,
+    outbox::{self, Nudge},
     search::{self, Ask, Matches},
     session::Session,
     sync,
@@ -149,6 +150,22 @@ pub enum Event {
     BodiesArrived(Vec<(String, bool)>),
     /// Unread mail arrived, newest last. Not sent for what a first sync finds.
     NewMail(Vec<NewMail>),
+    /// Other drafts are here now, or they are saved.
+    DraftsChanged,
+    /// A mail is on its way, or waits longer.
+    OutboxChanged,
+    Sent {
+        draft: i64,
+    },
+    /// The mail is a draft again.
+    NotSent {
+        draft: i64,
+        why: String,
+    },
+    /// Nobody can tell whether this mail was sent. The user has to look.
+    Unclear {
+        draft: i64,
+    },
     /// Gmail will never take a change, so it is undone here. Says why.
     Refused(String),
     /// Show this page in the system browser.
@@ -187,6 +204,7 @@ pub struct Engine {
     requests: Sender<Request>,
     wanted: Wanted,
     asks: Asks,
+    writes: Writes,
     connection: Connection,
 }
 
@@ -219,6 +237,8 @@ impl Engine {
         let worker_wanted = wanted.clone();
         let asks = Asks::default();
         let worker_asks = asks.clone();
+        let writes = Writes::default();
+        let worker_writes = writes.clone();
         let connection = Connection::default();
         let worker_connection = connection.clone();
         std::thread::Builder::new()
@@ -227,6 +247,7 @@ impl Engine {
                 Ok(store) => {
                     let mut worker = Worker::new(config, store, on_event, again, worker_wanted);
                     worker.asks = worker_asks;
+                    worker.writes = worker_writes;
                     worker.connection = worker_connection;
                     worker.run(&inbox)
                 }
@@ -237,6 +258,7 @@ impl Engine {
             requests,
             wanted,
             asks,
+            writes,
             connection,
         }
     }
@@ -263,6 +285,14 @@ impl Engine {
     /// Tells Gmail about what was changed in the store.
     pub fn send_changes(&self) {
         let _ = self.requests.send(Request::SendChanges);
+    }
+
+    /// Looks after drafts and mail to send, because the store has something new. Without a login
+    /// they wait for one.
+    pub fn send_mail(&self) {
+        if let Some(outbox) = &*self.writes.lock().unwrap() {
+            let _ = outbox.send(Nudge::Look);
+        }
     }
 
     /// Gets the names of the labels again.
@@ -301,6 +331,8 @@ impl Engine {
 type Wanted = Arc<Mutex<Option<Sender<Vec<String>>>>>;
 /// Takes questions for Gmail, while signed in.
 type Asks = Arc<Mutex<Option<Sender<Ask>>>>;
+/// Told about drafts and mail to send, while signed in.
+type Writes = Arc<Mutex<Option<Sender<Nudge>>>>;
 
 struct Worker {
     config: Config,
@@ -312,6 +344,7 @@ struct Worker {
     requests: Sender<Request>,
     wanted: Wanted,
     asks: Asks,
+    writes: Writes,
     connection: Connection,
     watched: Option<Instant>,
     failures: u32,
@@ -337,6 +370,7 @@ impl Worker {
             requests,
             wanted,
             asks: Asks::default(),
+            writes: Writes::default(),
             connection: Connection::default(),
             watched: None,
             failures: 0,
@@ -426,6 +460,7 @@ impl Worker {
         );
         *self.wanted.lock().unwrap() = Some(session.wanted.clone());
         *self.asks.lock().unwrap() = Some(session.asks.clone());
+        *self.writes.lock().unwrap() = Some(session.outbox.clone());
         *self.connection.lock().unwrap() = Some(session.gmail.clone());
         self.session = Some(session);
     }
@@ -434,6 +469,7 @@ impl Worker {
         self.session = None;
         *self.wanted.lock().unwrap() = None;
         *self.asks.lock().unwrap() = None;
+        *self.writes.lock().unwrap() = None;
         *self.connection.lock().unwrap() = None;
     }
 
@@ -513,6 +549,7 @@ impl Worker {
                     on_event(Event::NewMail(new.collect()));
                 }
                 session.prefetch();
+                let _ = session.outbox.send(Nudge::Synced);
                 // After the sync, which tells what is new in a conversation since it was changed.
                 let sent = self.send_changes();
                 if self.session.is_none() {
@@ -558,13 +595,24 @@ impl Worker {
     fn sign_out(&mut self) {
         // The last chance: they are deleted with the mail.
         let _ = self.send_changes();
+        // Until everything is deleted, or a draft could come in after that.
+        let writing = self.session.as_ref().map(|it| it.writing.clone());
+        let _writing = writing.as_ref().map(|it| it.lock().unwrap());
+        if let Some(session) = &self.session {
+            let _ = outbox::save_all(&session.gmail, &mut self.store);
+        }
         if let Ok(Some(token)) = self.config.tokens.load() {
             gmail::revoke(&self.agent, &self.config.endpoints, &token);
         }
         self.disconnect();
         self.failures = 0;
         self.unsent = 0;
-        let result = self.config.tokens.delete().and(self.store.clear());
+        let result = self
+            .config
+            .tokens
+            .delete()
+            .and(self.store.clear_drafts())
+            .and(self.store.clear());
         (self.on_event)(Event::MailChanged);
         self.status(Status::SignedOut {
             note: result.err().map(|error| error.to_string()),
