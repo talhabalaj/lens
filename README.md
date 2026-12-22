@@ -8,10 +8,11 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 
 - **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1, with mail bodies in a locked-down webview.
 - **Local first:** your newest mail is kept in SQLite on your Mac. There is no server.
+- **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
-> **Early days.** Lens reads mail and marks it as read. It cannot open links, archive, search or
-> reply yet. See the [roadmap](ROADMAP.md).
+> **Early days.** Lens reads mail, and archives, stars, labels, trashes and reports it as spam. It
+> cannot open links, search or reply yet. See the [roadmap](ROADMAP.md).
 
 ## Run
 
@@ -51,7 +52,8 @@ that. So you make a sign-in client in your own Google Cloud project:
 
    (`quillbox-mac` is left over from an earlier name.)
 
-Mail is stored in `~/Library/Application Support/mail-client`. Signing out in Lens deletes it.
+Mail is stored in `~/Library/Application Support/mail-client`. Signing out in Lens deletes it,
+together with changes that have not reached Gmail by then.
 
 ## Layout
 

@@ -31,8 +31,10 @@ pub struct Outcome {
     pub new: Vec<Message>,
 }
 
-/// Calls `progress` with how many of how many messages of a first sync are in.
-pub fn sync(gmail: &Gmail, store: &mut Store, progress: &dyn Fn(usize, usize)) -> Result<Outcome> {
+/// Told how many of how many messages of a first sync are in.
+type Progress<'a> = &'a dyn Fn(&mut Store, usize, usize);
+
+pub fn sync(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<Outcome> {
     let mut started_over = false;
     loop {
         let first = store.meta(COMPLETE)?.is_none();
@@ -91,7 +93,7 @@ fn newest(gmail: &Gmail, tab: &str, most: usize) -> Result<(Vec<String>, bool)> 
 }
 
 /// Lists the newest messages. Picks up where it stopped if the app was closed halfway.
-fn full(gmail: &Gmail, store: &mut Store, progress: &dyn Fn(usize, usize)) -> Result<()> {
+fn full(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<()> {
     // Saved before the download, so that whatever changes meanwhile is caught up on after.
     if store.meta(HISTORY)?.is_none() {
         let profile = gmail.profile()?;
@@ -124,13 +126,13 @@ fn full(gmail: &Gmail, store: &mut Store, progress: &dyn Fn(usize, usize)) -> Re
     }
     store.set_primary(&primary, all)?;
     let mut done = total - missing.len();
-    progress(done, total);
+    progress(store, done, total);
     let (first, rest) = missing.split_at(missing.len().min(FIRST_BATCH));
     for batch in std::iter::once(first).chain(rest.chunks(BATCH)) {
         save(gmail, store, &gmail.summaries(batch)?)?;
         store.set_primary(&primary, all)?;
         done += batch.len();
-        progress(done, total);
+        progress(store, done, total);
     }
     store.delete_stale()?;
     store.set_meta(ASK_PRIMARY, "1")?;
@@ -218,7 +220,12 @@ pub fn complete_threads(gmail: &Gmail, store: &mut Store, limit: usize) -> Resul
     if ids.is_empty() {
         return Ok(None);
     }
+    let changes = gmail.changes_sent();
     let messages = gmail.threads(&ids)?;
+    if gmail.changes_sent() != changes {
+        // This may be from before the change, and nothing protects it here any more. Ask again.
+        return Ok(Some(false));
+    }
     let mut more = false;
     for message in &messages {
         more |= !store.is_current(&message.id)?;
@@ -228,7 +235,7 @@ pub fn complete_threads(gmail: &Gmail, store: &mut Store, limit: usize) -> Resul
     Ok(Some(more))
 }
 
-fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
+pub(crate) fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
     let labels: Vec<_> = messages
         .iter()
         .flat_map(|message| message.labels.iter().cloned())
@@ -241,7 +248,8 @@ fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
 fn learn_labels(gmail: &Gmail, store: &mut Store, labels: &[String]) -> Result<()> {
     for label in labels.iter().filter(|label| label.starts_with("Label_")) {
         if !store.knows_label(label)? {
-            return store.set_label_names(&gmail.labels()?);
+            store.set_label_names(&gmail.labels()?)?;
+            break;
         }
     }
     Ok(())

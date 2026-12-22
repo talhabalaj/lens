@@ -1,6 +1,8 @@
-//! Reads Gmail into a local SQLite database. No UI. The only change it makes to the mailbox is
-//! to mark messages as read, although `gmail.modify` would allow more.
+//! Reads Gmail into a local SQLite database, and tells Gmail what the user changes there: read
+//! marks, stars, labels, archive, spam and trash. No UI. It never deletes mail for good, which
+//! `gmail.modify` does not allow anyway, and does not send any, which it would.
 
+mod changes;
 mod engine;
 mod gmail;
 mod images;
@@ -10,6 +12,7 @@ mod session;
 mod store;
 mod sync;
 
+pub use changes::{Act, Undo};
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use images::{Image, Images};
 pub use message::{File, Person, Recipients};

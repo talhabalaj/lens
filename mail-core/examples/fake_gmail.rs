@@ -4,6 +4,8 @@
 //!     MAIL_FAKE_GMAIL=http://127.0.0.1:8765 MAIL_FAKE_DATABASE=/tmp/fake/mail.db cargo run
 //!
 //! The app prints the login page's address instead of opening it. Enter adds a new message.
+//! `offline` and `online` cut the connection and restore it, `changes` prints what the app changed,
+//! and `forget NAME` deletes a label without telling anyone.
 
 #[allow(dead_code)]
 #[path = "../tests/fake/mod.rs"]
@@ -124,6 +126,13 @@ fn main() {
         .map(|ix| sample(ix, now() - ix as i64 * 2 * 3_600_000))
         .chain(conversations(now()))
         .collect();
+    for (ix, name) in ["Clients/Harbour", "Follow up", "Travel", "Waiting"]
+        .into_iter()
+        .enumerate()
+    {
+        let label = (format!("Label_{}", ix + 2), name.into());
+        fake.state().labels.push(label);
+    }
     if let [round_trip, kilobytes] = slow[..] {
         fake.state().line = Some(Line {
             round_trip: Duration::from_millis(round_trip),
@@ -137,6 +146,24 @@ fn main() {
         if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
             // Without a terminal, serve until stopped.
             std::thread::park();
+        }
+        match line.trim().split_once(' ').unwrap_or((line.trim(), "")) {
+            ("", _) => {}
+            ("changes", _) => {
+                for change in &fake.state().changes {
+                    println!("{}", change.split_whitespace().collect::<String>());
+                }
+                println!("end");
+                continue;
+            }
+            ("forget", name) => {
+                fake.state().labels.retain(|(_, label)| label != name);
+                continue;
+            }
+            (line, _) => {
+                fake.state().offline = line == "offline";
+                continue;
+            }
         }
         // Every other one is an answer in the first conversation.
         let mut new = sample(next, now());

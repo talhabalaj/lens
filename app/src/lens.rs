@@ -395,7 +395,7 @@ impl Mail {
                 let details = if narrow {
                     "Lens keeps trying."
                 } else {
-                    "You can read everything here. Lens keeps trying."
+                    "Everything here still works. Changes reach Gmail later."
                 };
                 (Glyph::Offline, format!("{reason}."), details, None)
             }
@@ -403,7 +403,7 @@ impl Mail {
                 let details = if narrow {
                     ""
                 } else {
-                    "You can read everything here. Sign in to get new mail."
+                    "Everything here still works. Sign in to sync with Gmail."
                 };
                 (
                     Glyph::Lock,
@@ -541,6 +541,22 @@ impl Mail {
     fn render_slip(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
         self.slip.as_ref()?;
+        if let Some(failure) = &self.failure {
+            let row = div()
+                .flex_none()
+                .h(px(size::ROW_H))
+                .pl(px(match layout {
+                    Layout::Wide => size::RAIL_W + 20.,
+                    _ => 24.,
+                }))
+                .pr(layout.margin())
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(colors.line)
+                .text_color(colors.negative);
+            return Some(row.child(bold(failure.clone()).truncate()));
+        }
         let Change {
             summary, before, ..
         } = self.last.as_ref()?;

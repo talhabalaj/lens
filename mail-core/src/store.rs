@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{
-    Result,
+    Result, changes,
     gmail::Label,
     message::{Content, File, Message, Recipients},
 };
@@ -82,7 +82,10 @@ PRAGMA user_version = 6;
 const IN_CONVERSATIONS: &str = "
     m.thread_id IN (
         SELECT t.thread_id FROM messages t
-        JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX')
+        JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM message_labels g
+            WHERE g.message_id = t.id AND g.label_id IN ('SPAM', 'TRASH')))
     AND NOT EXISTS (
         SELECT 1 FROM message_labels h
         WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
@@ -109,7 +112,7 @@ pub struct Summary {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 impl Store {
@@ -157,6 +160,9 @@ impl Store {
         }
         if version < 6 {
             create.execute_batch(ADD_THREADS)?;
+        }
+        if version < 7 {
+            create.execute_batch(changes::ADD_CHANGES)?;
         }
         create.commit()?;
         Ok(Self { db })
@@ -367,11 +373,8 @@ impl Store {
             )?;
             insert_labels(&change, &message.id, &message.labels)?;
         }
-        change.execute(
-            "DELETE FROM message_labels WHERE label_id = 'UNREAD'
-             AND message_id IN (SELECT message_id FROM read_here)",
-            [],
-        )?;
+        let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
+        changes::keep(&change, &ids)?;
         change.commit()?;
         Ok(())
     }
@@ -447,42 +450,25 @@ impl Store {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Takes effect here at once. The engine tells Gmail when it can.
-    pub fn mark_read(&mut self, id: &str) -> Result<()> {
-        let change = self.db.transaction()?;
-        let was_unread = change.execute(
-            "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = 'UNREAD'",
-            [id],
-        )?;
-        if was_unread > 0 {
-            change.execute("INSERT OR IGNORE INTO read_here VALUES (?1)", [id])?;
-        }
-        change.commit()?;
-        Ok(())
-    }
-
-    pub(crate) fn read_here(&self) -> Result<Vec<String>> {
-        let mut query = self.db.prepare_cached("SELECT message_id FROM read_here")?;
-        let ids = query.query_map([], |row| row.get(0))?;
-        Ok(ids.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub(crate) fn forget_read_here(&self, ids: &[String]) -> Result<()> {
-        for id in ids {
-            self.db
-                .execute("DELETE FROM read_here WHERE message_id = ?1", [id])?;
-        }
-        Ok(())
-    }
-
+    /// What Gmail says happened to a message. What the user did here since counts more.
     pub(crate) fn add_labels(&self, id: &str, labels: &[String]) -> Result<()> {
-        Ok(insert_labels(&self.db, id, labels)?)
+        for label in labels {
+            self.db.execute(
+                "INSERT OR IGNORE INTO message_labels (message_id, label_id)
+                 SELECT ?1, ?2 WHERE NOT EXISTS (
+                     SELECT 1 FROM changes WHERE message_id = ?1 AND label_id = ?2)",
+                [id, label],
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn remove_labels(&self, id: &str, labels: &[String]) -> Result<()> {
         for label in labels {
             self.db.execute(
-                "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
+                "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2
+                 AND NOT EXISTS (
+                     SELECT 1 FROM changes WHERE message_id = ?1 AND label_id = ?2)",
                 [id, label],
             )?;
         }
@@ -513,16 +499,29 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps what has a change that Gmail does not know yet, or the change would go with it.
     pub(crate) fn delete_stale(&self) -> Result<()> {
-        self.db
-            .execute("DELETE FROM messages WHERE stale = 1", [])?;
+        self.db.execute(
+            "DELETE FROM messages WHERE stale = 1
+             AND id NOT IN (SELECT message_id FROM changes)",
+            [],
+        )?;
         Ok(())
     }
 
-    /// Remembers the names of the labels the user made; Gmail's own are known by id.
-    pub(crate) fn set_label_names(&mut self, labels: &[Label]) -> Result<()> {
-        let change = self.db.transaction()?;
-        change.execute("DELETE FROM labels", [])?;
+    /// Remembers the names of the labels the user made; Gmail's own are known by id. Tells
+    /// whether any is different. Labels that Gmail does not have yet stay.
+    pub(crate) fn set_label_names(&mut self, labels: &[Label]) -> Result<bool> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known = |db: &Connection| -> rusqlite::Result<Vec<(String, String)>> {
+            let mut query = db.prepare_cached("SELECT id, name FROM labels ORDER BY id")?;
+            let labels = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            labels.collect()
+        };
+        let before = known(&change)?;
+        change.execute("DELETE FROM labels WHERE id NOT LIKE 'new:%'", [])?;
         for label in labels
             .iter()
             .filter(|label| label.kind.as_deref() == Some("user"))
@@ -532,8 +531,9 @@ impl Store {
                 [&label.id, &label.name],
             )?;
         }
+        let changed = known(&change)? != before;
         change.commit()?;
-        Ok(())
+        Ok(changed)
     }
 
     /// Forgets the whole mailbox.
@@ -578,6 +578,7 @@ mod tests {
             "INSERT INTO messages VALUES ('a', 't', 1, 'Bo', 'bo@x.example', 'Hi', 'Hello', 0);
              INSERT INTO message_labels VALUES ('a', 'INBOX');
              INSERT INTO bodies VALUES ('a', NULL, 'Hello there');
+             INSERT INTO read_here VALUES ('a');
              INSERT INTO meta VALUES ('history', '7'), ('account', 'me@x.example');",
         )
         .unwrap();
@@ -589,6 +590,38 @@ mod tests {
         assert_eq!(store.meta("history").unwrap(), None);
         assert!(!store.is_current("a").unwrap());
         assert_eq!(store.without_body(9).unwrap(), ["a"]);
+        // Gmail still has to hear that it was read.
+        assert!(store.has_unsent().unwrap());
+        store.add_labels("a", &["UNREAD".into()]).unwrap();
+        assert_eq!(store.inbox().unwrap()[0].label_ids, ["INBOX"]);
+    }
+
+    #[test]
+    fn what_gmail_says_does_not_undo_a_change_that_waits() {
+        let mut store = Store::prepare(Connection::open_in_memory().unwrap()).unwrap();
+        let as_gmail_has_it = [Message {
+            id: "a".into(),
+            thread_id: "t".into(),
+            date: 1,
+            sender: String::new(),
+            address: String::new(),
+            subject: String::new(),
+            snippet: String::new(),
+            labels: vec!["INBOX".into()],
+            recipients: Recipients::default(),
+        }];
+        store.save(&as_gmail_has_it).unwrap();
+        store.change("t", &crate::Act::Star(true)).unwrap();
+        let undo = store.change("t", &crate::Act::Archive).unwrap();
+        // Downloaded again, and from the history.
+        store.save(&as_gmail_has_it).unwrap();
+        store.add_labels("a", &["INBOX".into()]).unwrap();
+        assert!(store.conversations().unwrap().is_empty());
+        store.undo(&undo).unwrap();
+        store
+            .remove_labels("a", &["INBOX".into(), "STARRED".into()])
+            .unwrap();
+        assert_eq!(store.inbox().unwrap()[0].label_ids, ["INBOX", "STARRED"]);
     }
 
     #[test]
