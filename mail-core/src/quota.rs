@@ -79,6 +79,8 @@ pub fn cost(path: &str, query: &str) -> u32 {
     let summary = query.contains("format=metadata");
     let mut parts = path.trim_start_matches('/').split('/');
     match (parts.next(), parts.next(), parts.next()) {
+        (Some("drafts"), Some("send"), _) => 100,
+        (Some("drafts"), Some(_), None) => 60,
         (Some("messages"), None, _) => 5,
         (Some("messages"), Some("batchModify"), _) => 50,
         (Some("messages"), Some(_), None) if summary => 20,

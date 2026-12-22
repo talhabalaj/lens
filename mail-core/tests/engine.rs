@@ -333,6 +333,11 @@ fn hears_about_new_mail_at_once() {
         | Event::Listed { .. }
         | Event::Indexed { .. } => None,
         Event::OpenUrl(_) => panic!("no login is needed"),
+        Event::DraftsChanged
+        | Event::OutboxChanged
+        | Event::Sent { .. }
+        | Event::NotSent { .. }
+        | Event::Unclear { .. } => panic!("nothing was written"),
     });
     assert!(sent.elapsed() < Duration::from_secs(2));
     assert_eq!(new.len(), 1);

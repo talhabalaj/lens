@@ -8,7 +8,7 @@ use gpui_kit::*;
 use mail_core::{Act, Place, Status};
 
 use crate::{
-    Mail,
+    Mail, compose,
     files::{self, Act as FileAct},
     keys,
     lens::{bold, checkbox, key_column},
@@ -80,6 +80,8 @@ pub enum Command {
     Keys,
     Settings,
     Log,
+    /// Everything about mail that the user writes.
+    Write(compose::Act),
 }
 
 impl Command {
@@ -304,6 +306,10 @@ impl Mail {
                 });
             }
         };
+        let writing = self.writing_commands(all);
+        let (answers, rest): (Vec<_>, _) = writing
+            .into_iter()
+            .partition(|(group, ..)| *group == "This message");
         let current = self.current().map(|ix| &self.messages[ix]);
         if all || current.is_some() {
             let is = |what: &dyn Fn(&Message) -> bool| !all && current.is_some_and(what);
@@ -331,6 +337,9 @@ impl Mail {
             }
             if all || !self.files.list().is_empty() {
                 add(this, "Attached files", "D", Command::Files);
+            }
+            for (group, name, key, act) in &answers {
+                add(group, name, key, Command::Write(*act));
             }
             if all || !self.reading && self.can_act() {
                 let name = match is(&|it| self.selection.has(&it.key)) {
@@ -394,6 +403,14 @@ impl Mail {
             }
             add("Go to", "Next conversation", "J", Command::Next);
             add("Go to", "Previous conversation", "K", Command::Previous);
+        }
+        if self.can_take_back() {
+            let key = if self.last.is_none() { "Z" } else { "" };
+            let back = Command::Write(compose::Act::TakeBack);
+            add("Write", "Undo sending or throwing away", key, back);
+        }
+        for (group, name, key, act) in &rest {
+            add(group, name, key, Command::Write(*act));
         }
         add("Go to", "Search", "/", Command::Search);
         add("Go to", "Muted conversations", "", Command::Muted);
@@ -500,6 +517,7 @@ impl Mail {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.stop_asking();
+        self.close_compose(window, cx);
         if let Some(overlay) = self.overlay.take() {
             // Several labels can go on, but after that the selection ends like with any change.
             if overlay.for_selection && overlay.labeled {

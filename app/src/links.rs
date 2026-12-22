@@ -223,7 +223,10 @@ impl Mail {
         }
     }
 
-    pub fn open_link(&self, link: &Link, cx: &App) {
+    pub fn open_link(&self, link: &Link, cx: &mut Context<Self>) {
+        if link.address.starts_with("mailto:") && self.mailbox.can_change() {
+            return self.write_to_later(&link.address, cx);
+        }
         if logs_opens() {
             println!("open {}", link.address);
         } else {

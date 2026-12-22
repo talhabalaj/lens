@@ -5,7 +5,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
@@ -15,6 +15,7 @@ use std::{
 use crate::{
     Error, Event, Result, Store,
     gmail::Gmail,
+    outbox::{self, Nudge},
     places::{self, More},
     quota,
     search::{self, Ask},
@@ -37,6 +38,9 @@ pub struct Session {
     pub asks: Sender<Ask>,
     /// Gets parts of lists.
     pub lists: Sender<More>,
+    pub outbox: Sender<Nudge>,
+    /// Held by whoever talks to Gmail about drafts.
+    pub writing: Arc<Mutex<()>>,
     /// Gmail tells us about changes, so there is little need to ask.
     pushed: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
@@ -56,6 +60,15 @@ impl Session {
         let (wanted, wants) = channel();
         let (asks, questions) = channel();
         let (lists, parts) = channel();
+        let (outbox, nudges) = channel();
+        let writing = Arc::new(Mutex::new(()));
+        {
+            let (gmail, database) = (gmail.clone(), database.clone());
+            let (on_event, writing) = (on_event.clone(), writing.clone());
+            spawn("mail-outbox", move || {
+                outbox::run(&gmail, &database, pause, &*on_event, &nudges, &writing)
+            });
+        }
         {
             let (gmail, database) = (gmail.impatient(), database.clone());
             let on_event = on_event.clone();
@@ -88,6 +101,8 @@ impl Session {
             wanted,
             asks,
             lists,
+            outbox,
+            writing,
             pushed: Default::default(),
             closed: Default::default(),
         }

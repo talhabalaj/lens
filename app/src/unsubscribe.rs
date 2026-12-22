@@ -159,7 +159,7 @@ impl Mail {
         ways: mail_core::Result<Ways>,
         cx: &mut Context<Self>,
     ) {
-        let is_busy = self.overlay.is_some() || self.types_search();
+        let is_busy = self.overlay.is_some() || self.types_search() || self.is_writing();
         let waits = |now: &&mut Now| now.key == *key && matches!(now.step, Step::Looking);
         let Some(now) = self.unsubscribing.now.as_mut().filter(waits) else {
             return;
@@ -228,7 +228,11 @@ impl Mail {
                 })
                 .detach();
             }
-            Step::Asking(Way::Page(link) | Way::PageInstead(link) | Way::Mail(link)) => {
+            Step::Asking(Way::Mail(link)) => {
+                // It is theirs to read and send.
+                self.open_link(&link, cx)
+            }
+            Step::Asking(Way::Page(link) | Way::PageInstead(link)) => {
                 self.open_link(&link, cx);
                 now.step = Step::Offering { done: false };
                 if !self.inbox_of(&now.address).is_empty() {
@@ -250,6 +254,7 @@ impl Mail {
         // Someone who went on is told, but not asked: their keys mean something else now.
         let is_here = self.current().map(|ix| &self.messages[ix].key) == Some(key)
             && self.overlay.is_none()
+            && !self.is_writing()
             && !self.types_search();
         let next = match (done, now.page.take()) {
             (true, _) if !self.inbox_of(&now.address).is_empty() => {
@@ -313,10 +318,10 @@ impl Mail {
             Step::Asking(Way::Mail(link)) => (
                 format!("{sender} wants an email for this"),
                 format!(
-                    "Lens can't send mail yet. Your mail app can write to {}.",
+                    "Lens writes one to {}. You look at it, and send it.",
                     link.mailbox()
                 ),
-                "Open the address",
+                "Write it",
                 "Don't",
             ),
             Step::Offering { done } => {

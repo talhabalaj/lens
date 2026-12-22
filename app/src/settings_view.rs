@@ -10,7 +10,7 @@ use crate::{
     command::{Choice as Chosen, Command, Entry},
     lens::{bold, key_column},
     links::logs_opens,
-    mac, mailto, menu,
+    mac, menu,
     settings::{self, Appearance, Choice, Notices, Settings, TextSize},
     theme::{self, Layout, Look, Typeset as _, px},
     tokens::{size, text},
@@ -188,7 +188,7 @@ impl Mail {
                     },
                     name.clone().into(),
                 ),
-                &format!("{about} {}.", mailto::CANNOT_WRITE),
+                about,
             );
         }
         add(

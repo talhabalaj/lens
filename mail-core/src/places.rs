@@ -374,24 +374,33 @@ impl Followed {
         }
         let account = store.account()?;
         for batch in ids.chunks(PART) {
-            let mut messages = gmail.summaries(batch)?;
-            messages.retain(|message| self.covers(message));
-            save(gmail, store, &messages, account.as_deref())?;
+            let wanted = |message: &Message| self.covers(message);
+            get(gmail, store, batch, account.as_deref(), &wanted)?;
         }
         Ok(())
     }
 }
 
-/// Unlike what a sync saves, this leaves the inbox list as it is.
-fn save(
+/// Gets messages and saves those that are wanted. Unlike what a sync saves, this leaves the inbox
+/// list as it is.
+fn get(
     gmail: &Gmail,
     store: &mut Store,
-    messages: &[Message],
+    ids: &[String],
     account: Option<&str>,
+    is_wanted: &dyn Fn(&Message) -> bool,
 ) -> Result<()> {
-    let labels: Vec<_> = messages.iter().flat_map(|it| it.labels.clone()).collect();
-    sync::learn_labels(gmail, store, &labels)?;
-    store.save_found(messages, account)
+    loop {
+        let changes = gmail.changes_sent();
+        let mut messages = gmail.summaries(ids)?;
+        messages.retain(is_wanted);
+        let labels: Vec<_> = messages.iter().flat_map(|it| it.labels.clone()).collect();
+        sync::learn_labels(gmail, store, &labels)?;
+        // Otherwise this may be from before a change, and would undo it here.
+        if store.save_found(&messages, account, &|| gmail.changes_sent() == changes)? {
+            return Ok(());
+        }
+    }
 }
 
 /// Gets the next part of a list, or with `top` what is new or missing at its start. Tells whether
@@ -454,7 +463,7 @@ pub(crate) fn load(gmail: &Gmail, store: &mut Store, place: &Place, top: bool) -
         // Not forever: during a first sync there is never any room.
         let most = gmail.meter.minute() / 6;
         gmail.meter.make_room(units, quota::LISTS, most);
-        save(gmail, store, &gmail.summaries(&missing)?, account)?;
+        get(gmail, store, &missing, account, &|_| true)?;
     }
     if is_tab {
         store.join_inbox(&passed, *place == Place::Tab(0))?;

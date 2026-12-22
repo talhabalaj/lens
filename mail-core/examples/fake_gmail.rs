@@ -8,8 +8,10 @@
 //! and `forget NAME` deletes a label without telling anyone. `Fieldnotes` can be unsubscribed from
 //! with one click, which this server takes itself at `/unsubscribe` of the next port and prints.
 //! `refuse` and `accept` say what it answers. `Eastside Power` wants a page for that and `Harbour
-//! Climbing` an email. `labels ID INBOX UNREAD` changes a
-//! message as another device would.
+//! Climbing` an email. `labels ID INBOX UNREAD` changes a message as another device would.
+//! `outgoing` prints the mail that was sent, `drafts` how many there are, and `draft TEXT` begins one
+//! elsewhere. The next mail is `reject`ed, `vanish`es, or gets `lost`; or it is sent without an
+//! answer: `unanswered`.
 
 #[allow(dead_code)]
 #[path = "../tests/fake/mod.rs"]
@@ -22,7 +24,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use fake::{Fake, Line, attach, from_list, message};
+use fake::{Fake, Line, Mishap, attach, from_list, message};
 
 type Sample = (
     &'static str,
@@ -126,6 +128,9 @@ fn conversations(now: i64) -> Vec<serde_json::Value> {
         let subject = format!("About the {thread}");
         let mut message = message(id, now - hours * hour, from, &subject, labels, html, &text);
         message["threadId"] = thread.into();
+        let headers = message["payload"]["headers"].as_array_mut().unwrap();
+        let own = format!("<{id}@x.example>");
+        headers.push(serde_json::json!({ "name": "Message-ID", "value": own }));
         message
     };
     let (kofi, priya) = (
@@ -283,6 +288,16 @@ fn main() {
         let label = (format!("Label_{}", ix + 2), name.into());
         fake.state().labels.push(label);
     }
+    fake.state().senders = vec![
+        serde_json::json!({
+            "sendAsEmail": "me@personal.example", "displayName": "Mia Berg", "isPrimary": true,
+            "isDefault": true, "signature": "<div>Mia Berg<br>+47 555 0100</div>",
+        }),
+        serde_json::json!({
+            "sendAsEmail": "mia@work.example", "displayName": "Mia at work",
+            "signature": "<div>Harbour Works</div>", "verificationStatus": "accepted",
+        }),
+    ];
     if let [round_trip, kilobytes] = slow[..] {
         fake.state().line = Some(Line {
             round_trip: Duration::from_millis(round_trip),
@@ -304,6 +319,40 @@ fn main() {
                     println!("{}", change.split_whitespace().collect::<String>());
                 }
                 println!("end");
+                continue;
+            }
+            ("outgoing", _) => {
+                for mail in &fake.state().outgoing {
+                    println!("{}", String::from_utf8_lossy(mail));
+                }
+                println!("end");
+                continue;
+            }
+            ("drafts", _) => {
+                println!("{}", fake.state().drafts.len());
+                println!("end");
+                continue;
+            }
+            ("draft", text) => {
+                let raw = format!(
+                    "From: me@personal.example\r\nTo: kofi@x.example\r\nSubject: Re: About the plan\r\n\
+                     Message-ID: <elsewhere@x.example>\r\n\
+                     Content-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
+                );
+                fake.state().put_draft(None, Some("plan"), &raw);
+                continue;
+            }
+            ("reject", _) => {
+                let refused = Mishap::Refused(400, "invalidArgument");
+                fake.state().mishaps.push_back(refused);
+                continue;
+            }
+            (what @ ("vanish" | "lost" | "unanswered"), _) => {
+                fake.state().mishaps.push_back(match what {
+                    "vanish" => Mishap::Vanished,
+                    "lost" => Mishap::Lost,
+                    _ => Mishap::Unanswered,
+                });
                 continue;
             }
             (answer @ ("refuse" | "accept"), _) => {

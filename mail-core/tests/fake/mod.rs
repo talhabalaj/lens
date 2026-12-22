@@ -1,7 +1,7 @@
 //! A small stand-in for Gmail and Google's login, on localhost. All mail in it is made up.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{BufRead as _, BufReader, Read as _, Write as _},
     net::{TcpListener, TcpStream},
     sync::{Arc, Condvar, Mutex, MutexGuard},
@@ -62,7 +62,35 @@ pub struct State {
     pub oldest_round: usize,
     /// Refuse to push, like for a login without permission.
     pub no_push: bool,
+    /// The drafts: their ids, and the messages in them.
+    pub drafts: Vec<(String, String)>,
+    /// What happens to the next requests to send, instead of what should.
+    pub mishaps: VecDeque<Mishap>,
+    /// Do this many requests to save a draft without answering.
+    pub drafts_silent: usize,
+    /// Every message that went out, as it was given to Gmail.
+    pub outgoing: Vec<Vec<u8>>,
+    /// The settings of the addresses to send from.
+    pub senders: Vec<Value>,
+    /// Counts what was made here, for ids.
+    made: usize,
+    raw: HashMap<String, Vec<u8>>,
     challenge: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mishap {
+    /// Sent, but the answer gets lost.
+    Unanswered,
+    /// Neither sent nor answered.
+    Lost,
+    /// Sent, but the server says that something went wrong.
+    Confused,
+    /// Not answered, and sent this much later.
+    Late(Duration),
+    /// The draft is gone, but nothing was sent as far as anyone can see.
+    Vanished,
+    Refused(u16, &'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -234,6 +262,7 @@ impl Fake {
                 }
                 path if first.starts_with("POST /me")
                     && !path.ends_with("/watch")
+                    && path != "/me/drafts/send"
                     && authorized =>
                 {
                     // Google insists on a length, also for nothing.
@@ -246,6 +275,28 @@ impl Fake {
                         state.silent -= 1;
                         return None;
                     }
+                    (status, answer.to_string())
+                }
+                path if authorized
+                    && (path.starts_with("/upload/")
+                        || path == "/me/drafts/send"
+                        || first.starts_with("DELETE ")) =>
+                {
+                    let id = path.rsplit('/').next().unwrap_or_default();
+                    let (status, answer) = match first.split(' ').next() {
+                        _ if path == "/me/drafts/send" => self.send_draft(&text)?,
+                        Some("DELETE") => self.state().delete_draft(id),
+                        verb => {
+                            let id = (verb == Some("PUT")).then_some(id);
+                            let answer = self.state().save_draft(id, &body);
+                            let mut state = self.state();
+                            if state.drafts_silent > 0 {
+                                state.drafts_silent -= 1;
+                                return None;
+                            }
+                            answer
+                        }
+                    };
                     (status, answer.to_string())
                 }
                 path if path.ends_with(":pull") && authorized && !self.state().no_push => {
@@ -272,6 +323,38 @@ impl Fake {
         }
     }
 
+    /// `None` for no answer at all.
+    fn send_draft(&self, body: &str) -> Option<(u16, Value)> {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let id = body["id"].as_str().unwrap().to_owned();
+        let mishap = self.state().mishaps.pop_front();
+        match mishap {
+            None => Some(self.state().send_draft(&id)),
+            Some(Mishap::Unanswered) => {
+                self.state().send_draft(&id);
+                None
+            }
+            Some(Mishap::Lost) => None,
+            Some(Mishap::Confused) => {
+                self.state().send_draft(&id);
+                Some(error(503, "backendError"))
+            }
+            Some(Mishap::Late(wait)) => {
+                let fake = self.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    fake.state().send_draft(&id);
+                });
+                None
+            }
+            Some(Mishap::Vanished) => {
+                self.state().delete_draft(&id);
+                None
+            }
+            Some(Mishap::Refused(status, why)) => Some(error(status, why)),
+        }
+    }
+
     fn answer(
         &self,
         path: &str,
@@ -281,13 +364,6 @@ impl Fake {
     ) -> (u16, Value) {
         let mut state = self.state();
         *state.calls.entry(path.to_owned()).or_default() += 1;
-        let error = |status: u16, reason: &str| {
-            let errors = json!([{ "reason": reason }]);
-            (
-                status,
-                json!({ "error": { "message": reason, "errors": errors } }),
-            )
-        };
         match path {
             "/token" => {
                 let known = match form["grant_type"].as_str() {
@@ -346,6 +422,34 @@ impl Fake {
                 let inbox = json!({ "id": "INBOX", "name": "INBOX", "type": "system" });
                 json!({ "labels": std::iter::once(inbox).chain(user).collect::<Vec<_>>() })
             }),
+            "/settings/sendAs" => (200, json!({ "sendAs": state.senders })),
+            "/drafts" => {
+                let wanted = query.get("q").and_then(|q| q.strip_prefix("rfc822msgid:"));
+                let found = state.drafts.iter().filter(|(_, message)| {
+                    let message = state.messages.iter().find(|it| it["id"] == **message);
+                    let id = message
+                        .map(|it| header(it, "Message-ID"))
+                        .unwrap_or_default();
+                    wanted.is_none_or(|wanted| id == format!("<{wanted}>"))
+                });
+                let found: Vec<_> = found.map(|draft| state.draft(draft)).collect();
+                (200, json!({ "drafts": found }))
+            }
+            path if path.starts_with("/drafts/") => {
+                let id = path.trim_start_matches("/drafts/");
+                let Some(draft) = state.drafts.iter().find(|draft| draft.0 == id) else {
+                    return error(404, "notFound");
+                };
+                match query["format"].as_str() {
+                    "minimal" => (200, state.draft(draft)),
+                    _ => {
+                        let mut message = state.messages.iter().find(|it| it["id"] == *draft.1);
+                        let mut message = message.take().unwrap().clone();
+                        hide_files(&mut message, 0);
+                        (200, json!({ "id": id, "message": message }))
+                    }
+                }
+            }
             "/messages" => {
                 let q = query.get("q").map_or("", |q| q.as_str());
                 if state.lists_fail {
@@ -467,9 +571,28 @@ impl Fake {
     }
 }
 
+fn error(status: u16, reason: &str) -> (u16, Value) {
+    let errors = json!([{ "reason": reason }]);
+    let error = json!({ "message": reason, "errors": errors });
+    (status, json!({ "error": error }))
+}
+
+pub fn header(message: &Value, name: &str) -> String {
+    let headers = message["payload"]["headers"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let is_it = |it: &&Value| it["name"].as_str().unwrap().eq_ignore_ascii_case(name);
+    let found = headers.clone().find(is_it);
+    found.map_or(String::new(), |it| it["value"].as_str().unwrap().into())
+}
+
 /// Finds plain words in the subject, the sender and the start of the text, in all places.
 fn search(messages: &[Value], words: &str, limit: usize) -> (u16, Value) {
     let matches = |message: &&Value| {
+        if let Some(id) = words.strip_prefix("rfc822msgid:") {
+            return header(message, "Message-ID") == format!("<{id}>");
+        }
         let text = message["snippet"].to_string() + &message["payload"]["headers"].to_string();
         let text = text.to_lowercase();
         words
@@ -588,6 +711,93 @@ fn has_label(message: &Value, label: &str) -> bool {
 }
 
 impl State {
+    fn draft(&self, (id, message): &(String, String)) -> Value {
+        let mut messages = self.messages.iter();
+        let thread = messages.find(|it| it["id"] == **message);
+        let thread = thread.map(|it| it["threadId"].clone());
+        json!({ "id": id, "message": { "id": message, "threadId": thread } })
+    }
+
+    fn make_id(&mut self, kind: &str) -> String {
+        self.made += 1;
+        format!("{kind}{}", self.made)
+    }
+
+    /// Takes what is uploaded: a part about the message, and the message.
+    pub fn save_draft(&mut self, id: Option<&str>, body: &[u8]) -> (u16, Value) {
+        if self.read_only {
+            return error(403, "insufficientPermissions");
+        }
+        let text = String::from_utf8_lossy(body);
+        let border = text.lines().next().unwrap().to_owned();
+        let start = format!("{border}\r\n");
+        let mut parts = text.split(&start).skip(1);
+        let about = parts.next().unwrap().split_once("\r\n\r\n").unwrap().1;
+        let about: Value = serde_json::from_str(about.trim()).unwrap();
+        let raw = parts.next().unwrap().split_once("\r\n\r\n").unwrap().1;
+        let raw = raw.split(&format!("\r\n{border}--")).next().unwrap();
+        let thread = about["message"]["threadId"].as_str();
+        if thread.is_some_and(|id| !self.messages.iter().any(|it| it["threadId"] == id)) {
+            return error(404, "notFound");
+        }
+        self.put_draft(id, thread, raw)
+    }
+
+    /// The same for one that is written elsewhere.
+    pub fn put_draft(&mut self, id: Option<&str>, thread: Option<&str>, raw: &str) -> (u16, Value) {
+        let place = id.map(|id| self.drafts.iter().position(|draft| draft.0 == id));
+        if place == Some(None) {
+            return error(404, "notFound");
+        }
+        let message = self.make_id("w");
+        let thread = thread.unwrap_or(&message).to_owned();
+        self.add(parse(&message, &thread, "DRAFT", raw));
+        self.raw.insert(message.clone(), raw.into());
+        let draft = match place.flatten() {
+            Some(place) => {
+                let old = std::mem::replace(&mut self.drafts[place].1, message);
+                self.delete(&old);
+                self.drafts[place].clone()
+            }
+            None => {
+                let draft = (self.make_id("d"), message);
+                self.drafts.push(draft.clone());
+                draft
+            }
+        };
+        (200, self.draft(&draft))
+    }
+
+    pub fn delete_draft(&mut self, id: &str) -> (u16, Value) {
+        let Some(place) = self.drafts.iter().position(|draft| draft.0 == id) else {
+            return error(404, "notFound");
+        };
+        let (_, message) = self.drafts.remove(place);
+        self.delete(&message);
+        (200, json!({}))
+    }
+
+    /// Like at Gmail, the draft is gone after this, so the same request cannot send it again.
+    pub fn send_draft(&mut self, id: &str) -> (u16, Value) {
+        let Some(place) = self.drafts.iter().position(|draft| draft.0 == id) else {
+            return error(404, "notFound");
+        };
+        let (_, message) = self.drafts.remove(place);
+        let draft = self.messages.iter().find(|it| it["id"] == message);
+        let thread = draft.unwrap()["threadId"].as_str().unwrap().to_owned();
+        self.delete(&message);
+        let raw = self.raw.remove(&message).unwrap();
+        let sent = self.make_id("w");
+        // Nobody else sees who got a hidden copy.
+        let text = String::from_utf8(raw.clone()).unwrap();
+        self.add(parse(&sent, &thread, "SENT", &text));
+        self.outgoing.push(raw);
+        (
+            200,
+            json!({ "id": sent, "threadId": thread, "labelIds": ["SENT"] }),
+        )
+    }
+
     pub fn add(&mut self, message: Value) {
         self.history
             .push(json!({ "messagesAdded": [{ "message": { "id": message["id"] } }] }));
@@ -602,11 +812,6 @@ impl State {
 
     /// Everything that posts to the mailbox. Like Gmail, does what is asked again without a fuss.
     fn change(&mut self, path: &str, body: &str) -> (u16, Value) {
-        let error = |status: u16, reason: &str| {
-            let errors = json!([{ "reason": reason }]);
-            let error = json!({ "message": reason, "errors": errors });
-            (status, json!({ "error": error }))
-        };
         if self.read_only {
             return error(403, "insufficientPermissions");
         }
@@ -708,6 +913,104 @@ impl State {
             "labelsAdded": change(missing_in(&after, &before)),
         }));
     }
+}
+
+/// Reads a message the way that Gmail does, as far as Lens writes them.
+pub fn parse(id: &str, thread: &str, label: &str, raw: &str) -> Value {
+    fn split(raw: &str) -> (Vec<(String, String)>, &str) {
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a message has headers");
+        let head = head.replace("\r\n ", " ");
+        let headers = head.split("\r\n").map(|line| {
+            let (name, value) = line.split_once(": ").expect("a header has a name");
+            (name.to_owned(), words(value))
+        });
+        (headers.collect(), body)
+    }
+    /// The form of RFC 2047.
+    fn words(value: &str) -> String {
+        let value = value.replace("?= =?utf-8?B?", "?==?utf-8?B?");
+        let mut parts = value.split("=?utf-8?B?");
+        let mut text = parts.next().unwrap().to_owned();
+        for part in parts {
+            let (code, rest) = part.split_once("?=").unwrap();
+            text += &String::from_utf8(BASE64_STANDARD.decode(code).unwrap()).unwrap();
+            text += rest;
+        }
+        text
+    }
+    fn part(raw: &str, id: &str) -> Value {
+        let (headers, body) = split(raw);
+        let of = |name: &str| {
+            let mut headers = headers.iter();
+            headers
+                .find(|it| it.0 == name)
+                .map(|it| it.1.clone())
+                .unwrap_or_default()
+        };
+        let bytes = match of("Content-Transfer-Encoding").as_str() {
+            "base64" => BASE64_STANDARD.decode(body.replace("\r\n", "")).unwrap(),
+            _ => {
+                let body = body
+                    .replace("=\r\n", "")
+                    .replace('%', "%25")
+                    .replace('=', "%");
+                percent(&body)
+            }
+        };
+        let place = of("Content-Disposition");
+        let name = match place.split_once("filename*=UTF-8''") {
+            Some((_, name)) => String::from_utf8(percent(name)).unwrap(),
+            None => place.split('"').nth(1).unwrap_or_default().into(),
+        };
+        let field = if name.is_empty() { "data" } else { "file" };
+        let kind = of("Content-Type").split(';').next().unwrap().to_owned();
+        json!({
+            "partId": id, "mimeType": kind, "filename": name,
+            "body": { "size": bytes.len(), field: BASE64_URL_SAFE.encode(bytes) },
+        })
+    }
+    fn percent(text: &str) -> Vec<u8> {
+        let mut bytes = vec![];
+        let mut rest = text.as_bytes();
+        while let Some((&first, after)) = rest.split_first() {
+            if first == b'%' {
+                let code = std::str::from_utf8(&after[..2]).unwrap();
+                bytes.push(u8::from_str_radix(code, 16).unwrap());
+                rest = &after[2..];
+            } else {
+                bytes.push(first);
+                rest = after;
+            }
+        }
+        bytes
+    }
+    let (headers, body) = split(raw);
+    let kind = headers.iter().find(|it| it.0 == "Content-Type").unwrap();
+    let mut parts = vec![];
+    if let Some((_, border)) = kind.1.split_once("boundary=") {
+        let border = border.trim_matches('"');
+        let body = body.split(&format!("--{border}--")).next().unwrap();
+        for (ix, piece) in body.split(&format!("--{border}\r\n")).skip(1).enumerate() {
+            parts.push(part(piece.strip_suffix("\r\n").unwrap(), &ix.to_string()));
+        }
+    } else {
+        parts.push(part(raw, "0"));
+    }
+    let headers: Vec<_> = headers
+        .iter()
+        .map(|(name, value)| json!({ "name": name, "value": value }))
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    json!({
+        "id": id, "threadId": thread, "labelIds": [label],
+        "internalDate": now.as_millis().to_string(), "snippet": "",
+        "payload": {
+            "mimeType": "multipart/mixed", "filename": "", "headers": headers, "body": {},
+            "parts": parts,
+        },
+    })
 }
 
 /// `date` is in milliseconds since 1970.

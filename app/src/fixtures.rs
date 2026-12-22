@@ -11,6 +11,9 @@ use crate::{
 
 const MESSAGE_COUNT: usize = 5_000;
 
+/// The address of the user in the sample mail.
+pub const ME: &str = "me@northlight.example";
+
 pub const SPLITS: &[&str] = &["Important", "Team", "Newsletters", "Other"];
 pub const LABELS: &[&str] = &["Follow up", "Receipts", "Reading", "Travel", "Waiting"];
 
@@ -554,7 +557,7 @@ pub fn samples(messages: &[Message]) -> Vec<Sample> {
             let labels = marks.map(|(name, _)| name.to_string());
             let (name, address) = match mine {
                 true => (source.sender, source.address),
-                false => (YOU, "me@northlight.example"),
+                false => (YOU, ME),
             };
             samples.push(Sample {
                 muted: message.muted,
@@ -614,7 +617,7 @@ pub fn pages() -> Pages {
         let shown = |key: String, sender: &str, body, snippet: &str, time: &str| Shown {
             sender: sender.into(),
             about: match sender {
-                YOU => format!("me@northlight.example, to {}", source.sender),
+                YOU => format!("{ME}, to {}", source.sender),
                 _ if sender == source.sender => format!("{}, to you", source.address),
                 _ => {
                     let name = sender.split(' ').next().unwrap_or_default().to_lowercase();

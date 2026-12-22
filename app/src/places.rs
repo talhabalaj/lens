@@ -138,7 +138,7 @@ impl Mail {
         self.search.is_none().then_some(&elsewhere.place)
     }
 
-    /// Drafts can only be read so far.
+    /// Drafts are changed by writing them.
     pub fn can_act(&self) -> bool {
         self.mailbox.can_change() && self.elsewhere() != Some(&Place::Drafts)
     }
@@ -259,7 +259,7 @@ impl Mail {
             }
             Command::Back if self.elsewhere().is_some() && !self.reading => self.go_to_inbox(cx),
             _ if command.changes_mail() && !self.can_act() => {
-                self.refuse("Drafts can only be read here", cx)
+                self.refuse("Enter opens a draft, to change it or throw it away", cx)
             }
             _ => return false,
         }
@@ -661,7 +661,9 @@ impl Mail {
         command: Command,
     ) -> Result<Option<(Act, &'static str)>, &'static str> {
         Ok(match (self.elsewhere(), command) {
-            (Some(Place::Drafts), _) => return Err("Drafts can only be read here"),
+            (Some(Place::Drafts), _) => {
+                return Err("Enter opens a draft, to change it or throw it away");
+            }
             (Some(Place::Spam | Place::Trash), Command::Done)
             | (Some(Place::Spam), Command::Spam) => Some((Act::PutBack, "Put back")),
             (Some(Place::Trash), Command::Trash) => {

@@ -11,6 +11,9 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 - **All your mail:** `G` and a letter goes to Starred, Sent, Drafts, All Mail, a label, Spam or Trash.
   What is on your Mac shows at once, and older mail comes from Gmail when you get near the end.
 - **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
+- **Write:** `R` replies, `A` replies to all, `F` forwards and `C` starts a new mail. Plain text, with
+  files, address suggestions, your signature, and 10 seconds to take a sent mail back. Drafts are
+  kept on your Mac and at Gmail.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Many at once:** `X`, `Shift` with the arrows, `Cmd A` or `Shift X` (all from one sender) select
@@ -21,9 +24,9 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
   notifications that can archive or mark as read.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
-> **Early days.** Lens reads and searches mail, opens links and attached files, and archives, stars,
-> labels, mutes, trashes and reports it as spam, one conversation or many. It can unsubscribe you from
-> lists. It cannot write mail yet. See the [roadmap](ROADMAP.md).
+> **Early days.** Lens reads, searches and writes mail, opens links and attached files, and archives,
+> stars, labels, mutes, trashes and reports it as spam, one conversation or many. It can unsubscribe you
+> from lists. You write in plain text. See the [roadmap](ROADMAP.md).
 
 ## Run
 
@@ -67,7 +70,8 @@ Mail is stored in `~/Library/Application Support/mail-client`: the newest 200 me
 tab with their conversations, and what you reach by scrolling, searching or going to another place.
 For older mail and other places that is only who, when, the subject and the first line, until you stop
 at a message. Signing out in Lens deletes it,
-together with changes that have not reached Gmail by then. Attached files stay at Gmail until you ask
+together with changes and mail that have not reached Gmail by then. It tries to save drafts at Gmail
+first. Attached files stay at Gmail until you ask
 for one. Files you only looked at or opened are deleted at the next start, and files you saved are
 yours.
 
@@ -75,8 +79,8 @@ Settings are in `settings.json` in the same folder and stay after signing out: t
 this Mac, not about the mail. So does `lens.log`, a file of at most 128 KB that says when Lens started,
 what failed and where it crashed. It holds nothing from your mail, and nothing sends it anywhere.
 
-Lens can be the default mail app (`Cmd ,`), but an email link only brings it to the front until it can
-write mail.
+Lens can be the default mail app (`Cmd ,`). An email link then opens a new mail to look at. Nothing is sent
+until you say so.
 
 ## Layout
 

@@ -25,7 +25,7 @@
 <p class="new"><b>Amara Okafor</b><span>Signed copy attached</span><time>13:52</time></p>
 <p><b>Mei Tanaka</b><span>Icons are in the shared folder</span><time>12:43</time></p>
 </div>
-<p class="notice shell" role="note"><strong>Early days.</strong> Lens can read, search, archive, star, label, mute and trash mail, one conversation or many, in your inbox and everywhere else in Gmail, open links and attached files, and unsubscribe you from lists. Replying is <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">next on the roadmap</a>. There is no download yet: you build it yourself.</p>
+<p class="notice shell" role="note"><strong>Early days.</strong> Lens can read, search, write, archive, star, label, mute and trash mail, one conversation or many, in your inbox and everywhere else in Gmail, open links and attached files, and unsubscribe you from lists. You write in plain text. The <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> says what is missing. There is no download yet: you build it yourself.</p>
 </section>
 <figure class="shot shell" id="demo"><div class="demo" data-demo tabindex="0" role="group" aria-label="Interactive preview of Lens with sample mail. J and K move, Enter opens, Escape goes back, left and right arrows change the group.">
 <noscript><img src="/images/app.webp" width="1600" height="1032" alt="Lens showing an inbox, with the current message enlarged between two gold lines."></noscript></div>
@@ -46,7 +46,7 @@ cd lens
 MAIL_DEMO=1 cargo run -p app</code></pre>
 <p>For your own Gmail, create a Google sign-in client in your own Google Cloud project. The <a href="https://github.com/talhabalaj/lens#your-own-gmail">README</a> has the steps.</p></div></section>
 <section class="faq shell" id="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2><div class="questions">
-<details><summary>Can it replace Gmail today?</summary><p>Not yet. You can read and search all your mail, open links and attached files, archive, star, label, trash and report spam, also many conversations at once, and take the last change back. It unsubscribes you from lists after asking. Muting works while Lens runs. You can’t reply in it yet. The <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> says what comes in which order.</p></details>
+<details><summary>Can it replace Gmail today?</summary><p>Mostly. You can read, search, answer and write mail, open links and attached files, archive, star, label, trash and report spam, also many conversations at once, and take the last change or a mail you just sent back. It unsubscribes you from lists after asking. You write in plain text, muting works while Lens runs, and there is one account only. The <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> says what comes in which order.</p></details>
 <details><summary>Where is my mail stored?</summary><p>On your Mac only, in <code>~/Library/Application Support/mail-client</code>. Your Google login is in the macOS keychain. There is no Lens server: the app talks to Google directly.</p></details>
 <details><summary>Why do I need my own Google client?</summary><p>Google reviews every app that offers Gmail access to the public, and Lens has not been through that. With a client in your own Google Cloud project, you are the only one who grants and holds the access.</p></details>
 <details><summary>Is it made by Google?</summary><p>No. Lens is an independent project and is not affiliated with Google.</p></details>

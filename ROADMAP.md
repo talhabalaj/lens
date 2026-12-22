@@ -2,7 +2,7 @@
 
 Written 22 December 2026. What is missing, and in which order to build it.
 
-**In short:** Lens is a fast, private way to read, search and clear the Gmail inbox. It cannot replace the Gmail tab yet, because you cannot reply. Milestone 3 fixes that. Everything after it makes it better than the tab.
+**In short:** Lens is a fast, private way to read, search, clear and answer Gmail, in the inbox and everywhere else. You write in plain text, and it knows one account. Milestones 4 and 5 make it better than the Gmail tab.
 
 Sizes compare the work with each other: **S** is one contained change, **M** touches several parts, **L** is a new subsystem.
 
@@ -14,19 +14,22 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Opening marks as read in Gmail
 - Archive, star, read and unread, labels (also new ones), trash and spam, for a whole conversation, with undo of the last change
 - Several conversations at once: selected by keyboard or mouse, also in search results, then changed and undone together
-- Unsubscribe on Cmd U, always after asking: with one request where the sender supports it safely, otherwise on their page or by an email from your mail app. Then it offers to clear their mail from the inbox
+- Unsubscribe on Cmd U, always after asking: with one request where the sender supports it safely, otherwise on their page or by an email that you look at and send. Then it offers to clear their mail from the inbox
 - Mute on M, on this Mac: replies leave the inbox again, without a notification, while Lens runs
 - Changes made offline: kept on disk, shown at once, sent when Gmail can be reached
 - Search on `/`: the mail on this Mac while typing, then the rest from Gmail, with Gmail's operators
 - Untrusted HTML locked down: no scripts, no direct network access; images only on request, fetched without cookies
 - Links open in the browser, on a click or by typing the letter that V puts on them. The real address shows on hover, and nothing opens by itself
 - Pictures that come with a message show without asking, and attached files can be looked at, opened and saved (D), with a warning before programs and web pages
-- Starred, Sent, Drafts (to read), All Mail, each label, Spam and Trash on `G` and a letter. The same actions work there, and E puts mail back from Spam and Trash
+- Starred, Sent, Drafts, All Mail, each label, Spam and Trash on `G` and a letter. The same actions work there, and E puts mail back from Spam and Trash
 - Older mail, 25 messages at a time, on getting near the end of any list. Offline, the list says that Gmail may have more
 - Light and dark, layouts from 375 px up, a command list on Cmd K and all keys on ?
 - Settings on Cmd ,: appearance, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
 - Notifications for all mail, for Primary or for none, with Archive and Mark as read. They go when the mail is read elsewhere, and mail that is already read gets none
 - A menu bar, the number of unread conversations in Primary on the Dock icon, and a local log of errors and crashes without anything from the mail
+- Reply, reply all, forward and new mail (R, A, F, C) in plain text, with files, address suggestions, signature and aliases
+- Sending waits 10 seconds with undo; offline mail waits. A mail is never sent twice, and when it is unclear whether one was sent, Lens says so
+- Drafts kept on this Mac at once and at Gmail soon after
 
 ## What is missing
 
@@ -40,16 +43,16 @@ Compared with Gmail, Mimestream (native Gmail app for Mac) and Superhuman. "Yes"
 | Pictures attached inside a message | Yes | ? | ? | Yes | Done |
 | Open and save attachments | Yes | Yes | ? | Yes, no dragging out | Done |
 | Search | Yes | Yes | ? | Yes | Done |
-| Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Yes, drafts only to read | Done |
+| Sent, Drafts, Starred, All Mail, labels | Yes | Yes | ? | Yes | Done |
 | Mail older than the newest 200 per tab | Yes | Yes | ? | Yes | Done |
-| Reply, reply all, forward, compose | Yes | Yes | Yes | No | 3 |
-| Drafts, signature, address suggestions | Yes | Yes | ? | No | 3 |
-| Undo send | Yes | Yes | ? | No | 3 |
+| Reply, reply all, forward, compose | Yes | Yes | Yes | Plain text | Done |
+| Drafts, signature, address suggestions | Yes | Yes | ? | Yes | Done |
+| Undo send | Yes | Yes | ? | Yes | Done |
 | Select several conversations | Yes | ? | ? | Yes | Done |
 | Snooze | Yes | Local only | Yes | No | 4 |
 | Reminder if nobody replies | ? | ? | Yes | No | 4 |
 | Send later | Yes | ? | Yes | No | 4 |
-| Unsubscribe | Yes | ? | Yes | Yes, by email only through another app | Done |
+| Unsubscribe | Yes | ? | Yes | Yes | Done |
 | Mute a conversation | Yes | ? | ? | Yes, while Lens runs | Done |
 | Reusable text (templates, snippets) | Yes | Yes | Yes | No | 4 |
 | Several accounts | Yes | Yes | ? | No | 5 |
@@ -95,13 +98,13 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 
 | Item | Size | Notes |
 |---|---|---|
-| Editor | L | The main risk. Start with plain text plus bold, lists, links and quotes. Decide native or webview with a short trial first. |
-| Reply, reply all, forward | M | Gmail needs the thread id, matching subject, and `In-Reply-To` and `References`. We do not store those headers yet. |
-| Outbox with undo | M | Wait about 10 seconds before sending. Offline mail waits and is never sent twice. |
-| Drafts in Gmail | M | Saved locally at once, to Gmail now and then. |
-| Address suggestions | S | From mail already here. No new permission. |
-| Signature and aliases | S | Check first whether reading them needs `gmail.settings.basic`. If so, this one needs a new sign-in. |
-| Send attachments | M | |
+| Editor | L | **Done, plain text.** Native, not a webview: emoji, input methods, undo, paste and long text work, and nothing of a stranger's HTML gets into it. Bold, lists and links are missing. |
+| Reply, reply all, forward | M | **Done.** Quotes are plain text. A forward takes the files along, but not the sender's design. |
+| Outbox with undo | M | **Done.** Goes out as a draft of Gmail's, which can be sent only once, and is looked for by its Message-ID when the answer gets lost. |
+| Drafts in Gmail | M | **Done.** When a draft changes in two places, both are kept. |
+| Address suggestions | S | **Done.** From mail already here. |
+| Signature and aliases | S | **Done.** `gmail.modify` is enough to read them. Signatures are used as plain text. |
+| Send attachments | M | **Done.** Up to 25 MB, by picker, paste or drop. |
 | Send and archive | S | |
 
 ### 4. Get to zero faster
@@ -110,7 +113,7 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 | Item | Size | Notes |
 |---|---|---|
 | Select several | M | **Built.** `X`, Shift with the arrows or J and K, `Cmd A`, `Shift X` for all from this sender in the list, or the mouse. Then any action, with one undo. More than 5 conversations go to Gmail together. Tried only against a stand-in for Gmail so far, also moving many to the trash at once. |
-| Unsubscribe | S | **Built.** `Cmd U`, then Y. One request when the sender supports it (RFC 8058) and Gmail's checks show that the headers are really theirs. Otherwise their page, or their address in your mail app until Lens can send. Tried only against made-up senders so far. |
+| Unsubscribe | S | **Built.** `Cmd U`, then Y. One request when the sender supports it (RFC 8058) and Gmail's checks show that the headers are really theirs. Otherwise their page, or an email that you look at and send. Tried only against made-up senders so far. |
 | Snooze | M | **On this Mac only.** Gmail offers no snooze to other apps. |
 | Remind if no reply | M | Same mechanism as snooze. |
 | Send later | M | Found nothing for it in Gmail's API guides, so the Mac must be awake. Say so in the interface. |
@@ -128,7 +131,7 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 | Several accounts | L | Touches storage, sync and every list. Get the design right before milestone 3 grows. |
 | VoiceOver and larger text | M | **Larger text done**, up to 130% for the window and 150% for messages. Settings, commands and keys have names for VoiceOver, but nobody has listened to them. The list of mail and the line have none yet. |
 | Updates and notarization | M | Only needed once others install it. |
-| Menu bar, Dock badge, default mail app | S | **Done**, but email links only open Lens until it can write. |
+| Menu bar, Dock badge, default mail app | S | **Done**. |
 | Crash and error log, kept local | S | **Done.** `lens.log`, at most 128 KB. |
 | Encrypt the database | M | Mail is protected only by the Mac's own disk encryption today. |
 
@@ -175,7 +178,7 @@ Gmail's keys wherever possible, so nothing has to be relearned.
 | Key | Meaning | Today |
 |---|---|---|
 | E, S, L, Z | Archive, star, label, undo | Works |
-| R, A, F, C | Reply, reply all, forward, compose | Free |
+| R, A, F, C | Reply, reply all, forward, compose | Works |
 | / | Search | Works |
 | # and ! | Trash, spam | Works |
 | X, M | Select, mute | Works |
@@ -194,7 +197,7 @@ Where we differ from Gmail: `Shift X` selects all from one sender, `O` unfolds e
 - With the largest text, a window as narrow as a phone shows fewer keys at the bottom. All of them are on ?.
 - In a conversation, Select All in the Edit menu does not copy the messages. Selecting with the mouse and copying is not checked there.
 - A few conversations further down Primary sit up to 14 places from where Gmail has them.
-- The privacy page must mention sending mail when that arrives.
+- Sending and drafts were only tested against the stand-in for Gmail, not against a real mailbox.
 - Changes to mail were only tested against the stand-in for Gmail, not against a real mailbox.
 - Signing out forgets which conversations are muted.
 - When a conversation is only partly in the trash, a star or unread set from Trash goes to the part that is not.

@@ -5,9 +5,10 @@ use gpui_kit::component::input;
 use gpui_kit::*;
 
 use crate::{
-    AlwaysImages, Back, Done, Hide, Label, LetterLinks, Mute, NextSplit, Open, PreviousSplit, Quit,
-    Search, SelectNext, SelectPrevious, ShowCommands, ShowFiles, ShowImages, ShowKeys,
-    ShowSettings, Spam, Star, Sync, Trash, Undo, Unread, Unsubscribe, log, mac,
+    AlwaysImages, Back, Done, Forward, Hide, Label, LetterLinks, Mute, NewMail, NextSplit, Open,
+    PreviousSplit, Quit, Reply, ReplyAll, Search, SelectNext, SelectPrevious, ShowCommands,
+    ShowFiles, ShowImages, ShowKeys, ShowSettings, Spam, Star, Sync, Trash, Undo, Unread,
+    Unsubscribe, log, mac,
 };
 
 actions!(
@@ -96,6 +97,11 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Search Mail", Search),
         ]),
         Menu::new("Message").items([
+            MenuItem::action("New Message", NewMail),
+            MenuItem::action("Reply", Reply),
+            MenuItem::action("Reply to All", ReplyAll),
+            MenuItem::action("Forward", Forward),
+            line(),
             MenuItem::action("Open", Open),
             MenuItem::action("Back to the List", Back),
             line(),

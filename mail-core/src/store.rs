@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::{
-    Result, changes,
+    Result, changes, drafts,
     gmail::Label,
     message::{Content, File, Message, Recipients},
     places, search,
@@ -198,6 +198,10 @@ impl Store {
         }
         if version < 11 {
             create.execute_batch(places::ADD_PLACES)?;
+        }
+        if version < 12 {
+            create.execute_batch(drafts::ADD_WRITING)?;
+            create.pragma_update(None, "user_version", 12)?;
         }
         create.commit()?;
         Ok(Self { db })
@@ -428,21 +432,44 @@ impl Store {
     }
 
     pub(crate) fn save(&mut self, messages: &[Message]) -> Result<()> {
-        self.save_from(messages, None)
+        self.save_from(messages, None, &|| true).map(drop)
+    }
+
+    /// Asks `is_fresh` when nobody else can write any more, and saves nothing if it says no. An
+    /// answer from before a change would undo the change here once it is no longer in the queue.
+    pub(crate) fn save_if(
+        &mut self,
+        messages: &[Message],
+        is_fresh: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.save_from(messages, None, is_fresh)
     }
 
     /// Saves what a search brought here. The list of the inbox stays as it is, because a single
     /// message from years ago would leave a gap in it. Does nothing unless this is still the
     /// mailbox of `account`.
-    pub(crate) fn save_found(&mut self, messages: &[Message], account: Option<&str>) -> Result<()> {
-        self.save_from(messages, Some(account))
+    pub(crate) fn save_found(
+        &mut self,
+        messages: &[Message],
+        account: Option<&str>,
+        is_fresh: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.save_from(messages, Some(account), is_fresh)
     }
 
-    fn save_from(&mut self, messages: &[Message], search: Option<Option<&str>>) -> Result<()> {
+    fn save_from(
+        &mut self,
+        messages: &[Message],
+        search: Option<Option<&str>>,
+        is_fresh: &dyn Fn() -> bool,
+    ) -> Result<bool> {
         // Immediate, because it reads before it writes, and others may write in between.
         let change = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !is_fresh() {
+            return Ok(false);
+        }
         if let Some(account) = search {
             let now: Option<String> = change
                 .query_row("SELECT value FROM meta WHERE key = 'account'", [], |row| {
@@ -450,7 +477,7 @@ impl Store {
                 })
                 .optional()?;
             if now.is_none() || now.as_deref() != account {
-                return Ok(());
+                return Ok(true);
             }
         }
         let mut new = vec![];
@@ -466,9 +493,11 @@ impl Store {
             }
             // Not a replacement: the body stays, and a message's text never changes.
             change.execute(
-                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients",
+                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients,
+                     headers)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients,
+                     headers = excluded.headers",
                 params![
                     message.id,
                     message.thread_id,
@@ -477,7 +506,8 @@ impl Store {
                     message.address,
                     message.subject,
                     message.snippet,
-                    serde_json::to_string(&message.recipients).expect("plain data")
+                    serde_json::to_string(&message.recipients).expect("plain data"),
+                    drafts::write_headers(&message.headers),
                 ],
             )?;
             change.execute(
@@ -493,7 +523,7 @@ impl Store {
         changes::keep(&change, &ids)?;
         changes::keep_muted(&change, &new)?;
         change.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Notes what is in Gmail's primary tab, from a list of its newest mail. `all` says that the
@@ -670,7 +700,8 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the whole mailbox.
+    /// Forgets the whole mailbox. Drafts have to go on their own, because signing in to another
+    /// mailbox should not lose any.
     pub(crate) fn clear(&mut self) -> Result<()> {
         self.db.execute_batch(&format!(
             "BEGIN;
@@ -746,8 +777,10 @@ mod tests {
             subject: String::new(),
             snippet: String::new(),
             labels: vec!["INBOX".into()],
-            recipients: Recipients::default(),
+            ..Message::default()
         }];
+        // An answer from before a change that was sent meanwhile.
+        assert!(!store.save_if(&as_gmail_has_it, &|| false).unwrap());
         store.save(&as_gmail_has_it).unwrap();
         store.change("t", &crate::Act::Star(true)).unwrap();
         let undo = store.change("t", &crate::Act::Archive).unwrap();
