@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Result, gmail::Gmail, message::Message, store::Store};
+use crate::{Result, gmail::Gmail, message::Message, places::Followed, quota, store::Store};
 
 /// How much of each tab the first sync downloads. Counted per tab, so that a busy one does not
 /// leave the others almost empty.
@@ -161,6 +161,9 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
     };
     // Not here yet, but perhaps in the inbox now.
     let mut unknown: Vec<String> = vec![];
+    let followed = Followed::new(store)?;
+    // Not here either, but perhaps in another list now.
+    let mut elsewhere: Vec<String> = vec![];
     let mut labels = vec![];
     for entry in history {
         for change in entry.messages_added {
@@ -176,14 +179,22 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
                 && !unknown.contains(&change.message.id)
             {
                 unknown.push(change.message.id);
+            } else if followed.may_cover(&change.label_ids, &[]) {
+                elsewhere.push(change.message.id);
             }
         }
         for change in entry.labels_removed {
             store.remove_labels(&change.message.id, &change.label_ids)?;
+            if followed.may_cover(&[], &change.label_ids)
+                && !store.is_current(&change.message.id)?
+            {
+                elsewhere.push(change.message.id);
+            }
         }
         for change in entry.messages_deleted {
             store.delete(&change.message.id)?;
             unknown.retain(|id| *id != change.message.id);
+            elsewhere.retain(|id| *id != change.message.id);
         }
     }
     learn_labels(gmail, store, &labels)?;
@@ -192,7 +203,10 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
         // Answers sent from elsewhere belong to the conversations that are here.
         let mut wanted = vec![];
         for message in messages.drain(..) {
-            if has(&message, "INBOX") || store.has_thread(&message.thread_id)? {
+            if has(&message, "INBOX")
+                || store.has_thread(&message.thread_id)?
+                || followed.covers(&message)
+            {
                 wanted.push(message);
             }
         }
@@ -200,6 +214,12 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
         messages = wanted;
         messages.retain(|message| has(message, "INBOX") && has(message, "UNREAD"));
         outcome.new.extend(messages);
+    }
+    elsewhere.sort();
+    elsewhere.dedup();
+    elsewhere.retain(|id| !unknown.contains(id));
+    if !elsewhere.is_empty() {
+        followed.get(gmail, store, &elsewhere)?;
     }
     if outcome.changed {
         store.set_meta(ASK_PRIMARY, "2")?;
@@ -220,6 +240,9 @@ pub fn complete_threads(gmail: &Gmail, store: &mut Store, limit: usize) -> Resul
     if ids.is_empty() {
         return Ok(None);
     }
+    let units = ids.len() as u32 * 40;
+    let minute = gmail.meter.minute();
+    gmail.meter.make_room(units, quota::BACKGROUND, minute);
     let changes = gmail.changes_sent();
     let messages = gmail.threads(&ids)?;
     if gmail.changes_sent() != changes {

@@ -15,6 +15,8 @@ use std::{
 use crate::{
     Error, Event, Result, Store,
     gmail::Gmail,
+    places::{self, More},
+    quota,
     search::{self, Ask},
     sync,
 };
@@ -33,6 +35,8 @@ pub struct Session {
     /// Downloads the bodies of the messages given here before any other.
     pub wanted: Sender<Vec<String>>,
     pub asks: Sender<Ask>,
+    /// Gets parts of lists.
+    pub lists: Sender<More>,
     /// Gmail tells us about changes, so there is little need to ask.
     pushed: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
@@ -51,11 +55,19 @@ impl Session {
         let (prefetch, start_prefetch) = channel();
         let (wanted, wants) = channel();
         let (asks, questions) = channel();
+        let (lists, parts) = channel();
         {
             let (gmail, database) = (gmail.impatient(), database.clone());
             let on_event = on_event.clone();
             spawn("mail-search", move || {
                 search::answer(&gmail, &database, pause / 12, &*on_event, &questions)
+            });
+        }
+        {
+            let (gmail, database) = (gmail.impatient(), database.clone());
+            let on_event = on_event.clone();
+            spawn("mail-places", move || {
+                places::fill(&gmail, &database, &*on_event, &parts)
             });
         }
         {
@@ -75,6 +87,7 @@ impl Session {
             prefetch,
             wanted,
             asks,
+            lists,
             pushed: Default::default(),
             closed: Default::default(),
         }
@@ -178,6 +191,9 @@ fn prefetch_bodies(
                 break;
             };
             if !ids.is_empty() {
+                let units = ids.len() as u32 * 60;
+                let minute = gmail.meter.minute();
+                gmail.meter.make_room(units, quota::BACKGROUND, minute);
                 let began = Instant::now();
                 if download(gmail, &mut store, on_event, &ids).is_err() {
                     size = 2;

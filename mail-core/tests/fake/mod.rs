@@ -37,6 +37,8 @@ pub struct State {
     pub calls: HashMap<String, usize>,
     /// What clients searched for.
     pub searches: Vec<String>,
+    /// Refuse to list mail, without a rate limit.
+    pub lists_fail: bool,
     /// Pretends that the network is this slow.
     pub line: Option<Line>,
     /// Bytes sent to the client.
@@ -350,7 +352,12 @@ impl Fake {
                 json!({ "labels": std::iter::once(inbox).chain(user).collect::<Vec<_>>() })
             }),
             "/messages" => {
-                if !query["q"].starts_with("in:inbox category:") {
+                let q = query.get("q").map_or("", |q| q.as_str());
+                if state.lists_fail {
+                    return error(400, "failedPrecondition");
+                }
+                let lists = ["in:inbox", "-in:chats", "before:"];
+                if !q.is_empty() && !lists.iter().any(|start| q.starts_with(start)) {
                     state.searches.push(query["q"].clone());
                     if state.searches_limited > 0 {
                         state.searches_limited -= 1;
@@ -361,12 +368,32 @@ impl Fake {
                 // Pages of 100 at most, to exercise paging.
                 let limit = number("maxResults").unwrap().min(100);
                 let from = number("pageToken").unwrap_or(0);
-                let inbox: Vec<_> = state
+                let (q, before) = match q.split_once("before:") {
+                    Some((q, seconds)) => (q.trim(), seconds.parse::<i64>().unwrap() * 1000),
+                    None => (q, i64::MAX),
+                };
+                let label = query.get("labelIds");
+                let date = |message: &Value| -> i64 {
+                    message["internalDate"].as_str().unwrap().parse().unwrap()
+                };
+                // Gmail leaves these out unless it is told not to.
+                let out =
+                    |message: &Value| has_label(message, "SPAM") || has_label(message, "TRASH");
+                let mut inbox: Vec<_> = state
                     .messages
                     .iter()
-                    .rev()
-                    .filter(|message| has_label(message, "INBOX"))
-                    .filter(|message| in_tab(message, &query["q"]))
+                    .filter(|message| date(message) < before)
+                    .filter(|message| query.contains_key("includeSpamTrash") || !out(message))
+                    .filter(|message| label.is_none_or(|label| has_label(message, label)))
+                    .filter(|message| {
+                        !q.starts_with("in:inbox")
+                            || has_label(message, "INBOX") && in_tab(message, q)
+                    })
+                    .collect();
+                inbox.reverse();
+                inbox.sort_by_key(|message| -date(message));
+                let inbox: Vec<_> = inbox
+                    .into_iter()
                     .map(|message| json!({ "id": message["id"] }))
                     .collect();
                 let page: Vec<_> = inbox.iter().skip(from).take(limit).collect();
@@ -505,6 +532,12 @@ pub fn attach(message: &mut Value, name: &str, kind: &str, id: Option<&str>, byt
 
 /// Like Gmail, puts mail in its primary tab for reasons that the labels do not show.
 fn in_tab(message: &Value, search: &str) -> bool {
+    let either = "in:inbox {category:social category:forums} -category:primary";
+    if search == either {
+        let parts = ["social", "forums"];
+        let search = |tab| format!("in:inbox category:{tab} -category:primary");
+        return parts.iter().any(|tab| in_tab(message, &search(tab)));
+    }
     let search = search.strip_prefix("in:inbox category:").unwrap();
     let tab = search.trim_end_matches(" -category:primary");
     let labeled = |tab: &str| has_label(message, &format!("CATEGORY_{}", tab.to_uppercase()));

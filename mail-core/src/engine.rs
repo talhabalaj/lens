@@ -16,6 +16,7 @@ use crate::{
     changes,
     gmail::{self, Endpoints, Gmail},
     oauth::Login,
+    places::{More, Place},
     search::{self, Ask, Matches},
     session::Session,
     sync,
@@ -158,6 +159,12 @@ pub enum Event {
         turn: u64,
         result: std::result::Result<Matches, String>,
     },
+    /// The next part of this list is here, and whether Gmail has more of it. Or why there is no
+    /// answer.
+    Listed {
+        place: Place,
+        result: std::result::Result<bool, String>,
+    },
     /// Search knows more of the mail on this Mac now, and all of it if none is left.
     Indexed {
         left: usize,
@@ -187,6 +194,7 @@ pub struct Engine {
     requests: Sender<Request>,
     wanted: Wanted,
     asks: Asks,
+    lists: Lists,
     connection: Connection,
 }
 
@@ -209,7 +217,10 @@ impl Engine {
                 .expect("failed to start the index thread");
         }
         let on_event = Arc::new(move |event| {
-            if matches!(event, Event::MailChanged | Event::BodiesArrived(_)) {
+            if matches!(
+                event,
+                Event::MailChanged | Event::BodiesArrived(_) | Event::Listed { .. }
+            ) {
                 let _ = nudge.send(());
             }
             on_event(event);
@@ -219,6 +230,8 @@ impl Engine {
         let worker_wanted = wanted.clone();
         let asks = Asks::default();
         let worker_asks = asks.clone();
+        let lists = Lists::default();
+        let worker_lists = lists.clone();
         let connection = Connection::default();
         let worker_connection = connection.clone();
         std::thread::Builder::new()
@@ -227,6 +240,7 @@ impl Engine {
                 Ok(store) => {
                     let mut worker = Worker::new(config, store, on_event, again, worker_wanted);
                     worker.asks = worker_asks;
+                    worker.lists = worker_lists;
                     worker.connection = worker_connection;
                     worker.run(&inbox)
                 }
@@ -237,6 +251,7 @@ impl Engine {
             requests,
             wanted,
             asks,
+            lists,
             connection,
         }
     }
@@ -288,6 +303,17 @@ impl Engine {
         }
     }
 
+    /// Gets the next part of a list, or what is missing at its `top`. Gmail's answer comes as
+    /// `Event::Listed`, unless another list is asked for before that. `false` if nobody is signed
+    /// in.
+    pub fn list(&self, place: &Place, top: bool) -> bool {
+        let place = place.clone();
+        match &*self.lists.lock().unwrap() {
+            Some(lists) => lists.send(More { place, top }).is_ok(),
+            None => false,
+        }
+    }
+
     /// Downloads the text of these messages next, because the user is looking at them.
     pub fn want_bodies(&self, ids: Vec<String>) {
         // Not a request to the worker, which may be busy with a sync.
@@ -301,6 +327,8 @@ impl Engine {
 type Wanted = Arc<Mutex<Option<Sender<Vec<String>>>>>;
 /// Takes questions for Gmail, while signed in.
 type Asks = Arc<Mutex<Option<Sender<Ask>>>>;
+/// Takes lists that somebody reached the end of, while signed in.
+type Lists = Arc<Mutex<Option<Sender<More>>>>;
 
 struct Worker {
     config: Config,
@@ -312,6 +340,7 @@ struct Worker {
     requests: Sender<Request>,
     wanted: Wanted,
     asks: Asks,
+    lists: Lists,
     connection: Connection,
     watched: Option<Instant>,
     failures: u32,
@@ -337,6 +366,7 @@ impl Worker {
             requests,
             wanted,
             asks: Asks::default(),
+            lists: Lists::default(),
             connection: Connection::default(),
             watched: None,
             failures: 0,
@@ -426,6 +456,7 @@ impl Worker {
         );
         *self.wanted.lock().unwrap() = Some(session.wanted.clone());
         *self.asks.lock().unwrap() = Some(session.asks.clone());
+        *self.lists.lock().unwrap() = Some(session.lists.clone());
         *self.connection.lock().unwrap() = Some(session.gmail.clone());
         self.session = Some(session);
     }
@@ -434,6 +465,7 @@ impl Worker {
         self.session = None;
         *self.wanted.lock().unwrap() = None;
         *self.asks.lock().unwrap() = None;
+        *self.lists.lock().unwrap() = None;
         *self.connection.lock().unwrap() = None;
     }
 

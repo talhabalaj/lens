@@ -11,7 +11,9 @@ mod gmail;
 mod images;
 mod message;
 mod oauth;
+mod places;
 mod pool;
+mod quota;
 mod search;
 mod session;
 mod store;
@@ -23,6 +25,7 @@ pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use images::{Image, Images};
 pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;
+pub use places::{Listing, Place, Shelf};
 pub use search::{Matches, Query, Sample};
 pub use store::{Store, Summary};
 

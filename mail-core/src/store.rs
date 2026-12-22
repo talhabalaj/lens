@@ -8,7 +8,7 @@ use crate::{
     Result, changes,
     gmail::Label,
     message::{Content, File, Message, Recipients},
-    search,
+    places, search,
 };
 
 const SCHEMA: &str = "
@@ -91,19 +91,20 @@ const IN_CONVERSATIONS: &str = "
     m.thread_id IN (
         SELECT t.thread_id FROM messages t
         JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX'
-        WHERE t.id NOT IN (SELECT message_id FROM found)
+        WHERE t.id NOT IN (SELECT message_id FROM found WHERE listed = 0)
         AND NOT EXISTS (
             SELECT 1 FROM message_labels g
             WHERE g.message_id = t.id AND g.label_id IN ('SPAM', 'TRASH')))
     AND NOT EXISTS (
         SELECT 1 FROM message_labels h
         WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
-/// The messages of one conversation, which may be archived.
-const IN_CONVERSATION: &str = "
-    m.thread_id = ?1
-    AND NOT EXISTS (
-        SELECT 1 FROM message_labels h
-        WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
+/// Conversations to download completely, ahead of time: the newest in the inbox. Of mail that the
+/// user went looking for, further down or elsewhere, only what they stop at is downloaded.
+const AHEAD: &str = "
+    m.thread_id IN (
+        SELECT t.thread_id FROM messages t
+        JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX'
+        WHERE t.id NOT IN (SELECT message_id FROM found))";
 
 /// What a list shows of one message.
 pub struct Summary {
@@ -190,6 +191,9 @@ impl Store {
         if version < 9 {
             create.execute_batch(ADD_PARTS)?;
         }
+        if version < 10 {
+            create.execute_batch(places::ADD_PLACES)?;
+        }
         create.commit()?;
         Ok(Self { db })
     }
@@ -198,7 +202,7 @@ impl Store {
     pub fn inbox(&self) -> Result<Vec<Summary>> {
         self.summaries(
             "m.id IN (SELECT message_id FROM message_labels WHERE label_id = 'INBOX')
-             AND m.id NOT IN (SELECT message_id FROM found)",
+             AND m.id NOT IN (SELECT message_id FROM found WHERE listed = 0)",
             [],
         )
     }
@@ -223,9 +227,7 @@ impl Store {
 
     /// One conversation, oldest message first. Also if it is not in the inbox.
     pub fn conversation(&self, thread_id: &str) -> Result<Vec<Summary>> {
-        let mut found = self.summaries(IN_CONVERSATION, [thread_id])?;
-        found.reverse();
-        Ok(found)
+        self.conversation_in(thread_id, places::Shelf::Mail)
     }
 
     /// Whether the list of the inbox has this conversation.
@@ -238,7 +240,11 @@ impl Store {
             .exists([thread_id])?)
     }
 
-    fn summaries(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<Summary>> {
+    pub(crate) fn summaries(
+        &self,
+        which: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<Summary>> {
         let mut query = self.db.prepare_cached(&format!(
             "SELECT m.id, m.date, m.sender, m.address, m.subject, m.snippet,
                     group_concat(l.label_id, char(31)), group_concat(n.name, char(31)),
@@ -393,7 +399,7 @@ impl Store {
 
     /// The same, and part of the list that a sync made.
     pub(crate) fn is_listed(&self, id: &str) -> Result<bool> {
-        let found = "SELECT 1 FROM found WHERE message_id = ?1";
+        let found = "SELECT 1 FROM found WHERE message_id = ?1 AND listed = 0";
         Ok(self.is_current(id)? && !self.db.prepare_cached(found)?.exists([id])?)
     }
 
@@ -459,7 +465,7 @@ impl Store {
             )?;
             insert_labels(&change, &message.id, &message.labels)?;
             if search.is_some() && is_new && message.labels.iter().any(|label| label == "INBOX") {
-                change.execute("INSERT INTO found VALUES (?1)", [&message.id])?;
+                change.execute("INSERT INTO found (message_id) VALUES (?1)", [&message.id])?;
             }
         }
         let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
@@ -532,7 +538,7 @@ impl Store {
             "SELECT m.id FROM messages m
              WHERE NOT EXISTS (
                  SELECT 1 FROM bodies b WHERE b.message_id = m.id AND b.files IS NOT NULL)
-             AND {IN_CONVERSATIONS}
+             AND {IN_CONVERSATIONS} AND {AHEAD}
              ORDER BY m.date DESC, m.id DESC LIMIT ?1",
         ))?;
         let ids = query.query_map([limit as i64], |row| row.get(0))?;
@@ -588,6 +594,7 @@ impl Store {
             "BEGIN;
              UPDATE messages SET stale = 1;
              DELETE FROM whole_threads;
+             DELETE FROM places;
              COMMIT;",
         )?;
         Ok(())
@@ -646,6 +653,7 @@ impl Store {
              {}
              DELETE FROM messages;
              DELETE FROM whole_threads;
+             DELETE FROM places;
              DELETE FROM labels;
              DELETE FROM meta;
              COMMIT;
@@ -762,6 +770,50 @@ mod tests {
         let store = Store::prepare(db).unwrap();
         assert_eq!(store.without_body(9).unwrap(), ["picture", "files"]);
         assert!(store.body("files").unwrap().is_some());
+    }
+
+    #[test]
+    fn lists_start_out_unknown_in_a_copy_from_before_there_were_places() {
+        let db = Connection::open_in_memory().unwrap();
+        let steps = [
+            SCHEMA,
+            ADD_READ_HERE,
+            ADD_DETAILS,
+            ADD_PRIMARY_TAB,
+            DROP_UNSORTED,
+            ADD_THREADS,
+            changes::ADD_CHANGES,
+            search::ADD_SEARCH,
+            ADD_PARTS,
+        ];
+        db.execute_batch(&steps.concat()).unwrap();
+        for (date, id, label) in [
+            (1, "old", "INBOX"),
+            (2, "sent", "SENT"),
+            (3, "new", "INBOX"),
+        ] {
+            db.execute(
+                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet)
+                 VALUES (?1, ?1, ?2, '', '', '', '')",
+                params![id, date],
+            )
+            .unwrap();
+            insert_labels(&db, id, &[label.into()]).unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO found VALUES ('old');
+             INSERT INTO meta VALUES ('history', '7'), ('complete', '1');",
+        )
+        .unwrap();
+        let store = Store::prepare(db).unwrap();
+        // What a search found is still not in the inbox list, and nothing is downloaded again.
+        assert_eq!(store.inbox().unwrap().len(), 1);
+        assert_eq!(store.conversations().unwrap()[0][0].id, "new");
+        assert_eq!(store.without_body(9).unwrap(), ["new"]);
+        assert_eq!(store.meta("history").unwrap().unwrap(), "7");
+        assert!(store.is_current("old").unwrap());
+        let sent = store.listing(&places::Place::Sent, 9, false).unwrap();
+        assert!(sent.unknown && sent.loose && sent.rows.len() == 1);
     }
 
     #[test]
