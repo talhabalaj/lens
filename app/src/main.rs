@@ -9,6 +9,7 @@ mod mailbox;
 mod motion;
 mod notify;
 mod reader;
+mod search;
 mod selftest;
 mod theme;
 #[allow(dead_code)]
@@ -47,6 +48,7 @@ actions!(
         Label,
         Undo,
         ShowCommands,
+        Search,
         Sync,
         SignIn,
         ScrollDown,
@@ -69,6 +71,10 @@ actions!(
 struct Change {
     summary: SharedString,
     before: Message,
+    /// The same message in the inbox, when this was done to a result of a search.
+    inbox: Option<Message>,
+    /// Where in the list it was.
+    place: usize,
     /// `None` for sample mail, where `before` is enough.
     undo: Option<mail_core::Undo>,
 }
@@ -99,6 +105,8 @@ struct Mail {
     /// The line shows the progress of the first download instead of a message.
     first_sync: bool,
     overlay: Option<Overlay>,
+    /// The list shows what this found, and not the inbox.
+    search: Option<search::Search>,
     last: Option<Change>,
     /// Runs while the row above the line tells what the last change did.
     slip: Option<Task<()>>,
@@ -189,6 +197,7 @@ impl Mail {
                 scrolled: false,
                 first_sync: false,
                 overlay: None,
+                search: None,
                 last: None,
                 slip: None,
                 failure: None,
@@ -378,12 +387,15 @@ impl Mail {
     }
 
     fn refilter(&mut self) {
+        let everywhere = self.search.is_some();
+        let split = |ix: usize| everywhere || self.messages[ix].split == self.split;
         self.visible = (0..self.messages.len())
-            .filter(|&ix| self.messages[ix].split == self.split && !self.messages[ix].done)
+            .filter(|&ix| split(ix) && !self.messages[ix].done)
             .collect();
     }
 
     fn show_split(&mut self, split: usize, cx: &mut Context<Self>) {
+        self.end_search(cx);
         self.split = split;
         self.motion = None;
         self.refilter();
@@ -393,6 +405,9 @@ impl Mail {
 
     /// Shows the mailbox as it is now, staying on the same message.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return self.refresh_results(cx);
+        }
         let key = self.current().map(|ix| self.messages[ix].key.clone());
         self.messages = self.mailbox.messages();
         self.refresh_label_list();
@@ -594,6 +609,7 @@ impl Mail {
     }
 
     fn open_by_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_search(cx);
         let has = |message: &Message| message.parts.iter().any(|part| part.key == key);
         let Some(ix) = self.messages.iter().position(has) else {
             return;
@@ -632,6 +648,11 @@ impl Mail {
     }
 
     fn mark_read(&mut self, ix: usize) {
+        if self.search.is_some() {
+            let key = self.messages[ix].key.clone();
+            self.mailbox.complete(&key);
+            self.read_in_inbox(&key);
+        }
         let message = &mut self.messages[ix];
         message.unread = false;
         let parts = message.parts.iter_mut();
@@ -691,9 +712,17 @@ impl Mail {
             Ok(undo) => undo,
             Err(error) => return self.say(error.to_string().into(), cx),
         };
+        let mut inbox = None;
+        if self.search.is_some() {
+            // A result still matches when it is not in the inbox any more.
+            self.messages[ix].done = matches!(act, Act::Trash | Act::Spam);
+            inbox = self.change_inbox(&before.key, &act, cx);
+        }
         self.last = Some(Change {
             summary,
             before,
+            inbox,
+            place: ix,
             undo,
         });
         self.failure = None;
@@ -773,25 +802,31 @@ impl Mail {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(Change { before, undo, .. }) = self.last.take() else {
+        let Some(last) = self.last.take() else {
             return;
         };
+        let (before, undo) = (&last.before, &last.undo);
         self.slip = None;
         self.failure = None;
         let place = |messages: &[Message]| messages.iter().position(|it| it.key == before.key);
         let was_done = place(&self.messages).is_none_or(|ix| self.messages[ix].done);
         match undo {
             Some(undo) => {
-                if let Err(error) = self.mailbox.undo(&undo) {
+                if let Err(error) = self.mailbox.undo(undo) {
                     return self.say(error.to_string().into(), cx);
                 }
-                self.messages = self.mailbox.messages();
+                if self.search.is_none() {
+                    self.messages = self.mailbox.messages();
+                }
             }
             None => {
                 if let Some(ix) = place(&self.messages) {
                     self.messages[ix] = before.clone();
                 }
             }
+        }
+        if self.search.is_some() {
+            self.restore_result(&last, cx);
         }
         // Not if it was deleted elsewhere meanwhile.
         let Some(ix) = place(&self.messages) else {
@@ -800,8 +835,11 @@ impl Mail {
         if self.messages[ix].unread {
             self.close_message(cx);
         }
-        let same_split = self.split == self.messages[ix].split;
-        self.split = self.messages[ix].split;
+        // The results of a search are all in one list.
+        let same_split = self.search.is_some() || self.split == self.messages[ix].split;
+        if !same_split {
+            self.split = self.messages[ix].split;
+        }
         self.refilter();
         let row = self
             .visible
@@ -825,7 +863,12 @@ impl Mail {
         if command.changes_mail() && (!self.mailbox.can_change() || self.first_sync) {
             return;
         }
+        if self.run_in_search(command, window, cx) {
+            return;
+        }
         match command {
+            // Handled above.
+            Command::Search => {}
             Command::Open if self.messages.is_empty() && self.mailbox.signed_out() => {
                 self.mailbox.sign_in()
             }
@@ -910,6 +953,8 @@ impl Render for Mail {
             // Letter shortcuts must not fire while the overlay's input has the keyboard.
             .key_context(if self.overlay.is_some() {
                 "MailOverlay"
+            } else if self.types_search() {
+                "MailSearch"
             } else {
                 "Mail"
             })
@@ -945,6 +990,7 @@ impl Render for Mail {
             .on_action::<Label>(command!(Command::Label))
             .on_action::<Undo>(command!(Command::Undo))
             .on_action::<ShowCommands>(command!(Command::More))
+            .on_action::<Search>(command!(Command::Search))
             .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
             .on_action::<OverlayPrevious>(
                 cx.listener(|this, _, _, cx| this.move_highlight(false, cx)),
@@ -971,6 +1017,7 @@ fn main() {
             let mail = Some("Mail");
             // Same depth as the input's own context, and bound later, so these win.
             let overlay = Some("MailOverlay > Input");
+            let search = Some("MailSearch > Input");
             cx.bind_keys([
                 KeyBinding::new("down", Down, mail),
                 KeyBinding::new("up", Up, mail),
@@ -997,6 +1044,10 @@ fn main() {
                 KeyBinding::new("tab", NextSplit, mail),
                 KeyBinding::new("shift-tab", PreviousSplit, mail),
                 KeyBinding::new("cmd-k", ShowCommands, mail),
+                KeyBinding::new("/", Search, mail),
+                KeyBinding::new("enter", Open, search),
+                KeyBinding::new("down", Down, search),
+                KeyBinding::new("escape", Back, search),
                 KeyBinding::new("down", OverlayNext, overlay),
                 KeyBinding::new("up", OverlayPrevious, overlay),
                 KeyBinding::new("enter", OverlayConfirm, overlay),

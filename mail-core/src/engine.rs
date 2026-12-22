@@ -14,6 +14,7 @@ use crate::{
     Client, Error, Result, Store, changes,
     gmail::{self, Endpoints, Gmail},
     oauth::Login,
+    search::{self, Ask, Matches},
     session::Session,
     sync,
 };
@@ -150,6 +151,15 @@ pub enum Event {
     Refused(String),
     /// Show this page in the system browser.
     OpenUrl(String),
+    /// What Gmail has for the search of this `turn`, or why there is no answer.
+    Found {
+        turn: u64,
+        result: std::result::Result<Matches, String>,
+    },
+    /// Search knows more of the mail on this Mac now, and all of it if none is left.
+    Indexed {
+        left: usize,
+    },
 }
 
 pub struct NewMail {
@@ -174,6 +184,7 @@ enum Request {
 pub struct Engine {
     requests: Sender<Request>,
     wanted: Wanted,
+    asks: Asks,
 }
 
 impl Drop for Engine {
@@ -186,17 +197,41 @@ impl Engine {
     pub fn start(config: Config, on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let (requests, inbox) = channel();
         let on_event = Arc::new(on_event);
+        let (nudge, nudges) = channel();
+        {
+            let (database, on_event) = (config.database.clone(), on_event.clone());
+            std::thread::Builder::new()
+                .name("mail-index".into())
+                .spawn(move || search::keep_indexed(&database, &nudges, &*on_event))
+                .expect("failed to start the index thread");
+        }
+        let on_event = Arc::new(move |event| {
+            if matches!(event, Event::MailChanged | Event::BodiesArrived(_)) {
+                let _ = nudge.send(());
+            }
+            on_event(event);
+        });
         let again = requests.clone();
         let wanted = Wanted::default();
         let worker_wanted = wanted.clone();
+        let asks = Asks::default();
+        let worker_asks = asks.clone();
         std::thread::Builder::new()
             .name("mail-sync".into())
             .spawn(move || match Store::open(&config.database) {
-                Ok(store) => Worker::new(config, store, on_event, again, worker_wanted).run(&inbox),
+                Ok(store) => {
+                    let mut worker = Worker::new(config, store, on_event, again, worker_wanted);
+                    worker.asks = worker_asks;
+                    worker.run(&inbox)
+                }
                 Err(error) => on_event(Event::Status(Status::Failed(error.to_string()))),
             })
             .expect("failed to start the sync thread");
-        Self { requests, wanted }
+        Self {
+            requests,
+            wanted,
+            asks,
+        }
     }
 
     /// Also restarts a sign-in that is already waiting for the browser.
@@ -223,6 +258,24 @@ impl Engine {
         let _ = self.requests.send(Request::Labels);
     }
 
+    /// Asks Gmail, which answers with `Event::Found`. `false` if nobody is signed in.
+    pub fn search(&self, turn: u64, query: &str) -> bool {
+        let query = query.into();
+        self.ask(Ask::Search { turn, query })
+    }
+
+    /// Gets all messages of a conversation that a search found.
+    pub fn complete_thread(&self, id: &str) {
+        self.ask(Ask::Thread(id.into()));
+    }
+
+    fn ask(&self, ask: Ask) -> bool {
+        match &*self.asks.lock().unwrap() {
+            Some(asks) => asks.send(ask).is_ok(),
+            None => false,
+        }
+    }
+
     /// Downloads the text of these messages next, because the user is looking at them.
     pub fn want_bodies(&self, ids: Vec<String>) {
         // Not a request to the worker, which may be busy with a sync.
@@ -234,6 +287,8 @@ impl Engine {
 
 /// Takes the ids of messages to download first, while signed in.
 type Wanted = Arc<Mutex<Option<Sender<Vec<String>>>>>;
+/// Takes questions for Gmail, while signed in.
+type Asks = Arc<Mutex<Option<Sender<Ask>>>>;
 
 struct Worker {
     config: Config,
@@ -244,6 +299,7 @@ struct Worker {
     /// For the push thread, to ask for a sync.
     requests: Sender<Request>,
     wanted: Wanted,
+    asks: Asks,
     watched: Option<Instant>,
     failures: u32,
     /// The same for telling Gmail about changes.
@@ -267,6 +323,7 @@ impl Worker {
             on_event,
             requests,
             wanted,
+            asks: Asks::default(),
             watched: None,
             failures: 0,
             unsent: 0,
@@ -354,12 +411,14 @@ impl Worker {
             self.on_event.clone(),
         );
         *self.wanted.lock().unwrap() = Some(session.wanted.clone());
+        *self.asks.lock().unwrap() = Some(session.asks.clone());
         self.session = Some(session);
     }
 
     fn disconnect(&mut self) {
         self.session = None;
         *self.wanted.lock().unwrap() = None;
+        *self.asks.lock().unwrap() = None;
     }
 
     /// Mail stays readable, and signing in again carries on from here.

@@ -32,7 +32,11 @@ pub struct State {
     pub threads_limited: usize,
     /// Only the current one works; changing it makes clients refresh.
     pub access: String,
+    /// Refuse this many searches with a rate limit first.
+    pub searches_limited: usize,
     pub calls: HashMap<String, usize>,
+    /// What clients searched for.
+    pub searches: Vec<String>,
     /// Pretends that the network is this slow.
     pub line: Option<Line>,
     /// Bytes sent to the client.
@@ -342,6 +346,14 @@ impl Fake {
                 json!({ "labels": std::iter::once(inbox).chain(user).collect::<Vec<_>>() })
             }),
             "/messages" => {
+                if !query["q"].starts_with("in:inbox category:") {
+                    state.searches.push(query["q"].clone());
+                    if state.searches_limited > 0 {
+                        state.searches_limited -= 1;
+                        return error(403, "rateLimitExceeded");
+                    }
+                    return search(&state.messages, &query["q"], number("maxResults").unwrap());
+                }
                 // Pages of 100 at most, to exercise paging.
                 let limit = number("maxResults").unwrap().min(100);
                 let from = number("pageToken").unwrap_or(0);
@@ -408,6 +420,33 @@ impl Fake {
             },
         }
     }
+}
+
+/// Finds plain words in the subject, the sender and the start of the text, in all places.
+fn search(messages: &[Value], words: &str, limit: usize) -> (u16, Value) {
+    let matches = |message: &&Value| {
+        let text = message["snippet"].to_string() + &message["payload"]["headers"].to_string();
+        let text = text.to_lowercase();
+        words
+            .to_lowercase()
+            .split(' ')
+            .all(|word| text.contains(word))
+    };
+    let mut found: Vec<_> = messages.iter().filter(matches).collect();
+    found.sort_by_key(|message| {
+        let date: i64 = message["internalDate"].as_str().unwrap().parse().unwrap();
+        -date
+    });
+    let page: Vec<_> = found
+        .iter()
+        .take(limit)
+        .map(|message| json!({ "id": message["id"], "threadId": message["threadId"] }))
+        .collect();
+    let mut answer = json!({ "messages": page });
+    if found.len() > limit {
+        answer["nextPageToken"] = "more".into();
+    }
+    (200, answer)
 }
 
 /// What Gmail sends for `format=metadata`.

@@ -82,7 +82,7 @@ impl Running {
     }
 
     fn shows(&self, thread: &str) -> bool {
-        !self.store.conversation(thread).unwrap().is_empty()
+        self.store.in_inbox(thread).unwrap()
     }
 
     fn labels(&self, id: &str) -> Vec<String> {

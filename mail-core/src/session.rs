@@ -12,7 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Error, Event, Result, Store, gmail::Gmail, sync};
+use crate::{
+    Error, Event, Result, Store,
+    gmail::Gmail,
+    search::{self, Ask},
+    sync,
+};
 
 type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -27,6 +32,7 @@ pub struct Session {
     prefetch: Sender<()>,
     /// Downloads the bodies of the messages given here before any other.
     pub wanted: Sender<Vec<String>>,
+    pub asks: Sender<Ask>,
     /// Gmail tells us about changes, so there is little need to ask.
     pushed: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
@@ -44,6 +50,14 @@ impl Session {
         let gmail = Arc::new(gmail);
         let (prefetch, start_prefetch) = channel();
         let (wanted, wants) = channel();
+        let (asks, questions) = channel();
+        {
+            let (gmail, database) = (gmail.impatient(), database.clone());
+            let on_event = on_event.clone();
+            spawn("mail-search", move || {
+                search::answer(&gmail, &database, pause / 12, &*on_event, &questions)
+            });
+        }
         {
             let (gmail, database, on_event) = (gmail.clone(), database.clone(), on_event.clone());
             spawn("mail-prefetch", move || {
@@ -60,6 +74,7 @@ impl Session {
             gmail,
             prefetch,
             wanted,
+            asks,
             pushed: Default::default(),
             closed: Default::default(),
         }

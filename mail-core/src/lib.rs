@@ -8,6 +8,7 @@ mod gmail;
 mod images;
 mod message;
 mod oauth;
+mod search;
 mod session;
 mod store;
 mod sync;
@@ -17,6 +18,7 @@ pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use images::{Image, Images};
 pub use message::{File, Person, Recipients};
 pub use oauth::Client;
+pub use search::{Matches, Query, Sample};
 pub use store::{Store, Summary};
 
 #[derive(Debug)]

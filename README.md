@@ -9,10 +9,12 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 - **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1, with mail bodies in a locked-down webview.
 - **Local first:** your newest mail is kept in SQLite on your Mac. There is no server.
 - **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
+- **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
+  It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 
-> **Early days.** Lens reads mail, and archives, stars, labels, trashes and reports it as spam. It
-> cannot open links, search or reply yet. See the [roadmap](ROADMAP.md).
+> **Early days.** Lens reads and searches mail, and archives, stars, labels, trashes and reports it
+> as spam. It cannot open links or reply yet. See the [roadmap](ROADMAP.md).
 
 ## Run
 
@@ -60,7 +62,8 @@ together with changes that have not reached Gmail by then.
 ```
 app/         GPUI app: the line, the list, the reader, commands
 app/macos/   Info.plist, icon, bundle script
-mail-core/   Gmail, sync and SQLite, no UI. examples/fake_gmail.rs is a stand-in server
+mail-core/   Gmail, sync, search and SQLite, no UI. examples/fake_gmail.rs is a stand-in server,
+             examples/search_speed.rs times a search in 50,000 made-up messages
 site/        lens.apps.balaj.me (Cloudflare Worker)
 ```
 

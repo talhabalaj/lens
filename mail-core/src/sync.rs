@@ -120,7 +120,7 @@ fn full(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<()> {
     let total = ids.len();
     let mut missing = vec![];
     for id in ids {
-        if !store.is_current(&id)? {
+        if !store.is_listed(&id)? {
             missing.push(id);
         }
     }
@@ -164,7 +164,7 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
     let mut labels = vec![];
     for entry in history {
         for change in entry.messages_added {
-            if !store.is_current(&change.message.id)? && !unknown.contains(&change.message.id) {
+            if !store.is_listed(&change.message.id)? && !unknown.contains(&change.message.id) {
                 unknown.push(change.message.id);
             }
         }
@@ -245,7 +245,7 @@ pub(crate) fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Re
 }
 
 /// Asks for the names of the user's labels, but only when there is a new one.
-fn learn_labels(gmail: &Gmail, store: &mut Store, labels: &[String]) -> Result<()> {
+pub(crate) fn learn_labels(gmail: &Gmail, store: &mut Store, labels: &[String]) -> Result<()> {
     for label in labels.iter().filter(|label| label.starts_with("Label_")) {
         if !store.knows_label(label)? {
             store.set_label_names(&gmail.labels()?)?;
