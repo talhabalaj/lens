@@ -1,7 +1,7 @@
 //! Reads Gmail into a local SQLite database, gets attached files when asked, and tells Gmail what
-//! the user changes there: read marks, stars, labels, archive, spam and trash. No UI. It never
-//! deletes mail for good, which `gmail.modify` does not allow anyway, and does not send any, which
-//! it would.
+//! the user changes there: read marks, stars, labels, archive, spam and trash. When asked, it also
+//! tells the sender of a list to stop. No UI. It never deletes mail for good, which `gmail.modify`
+//! does not allow anyway, and does not send any, which it would.
 
 mod attachments;
 mod changes;
@@ -16,6 +16,7 @@ mod search;
 mod session;
 mod store;
 mod sync;
+mod unsubscribe;
 
 pub use attachments::Attachments;
 pub use changes::{Act, Undo};
@@ -25,6 +26,7 @@ pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;
 pub use search::{Matches, Query, Sample};
 pub use store::{Store, Summary};
+pub use unsubscribe::{Unsubscriber, Ways, host};
 
 #[derive(Debug)]
 pub enum Error {

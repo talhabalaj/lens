@@ -190,6 +190,9 @@ impl Store {
         if version < 9 {
             create.execute_batch(ADD_PARTS)?;
         }
+        if version < 10 {
+            create.execute_batch(changes::ADD_MUTED)?;
+        }
         create.commit()?;
         Ok(Self { db })
     }
@@ -430,6 +433,7 @@ impl Store {
                 return Ok(());
             }
         }
+        let mut new = vec![];
         for message in messages {
             if search.is_none() {
                 change.execute("DELETE FROM found WHERE message_id = ?1", [&message.id])?;
@@ -437,6 +441,9 @@ impl Store {
             let is_new = !change
                 .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
                 .exists([&message.id])?;
+            if is_new {
+                new.push(&*message.id);
+            }
             // Not a replacement: the body stays, and a message's text never changes.
             change.execute(
                 "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients)
@@ -464,6 +471,7 @@ impl Store {
         }
         let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
         changes::keep(&change, &ids)?;
+        changes::keep_muted(&change, &new)?;
         change.commit()?;
         Ok(())
     }
@@ -593,11 +601,13 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps what has a change that Gmail does not know yet, or the change would go with it.
+    /// Keeps what has a change that Gmail does not know yet, or the change would go with it. Also
+    /// what is muted, which is not in the inbox, so that the user can still find and unmute it.
     pub(crate) fn delete_stale(&self) -> Result<()> {
         self.db.execute(
             "DELETE FROM messages WHERE stale = 1
-             AND id NOT IN (SELECT message_id FROM changes)",
+             AND id NOT IN (SELECT message_id FROM changes)
+             AND thread_id NOT IN (SELECT thread_id FROM muted)",
             [],
         )?;
         Ok(())
@@ -646,6 +656,7 @@ impl Store {
              {}
              DELETE FROM messages;
              DELETE FROM whole_threads;
+             DELETE FROM muted;
              DELETE FROM labels;
              DELETE FROM meta;
              COMMIT;

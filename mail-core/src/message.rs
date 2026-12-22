@@ -46,9 +46,9 @@ pub struct Part {
 }
 
 #[derive(Deserialize)]
-struct Header {
-    name: String,
-    value: String,
+pub(crate) struct Header {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -58,6 +58,13 @@ struct Body {
     data: Option<String>,
     attachment_id: Option<String>,
     size: u64,
+}
+
+impl Resource {
+    /// In the order of the message, the last one added first.
+    pub(crate) fn headers(&self) -> &[Header] {
+        &self.payload.headers
+    }
 }
 
 /// What the inbox shows of a message.

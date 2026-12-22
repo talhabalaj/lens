@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    Attachments, Client, Error, Images, Result, Store,
+    Attachments, Client, Error, Images, Result, Store, Unsubscriber,
     attachments::Connection,
     changes,
     gmail::{self, Endpoints, Gmail},
@@ -244,6 +244,11 @@ impl Engine {
     /// Downloads attachments with this login, and keeps pictures of messages next to the images.
     pub fn attachments(&self, images: &Images) -> Attachments {
         Attachments::new(self.connection.clone(), images.kept())
+    }
+
+    /// `anywhere` also allows this computer and its network, for tests.
+    pub fn unsubscriber(&self, anywhere: bool) -> Unsubscriber {
+        Unsubscriber::new(self.connection.clone(), anywhere)
     }
 
     /// Also restarts a sign-in that is already waiting for the browser.

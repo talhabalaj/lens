@@ -198,7 +198,10 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
         }
         save(gmail, store, &wanted)?;
         messages = wanted;
-        messages.retain(|message| has(message, "INBOX") && has(message, "UNREAD"));
+        let muted = store.muted()?;
+        messages.retain(|message| {
+            has(message, "INBOX") && has(message, "UNREAD") && !muted.contains(&message.thread_id)
+        });
         outcome.new.extend(messages);
     }
     if outcome.changed {
