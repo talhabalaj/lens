@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use mail_core::{Act, File, Image, Person, Sample, files::safe_name};
+use mail_core::{Act, File, Image, Person, Place, Sample, files::safe_name};
 
 use crate::{
     email_view::{self, Page, Shown},
-    mailbox::{self, Message, Pages, Part, YOU},
+    mailbox::{self, Kept, Message, Pages, Part, YOU},
 };
 
 const MESSAGE_COUNT: usize = 5_000;
@@ -427,7 +427,18 @@ pub fn messages() -> Vec<Message> {
 /// Gmail's part, for mail that is not there.
 pub fn change(message: &mut Message, act: &Act) {
     match act {
-        Act::Archive | Act::Trash | Act::Spam => message.done = true,
+        Act::Archive | Act::Trash | Act::Spam => {
+            message.done = true;
+            message.kept = match act {
+                Act::Trash => Kept::Trash,
+                Act::Spam => Kept::Spam,
+                _ => Kept::Archive,
+            }
+        }
+        Act::PutBack => {
+            message.done = false;
+            message.kept = Kept::Inbox;
+        }
         Act::Star(on) => message.starred = *on,
         Act::Unread(on) => message.unread = *on,
         Act::Label { name, on } => {
@@ -437,6 +448,37 @@ pub fn change(message: &mut Message, act: &Act) {
             }
         }
     }
+}
+
+/// Whether a sample message belongs in a place.
+pub fn is_in(message: &Message, place: &Place) -> bool {
+    let out = matches!(message.kept, Kept::Spam | Kept::Trash);
+    match place {
+        Place::Tab(_) => message.kept == Kept::Inbox,
+        Place::Spam => message.kept == Kept::Spam,
+        Place::Trash => message.kept == Kept::Trash,
+        // There are none.
+        Place::Drafts => false,
+        Place::All => !out,
+        Place::Starred => message.starred && !out,
+        Place::Sent => message.parts.iter().any(|part| part.sender == YOU) && !out,
+        Place::Label(name) => message.labels.iter().any(|label| **label == **name) && !out,
+    }
+}
+
+/// The sample mail in a place.
+pub fn place(messages: &[Message], place: &Place) -> Vec<Message> {
+    let there = messages.iter().filter(|message| is_in(message, place));
+    let shown = there.map(|message| {
+        let mut message = message.clone();
+        message.place = place.clone();
+        message.done = false;
+        if *place == Place::Sent {
+            message.people = format!("To {}", message.sender).into();
+        }
+        message
+    });
+    shown.collect()
 }
 
 /// The same messages for a search, with their stars, labels and what is unread as they are now.
@@ -533,7 +575,7 @@ pub fn pages() -> Pages {
                 key,
                 unfold_from,
                 images,
-            } => (key, *unfold_from, *images),
+            } => (mailbox::shelf_of(key).0, *unfold_from, *images),
         };
         let source = template(key)?;
         let shown = |key: String, sender: &str, body, snippet: &str, time: &str| Shown {
@@ -565,7 +607,7 @@ pub fn pages() -> Pages {
             Body::Text(text) => email_view::Body::Text(text.into()),
         };
         parts.push(shown(
-            key.clone(),
+            key.to_owned(),
             source.sender,
             body,
             source.snippet,

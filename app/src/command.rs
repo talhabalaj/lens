@@ -3,13 +3,14 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mail_core::{Act, Status};
+use mail_core::{Act, Place, Status};
 
 use crate::{
     Mail,
     files::{self, Act as FileAct},
     lens::{bold, key_column},
     mailbox::Attached,
+    places::{GOALS, Goal},
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph},
     tokens::{size, text},
 };
@@ -42,6 +43,9 @@ pub enum Command {
     Star,
     Unread,
     Label,
+    /// Waits for the letter of a place.
+    Go,
+    To(Goal),
     /// Every command, as Cmd+K shows.
     More,
     Search,
@@ -68,6 +72,8 @@ impl Command {
 pub enum Kind {
     Commands,
     Labels,
+    /// The labels again, to see their mail.
+    Places,
     Files,
 }
 
@@ -87,6 +93,7 @@ enum Choice {
     Run(Command),
     ToggleLabel(SharedString),
     CreateLabel(SharedString),
+    ShowLabel(SharedString),
     /// Looks at a file, by its place among those of the conversation.
     File(usize),
 }
@@ -105,6 +112,12 @@ const COMMAND_KEYS: &[(&str, &str)] = &[
     ("Down", "Next"),
     ("Esc", "Close"),
 ];
+const PLACE_KEYS: &[(&str, &str)] = &[
+    ("Enter", "Show"),
+    ("Up", "Previous"),
+    ("Down", "Next"),
+    ("Esc", "Close"),
+];
 const LABEL_KEYS: &[(&str, &str)] = &[
     ("Enter", "Toggle"),
     ("Up", "Previous"),
@@ -117,6 +130,7 @@ impl Mail {
     fn entries(&self, overlay: &Overlay, cx: &App) -> (Vec<Entry>, usize) {
         let mut entries = match overlay.kind {
             Kind::Labels => self.label_entries(overlay),
+            Kind::Places => overlay.labels.iter().map(place_entry).collect(),
             Kind::Commands => self.command_entries(),
             Kind::Files => self.file_entries(),
         };
@@ -125,7 +139,11 @@ impl Mail {
         let is_typed = |entry: &Entry| entry.name.to_lowercase() == query;
         let is_new = overlay.kind == Kind::Labels && !query.is_empty();
         let is_new = is_new && !entries.iter().any(is_typed);
-        entries.retain(|entry| entry.name.to_lowercase().contains(&query));
+        entries.retain(|entry| {
+            // "go to sent" finds it too.
+            let name = format!("{} {}", entry.group, entry.name);
+            name.to_lowercase().contains(&query)
+        });
         if is_new {
             let name = overlay.input.read(cx).value().trim().to_owned();
             entries.push(Entry {
@@ -209,7 +227,7 @@ impl Mail {
     fn command_entries(&self) -> Vec<Entry> {
         let mut entries = vec![];
         let mut add = |group, name: &str, shortcut, command: Command| {
-            if self.mailbox.can_change() || !command.changes_mail() {
+            if self.can_act() || !command.changes_mail() {
                 entries.push(Entry {
                     group,
                     name: name.into(),
@@ -242,7 +260,7 @@ impl Mail {
             if !self.files.list().is_empty() {
                 add(this, "Attached files", "D", Command::Files);
             }
-            add(this, "Done", "E", Command::Done);
+            add(this, self.done_name(), "E", Command::Done);
             let star = if message.starred {
                 "Remove the star"
             } else {
@@ -256,8 +274,12 @@ impl Mail {
             };
             add(this, unread, "U", Command::Unread);
             add(this, "Label", "L", Command::Label);
-            add(this, "Move to the trash", "#", Command::Trash);
-            add(this, "Mark as spam", "!", Command::Spam);
+            if self.elsewhere() != Some(&Place::Trash) {
+                add(this, "Move to the trash", "#", Command::Trash);
+            }
+            if self.elsewhere() != Some(&Place::Spam) {
+                add(this, "Mark as spam", "!", Command::Spam);
+            }
             if self.last.is_some() {
                 add(this, "Undo the last change", "Z", Command::Undo);
             }
@@ -272,8 +294,13 @@ impl Mail {
             "Shift Tab",
             Command::PreviousSplit,
         );
+        if self.mailbox.has_mail() {
+            for (_, keys, name, goal) in GOALS {
+                add("Go to", name, keys, Command::To(*goal));
+            }
+        }
         for (ix, name) in self.mailbox.splits().iter().enumerate() {
-            if ix != self.split {
+            if ix != self.split || self.is_away() {
                 add("Go to", name, "", Command::Split(ix));
             }
         }
@@ -313,9 +340,10 @@ impl Mail {
         let placeholder = match kind {
             Kind::Commands => "Type a command",
             Kind::Labels => "Type to find or create",
+            Kind::Places => "Type to find a label",
             Kind::Files => "Type to filter",
         };
-        if kind == Kind::Labels {
+        if matches!(kind, Kind::Labels | Kind::Places) {
             self.mailbox.refresh_labels();
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -373,6 +401,10 @@ impl Mail {
                 self.run(command, window, cx)
             }
             Choice::File(ix) => self.act_on_file(ix, FileAct::Look, window, cx),
+            Choice::ShowLabel(name) => {
+                self.close_overlay(window, cx);
+                self.go_to(Place::Label(name.to_string()), cx)
+            }
             // The conversation left while the labels were open, such as archived elsewhere.
             _ if overlay.conversation != self.current().map(|ix| self.messages[ix].key.clone()) => {
                 self.close_overlay(window, cx)
@@ -381,7 +413,12 @@ impl Mail {
             Choice::ToggleLabel(name) => {
                 let message = self.current().map(|ix| &self.messages[ix]);
                 let on = !message.is_some_and(|message| message.labels.contains(&name));
+                let labeled = overlay.conversation.clone();
                 self.set_label(name, on, cx);
+                // It left the list of that label, and the next one has other labels.
+                if labeled != self.current().map(|ix| self.messages[ix].key.clone()) {
+                    self.close_overlay(window, cx);
+                }
             }
             Choice::CreateLabel(name) => {
                 let input = overlay.input.clone();
@@ -421,6 +458,7 @@ impl Mail {
         Some(match self.overlay.as_ref()?.kind {
             Kind::Commands => COMMAND_KEYS,
             Kind::Labels => LABEL_KEYS,
+            Kind::Places => PLACE_KEYS,
             Kind::Files if self.files.is_asking() => &[("Y", "Open"), ("Esc", "Don't")],
             Kind::Files => files::KEYS,
         })
@@ -590,13 +628,16 @@ impl Mail {
                 .flex()
                 .items_center()
                 .pl(px(match (overlay.kind, layout) {
-                    (Kind::Labels, _) => 20.,
+                    (Kind::Labels | Kind::Places, _) => 20.,
                     (_, Layout::Wide) => size::SENDER_W,
                     (_, Layout::Medium) => 184.,
                     (_, Layout::Narrow) => 24.,
                 }))
                 .text_color(colors.muted)
-                .child("Nothing matches")
+                .child(match count {
+                    0 if overlay.kind == Kind::Places => "You have no labels",
+                    _ => "Nothing matches",
+                })
         });
         if overlay.kind == Kind::Commands {
             return Some(if let Some(none) = none {
@@ -648,14 +689,23 @@ impl Mail {
                             .pl(px(if wide { 20. } else { 24. }))
                             .pr(px(12.))
                             .pt(px(10.))
-                            .child(bold("Label this message").text_color(colors.gold))
+                            .child(
+                                bold(match overlay.kind {
+                                    Kind::Places => "Go to a label",
+                                    _ => "Label this message",
+                                })
+                                .text_color(colors.gold),
+                            )
                             .child(
                                 div()
                                     .mt(px(4.))
                                     .text_size(px(13.))
                                     .line_height(px(18.))
                                     .text_color(colors.muted)
-                                    .child("Enter adds the label, or takes it off."),
+                                    .child(match overlay.kind {
+                                        Kind::Places => "Enter shows the mail with that label.",
+                                        _ => "Enter adds the label, or takes it off.",
+                                    }),
                             ),
                     )
                 })
@@ -729,6 +779,16 @@ fn command_row(
     .child(shortcut)
 }
 
+fn place_entry(label: &SharedString) -> Entry {
+    Entry {
+        group: "",
+        name: label.to_string(),
+        shortcut: "",
+        checked: false,
+        choice: Choice::ShowLabel(label.clone()),
+    }
+}
+
 fn label_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) -> Stateful<Div> {
     let name = match &entry.choice {
         // In the color it will have.
@@ -755,7 +815,9 @@ fn label_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) ->
         });
     row.pl(px(18.))
         .gap(px(14.))
-        .child(checkbox)
+        .when(!matches!(entry.choice, Choice::ShowLabel(_)), |this| {
+            this.child(checkbox)
+        })
         .child(
             div()
                 .flex_none()
