@@ -184,6 +184,19 @@ pub fn mark_current(colors: &Colors) -> Div {
         .bg(colors.gold)
 }
 
+/// A click that presses a key.
+fn press(key: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let press = keys::pressed(key);
+    move |_, window, cx| {
+        if let Some(press) = press.clone() {
+            // It comes back to the window, where the click is still at work.
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(press, cx);
+            });
+        }
+    }
+}
+
 /// A key and what it does, easy to hit with the mouse without taking more room.
 fn hint_box(
     id: impl Into<ElementId>,
@@ -331,6 +344,9 @@ impl Mail {
         } else {
             ("Enter", "Open", Command::Open)
         });
+        if self.is_away() && !self.reading && !selecting {
+            hints.push(("Esc", "Inbox", Command::Back));
+        }
         let current = self.current().map(|ix| &self.messages[ix].key);
         let has_draft = current.is_some_and(|key| self.desk.has_draft(key));
         if (self.reading || has_draft) && self.can_act() {
@@ -385,11 +401,12 @@ impl Mail {
         );
         // macOS draws its buttons in the same size and place whatever the text does.
         let lights = gpui_kit::px(size::TRAFFIC_LIGHTS_W);
+        let goes_back = self.goes_back();
         let left = match layout {
             Layout::Wide => div()
                 .flex_1()
                 .min_w_0()
-                .pl(px(size::RAIL_W + 24.) - lights)
+                .when(!goes_back, |this| this.pl(px(size::RAIL_W + 24.) - lights))
                 .children(self.render_notice(look, cx)),
             _ if fresh => div().flex_1(),
             _ => match self.render_place_title(look) {
@@ -414,18 +431,8 @@ impl Mail {
                     .items_center()
                     .gap(px(20.))
                     .set(text::KEY_NAME)
+                    .children(goes_back.then(|| Self::render_back(look)))
                     .child(left)
-                    .when(
-                        self.is_away() && !self.types_search() && !self.reading,
-                        |this| {
-                            this.child(self.render_hint(
-                                "inbox",
-                                ("Esc", "inbox", Command::Back),
-                                look,
-                                cx,
-                            ))
-                        },
-                    )
                     // Not while words are typed: these keys are letters then, or do nothing.
                     .when(
                         !fresh
@@ -470,23 +477,29 @@ impl Mail {
         }))
     }
 
-    /// The same for a key that has no command, such as those of a list to choose from. A click
-    /// presses it.
-    fn render_press(
-        &self,
-        (key, name): (&'static str, &'static str),
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let press = keys::pressed(key);
-        hint_box(key, key, name, look).on_click(cx.listener(move |_, _, window, cx| {
-            if let Some(press) = press.clone() {
-                // It comes back here, where this is still at work.
-                window.defer(cx, move |window, cx| {
-                    window.dispatch_keystroke(press, cx);
-                });
-            }
-        }))
+    /// Whether there is something to leave with Esc, other than a selection.
+    fn goes_back(&self) -> bool {
+        self.reading || self.overlay.is_some() || self.is_writing() || self.is_away()
+    }
+
+    /// For the mouse. It does what Esc does, whatever that is at the moment.
+    fn render_back(look: Look) -> Div {
+        let Look { colors, layout } = look;
+        let name = (layout != Layout::Narrow).then_some("Back");
+        let button = hint_box("back", "", "", look)
+            .items_center()
+            .gap(px(6.))
+            .text_color(colors.text)
+            .child(glyph(Glyph::Back, size::ICON, colors.text))
+            .children(name)
+            .on_click(press("Esc"));
+        let around = div().flex().flex_none().pl(px(12.));
+        match layout {
+            // What follows stays where it is without the button.
+            Layout::Wide => around.w(px(size::RAIL_W + 4.) - gpui_kit::px(size::TRAFFIC_LIGHTS_W)),
+            _ => around.mr(px(-8.)),
+        }
+        .child(button)
     }
 
     fn render_split_tabs(&self, look: Look, cx: &mut Context<Self>) -> Div {
@@ -1620,7 +1633,11 @@ impl Mail {
         let hints: Vec<AnyElement> = if let Some(hints) = self.overlay_hints(cx) {
             let hints = hints.iter();
             hints
-                .map(|&hint| self.render_press(hint, look, cx).into_any_element())
+                .map(|&(key, name)| {
+                    // These have no command.
+                    let hint = hint_box(key, key, name, look);
+                    hint.on_click(press(key)).into_any_element()
+                })
                 .collect()
         } else {
             let mut hints = self.hints(cx);

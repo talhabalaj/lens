@@ -181,6 +181,7 @@ pub enum Glyph {
     Offline,
     Lock,
     Download,
+    Back,
 }
 
 pub fn glyph(glyph: Glyph, side: f32, color: Hsla) -> Svg {
@@ -211,6 +212,7 @@ pub fn glyph(glyph: Glyph, side: f32, color: Hsla) -> Svg {
         ),
         Glyph::Lock => drawing!("none", "M4 7.5h8v5.5H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"),
         Glyph::Download => drawing!("none", "M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.5h10"),
+        Glyph::Back => drawing!("none", "M13 8H3.5M7.5 3.8L3.3 8l4.2 4.2"),
     };
     svg()
         .data(data.as_bytes())
