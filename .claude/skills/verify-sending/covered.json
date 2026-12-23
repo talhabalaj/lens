@@ -1,6 +1,6 @@
 {
-  "sync_commit": "3d2a75fb2ee7b0cb6ea14d4319c0440cd0f5e644",
-  "sync_has_uncommitted_changes": true,
+  "sync_commit": "977722cfbfef83e32a01be1155312bf614699c9b",
+  "sync_has_uncommitted_changes": false,
   "functions": {
     "mail-core/src/writing/outbox.rs": {
       "Store::send_draft": "UserSends",
