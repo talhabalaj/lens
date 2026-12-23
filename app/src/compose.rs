@@ -1260,7 +1260,7 @@ impl Mail {
         }
         let who = div()
             .flex_none()
-            .w(px(184.))
+            .w(px(size::COLUMN_W))
             .pl(px(24.))
             .pr(px(16.))
             .child(div().set(text::SENDER).child(compose.title()))

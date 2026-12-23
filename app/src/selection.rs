@@ -205,41 +205,50 @@ impl Mail {
         true
     }
 
-    /// Before the sender: whether it is selected, or whether it is unread. `left` and `top` are
-    /// where the dot goes, and the sender begins 20 (16 if not wide) after the dot does.
+    /// Before the sender: whether it is unread, or a box to select it. Both have their place in every
+    /// row, so nothing moves when one takes the place of the other.
     pub fn render_mark(
         &self,
         row: usize,
         message: &Message,
-        (left, top): (f32, f32),
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let colors = look.colors;
         let selecting = self.acts_on_selection();
         let hovered = self.hovered == Some(row) && !self.reading && !self.types_search();
+        // In the middle of the first line of text.
+        let middle = match look.layout {
+            Layout::Narrow => 19.,
+            _ => size::ROW_H / 2.,
+        };
         if !selecting && !(hovered && self.can_act()) {
+            let half = size::UNREAD_DOT / 2.;
             let dot = unread_dot(message, &colors)?;
-            return Some(dot.left(px(left)).top(px(top)).into_any_element());
+            let dot = dot.left(px(size::BOX_LEFT + 8. - half));
+            return Some(dot.top(px(middle - half)).into_any_element());
         }
         let selected = selecting && self.selection.has(&message.key);
         let border = if selected { colors.gold } else { colors.border };
-        // With 10 between the box and the sender. There is less room until the senders move over for a
-        // selection.
-        let left = if selecting { left } else { left - 6. };
-        // Easier to hit than the box alone, because next to it a click opens the message.
-        let around = left.clamp(0., 8.);
+        let id = SharedString::from(format!("select-{row}"));
+        // All of the room before the sender, because next to it a click opens the message.
         Some(
             div()
                 .id(("select", row))
+                .group(id.clone())
                 .absolute()
-                .left(px(left - around))
-                .top(px(top - 16.))
-                .pl(px(around))
-                .pr(px(4.))
-                .py(px(12.))
+                .left_0()
+                .top_0()
+                .w(px(size::SENDER_LEFT - 4.))
+                .h(px(middle * 2.))
+                .pl(px(size::BOX_LEFT))
+                .flex()
+                .items_center()
                 .cursor_pointer()
-                .child(checkbox(selected, border, &colors))
+                .child(
+                    checkbox(selected, border, &colors)
+                        .group_hover(id, move |style| style.border_color(colors.gold)),
+                )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     if !event.modifiers().shift || !this.select_by_click(row, event.modifiers(), cx)
@@ -249,11 +258,6 @@ impl Mail {
                 }))
                 .into_any_element(),
         )
-    }
-
-    /// How far the senders move over, to have room for the boxes.
-    pub fn indent(&self) -> f32 {
-        if self.acts_on_selection() { 10. } else { 0. }
     }
 
     /// The row below the list while something is selected: how many, and from whom.
@@ -274,7 +278,7 @@ impl Mail {
             div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(8.))
+                .pl(px(size::BOX_LEFT))
                 .pr(layout.margin())
                 .flex()
                 .items_center()

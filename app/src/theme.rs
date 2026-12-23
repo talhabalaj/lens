@@ -156,6 +156,11 @@ impl Look {
         };
         Self { layout, ..self }
     }
+
+    pub fn on_well(self) -> Self {
+        let colors = self.colors.on_well();
+        Self { colors, ..self }
+    }
 }
 
 pub trait Typeset: Styled + Sized {

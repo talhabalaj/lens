@@ -6,7 +6,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub ground: u32,
-    /// Behind an open message. Not in the handoff; asked for later.
+    /// Behind an open message, and the bars at the top and bottom. Not in the handoff; asked for later.
     pub well: u32,
     pub raised: u32,
     pub hover: u32,
@@ -86,8 +86,14 @@ pub mod size {
     pub const BUTTON_H_TITLE_BAR: f32 = 28.0;
     pub const EDITOR_FOOTER_H: f32 = 58.0;
     pub const RAIL_W: f32 = 184.0;
-    pub const SENDER_W_768: f32 = 172.0;
-    pub const TIME_W_768: f32 = 44.0;
+    /// Where the box and the unread dot of a row are, with room on both sides, also from the gold mark.
+    pub const BOX_LEFT: f32 = 14.0;
+    /// Where the sender begins, after them.
+    pub const SENDER_LEFT: f32 = 40.0;
+    pub const SENDER_W: f32 = 188.0;
+    /// Where the second column begins, as wide as the senders and the gap after them.
+    pub const COLUMN_W: f32 = 200.0;
+    pub const TIME_W: f32 = 44.0;
     pub const MESSAGE_MAX_W: f32 = 640.0;
     pub const TRAFFIC_LIGHTS_W: f32 = 80.0;
     pub const RADIUS_BUTTON: f32 = 4.0;

@@ -395,7 +395,7 @@ impl Mail {
         };
         let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
         Some(match layout {
-            Layout::Wide | Layout::Medium => line.child(who(184., 24.)).child(content),
+            Layout::Wide | Layout::Medium => line.child(who(size::COLUMN_W, 24.)).child(content),
             Layout::Narrow => line.pl(px(24.)).child(content),
         })
     }

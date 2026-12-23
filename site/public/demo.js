@@ -1,5 +1,5 @@
-// A small replica of the app window: the mail moves through a fixed line. It plays by itself
-// until the visitor takes over. The mail is the app's own sample mail.
+// A small replica of the app window: a list, the message that is open, and the keys that work at the
+// bottom right. It plays by itself until the visitor takes over. The mail is the app's own sample mail.
 
 const mail = (from, subject, snippet, time, body, extra = {}) => ({ from, subject, snippet, time, body, ...extra });
 
@@ -40,21 +40,18 @@ export function startDemo(root, says) {
   at[0] = 2;
   let split = 0, open = false, unfolded = false, mine = false;
 
-  const above = el('div', 'd-rows d-above'), line = el('div', 'd-line'), below = el('div', 'd-rows d-below');
-  const reader = el('div', 'd-reader'), tabs = el('div', 'd-tabs'), rail = el('div', 'd-rail');
-  const lights = el('div', 'd-lights', el('i'), el('i'), el('i'));
-  const bar = el('div', 'd-bar', lights, tabs, el('span', 'd-name', 'Lens'));
-  const keys = el('div', 'd-keybar');
-  root.append(bar, el('div', 'd-window', above), line, el('div', 'd-under', rail, below, reader), keys);
+  const rail = el('div', 'd-rail'), rows = el('div', 'd-rows'), head = el('div', 'd-head'), reader = el('div', 'd-reader');
+  const lights = el('div', 'd-lights', el('i'), el('i'), el('i')), tabs = el('div', 'd-tabs'), keys = el('div', 'd-keybar');
+  root.append(el('div', 'd-bar', lights, tabs, el('span', 'd-name', 'Lens')), el('div', 'd-main', rail, el('div', 'd-pane', rows, head, reader)), keys);
 
   const list = () => splits[split].mail;
   const unread = ix => splits[ix].mail.filter(message => message.unread).length;
 
   const row = ix => {
     const message = list()[ix];
-    const node = el('div', `d-row${message.unread ? ' new' : ''}`,
+    const node = el('div', `d-row${message.unread ? ' new' : ''}${ix === at[split] ? ' on' : ''}`,
       el('b', '', message.from), el('span', 'd-text', el('strong', '', message.subject), ' ', message.snippet), el('time', '', message.time));
-    node.addEventListener('click', () => { take(); go(ix); });
+    node.addEventListener('click', () => { take(); go(ix); show(); });
     return node;
   };
 
@@ -66,8 +63,8 @@ export function startDemo(root, says) {
     return node;
   };
   const hints = () => open
-    ? [key('Esc', 'Back', close), key('J', 'Next', () => go(at[split] + 1)), key('K', 'Previous', () => go(at[split] - 1)), ...(list()[at[split]].earlier ? [key('O', 'All', unfold)] : [])]
-    : [key('Enter', 'Open', show), key('J', 'Next', () => go(at[split] + 1)), key('K', 'Previous', () => go(at[split] - 1)), key('→', 'Group', () => turn(1))];
+    ? [key('Esc', 'Back', close), ...(list()[at[split]].earlier ? [key('O', 'All', unfold)] : []), key('K', 'Previous', () => go(at[split] - 1)), key('J', 'Next', () => go(at[split] + 1))]
+    : [key('Enter', 'Open', show), key('K', 'Previous', () => go(at[split] - 1)), key('J', 'Next', () => go(at[split] + 1)), key('→', 'Group', () => turn(1))];
 
   const splitButton = ix => {
     const count = unread(ix);
@@ -79,19 +76,13 @@ export function startDemo(root, says) {
   };
 
   function render() {
-    const ix = at[split], message = list()[ix], count = unread(split);
-    const rows = [ix - 2, ix - 1].map(other => other >= 0 ? row(other) : el('div', 'd-row'));
-    above.replaceChildren(...rows);
-    below.replaceChildren(...list().slice(ix + 1).map((_, offset) => row(ix + 1 + offset)));
+    const message = list()[at[split]];
+    rows.replaceChildren(...list().map((_, ix) => row(ix)));
     const people = message.earlier ? `and you, ${message.earlier.length + 1} messages` : '';
-    line.replaceChildren(
-      el('div', 'd-split', el('strong', '', splits[split].name), el('span', '', count ? `${count} unread` : 'All read')),
-      el('div', 'd-from', el('strong', '', message.from), el('span', 'd-people', people), el('time', '', message.time)),
-      el('div', 'd-subject', el('strong', '', message.subject), el('p', '', message.snippet)),
-      el('div', 'd-hints', ...hints()));
+    head.replaceChildren(el('strong', '', message.subject), el('p', '', el('b', '', message.from), el('span', '', people), el('time', '', message.time)));
     keys.replaceChildren(...hints());
-    tabs.replaceChildren(...splits.map((_, other) => splitButton(other)));
-    rail.replaceChildren(...splits.map((_, other) => other).filter(other => other !== split).map(splitButton));
+    tabs.replaceChildren(...splits.map((_, ix) => splitButton(ix)));
+    rail.replaceChildren(...splits.map((_, ix) => splitButton(ix)));
     root.classList.toggle('open', open);
     if (open) {
       const parts = (message.earlier || []).map(([from, text, day]) => {
@@ -103,6 +94,10 @@ export function startDemo(root, says) {
       reader.replaceChildren(...parts, el('article', 'd-letter', el('header', '', el('b', '', message.from), el('span', '', 'to you'), el('time', '', message.time)), ...message.body.map(text => el('p', '', text))));
     } else {
       reader.replaceChildren();
+      // Only the list may move, not the page of the visitor.
+      const { offsetTop: top, offsetHeight: height } = rows.children[at[split]];
+      if (top < rows.scrollTop) rows.scrollTop = top;
+      if (top + height > rows.scrollTop + rows.clientHeight) rows.scrollTop = top + height - rows.clientHeight;
     }
   }
 
@@ -119,9 +114,7 @@ export function startDemo(root, says) {
     if (open) list()[ix].unread = false;
     render();
     const way = ix > from ? 1 : -1;
-    const height = below.firstElementChild?.offsetHeight || 40;
-    for (const rows of open ? [above, reader] : [above, below]) slide(rows, [{ transform: `translateY(${way * height}px)` }, { transform: 'none' }], 200);
-    for (const part of [line.children[1], line.children[2]]) slide(part, [{ transform: `translateY(${way * 28}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], 200);
+    if (open) for (const part of [head, reader]) slide(part, [{ transform: `translateY(${way * 10}px)`, opacity: 0.4 }, { transform: 'none', opacity: 1 }], 160);
     tell();
   }
   function show() {
@@ -129,14 +122,13 @@ export function startDemo(root, says) {
     open = true;
     list()[at[split]].unread = false;
     render();
-    slide(reader, [{ transform: 'translateY(24px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 260);
+    for (const part of [head, reader]) slide(part, [{ transform: 'translateY(10px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 180);
     tell();
   }
   function close() {
     if (!open) return;
     open = unfolded = false;
     render();
-    slide(below, [{ transform: 'translateY(24px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 200);
   }
   function unfold() {
     unfolded = !unfolded;

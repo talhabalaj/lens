@@ -834,8 +834,8 @@ impl Mail {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(184.))
-                        .pl(px(24.))
+                        .w(px(size::COLUMN_W))
+                        .pl(px(size::SENDER_LEFT))
                         .pr(px(12.))
                         .child(div().set(text::SENDER).child("Search"))
                         .child(muted(self.found())),
@@ -850,7 +850,7 @@ impl Mail {
                 ),
             Layout::Narrow => line
                 .flex_col()
-                .pl(px(24.))
+                .pl(px(size::SENDER_LEFT))
                 .child(
                     div()
                         .flex()
@@ -901,7 +901,7 @@ fn render_help(look: Look, asks: bool) -> AnyElement {
     const ASKS: (&str, &str) = ("last week's invoices", "Or your own words, then Tab");
     let Look { colors, layout } = look;
     let (width, start) = match layout {
-        Layout::Wide | Layout::Medium => (184., 24.),
+        Layout::Wide | Layout::Medium => (size::COLUMN_W, 24.),
         Layout::Narrow => (156., 24.),
     };
     let row = |&(words, does): &(&'static str, &'static str), colors: &Colors| {

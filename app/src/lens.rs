@@ -376,6 +376,7 @@ impl Mail {
     // The title bar
 
     pub fn render_title_bar(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = look.on_well();
         let Look { colors, layout } = look;
         let scene = self.scene();
         let fresh = matches!(
@@ -399,8 +400,8 @@ impl Mail {
         TitleBar::new()
             .h(gpui_kit::px(size::TITLE_BAR_H))
             .flex_none()
-            .bg(colors.ground)
-            .border_color(colors.ground)
+            .bg(colors.well)
+            .border_color(colors.well)
             .pl(lights)
             .pr(layout.margin())
             .child(
@@ -699,7 +700,7 @@ impl Mail {
             let row = div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(24.))
+                .pl(px(size::SENDER_LEFT))
                 .pr(layout.margin())
                 .flex()
                 .items_center()
@@ -715,11 +716,11 @@ impl Mail {
                 div()
                     .flex_none()
                     .h(px(size::ROW_H))
-                    .pl(px(24.))
+                    .pl(px(size::BOX_LEFT))
                     .pr(layout.margin())
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .border_t_1()
                     .border_color(colors.line)
                     .text_color(colors.positive)
@@ -740,19 +741,19 @@ impl Mail {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
             .text_color(colors.positive)
             .child(glyph(Glyph::Check, size::ICON, colors.positive))
             .child(bold(summary.clone()));
         let sender_width = match layout {
             Layout::Narrow => px(0.),
-            _ => px(size::SENDER_W_768 - 12.),
+            _ => px(size::COLUMN_W - size::BOX_LEFT),
         };
         Some(
             div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(24.))
+                .pl(px(size::BOX_LEFT))
                 .pr(layout.margin())
                 .flex()
                 .items_center()
@@ -827,6 +828,13 @@ impl Mail {
                 }
                 cx.notify();
             }))
+            // After a key the row may still be under the mouse, which it does not enter again.
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.hovered != Some(row) {
+                    this.hovered = Some(row);
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if this.select_by_click(row, event.modifiers(), cx) {
                     return;
@@ -841,14 +849,13 @@ impl Mail {
                 MouseButton::Right,
                 cx.listener(move |this, _, window, cx| this.show_menu(row, window, cx)),
             );
-        let indent = self.indent();
         if layout == Layout::Narrow {
             return line
                 .pt(px(9.))
-                .pl(px(24. + indent))
+                .pl(px(size::SENDER_LEFT))
                 .border_b_1()
                 .border_color(colors.line)
-                .children(self.render_mark(row, message, (8., 16.), look, cx))
+                .children(self.render_mark(row, message, look, cx))
                 .child(
                     div()
                         .flex()
@@ -884,25 +891,44 @@ impl Mail {
                     this.act_on(row, command, window, cx);
                 }))
         };
-        let end = if hovered {
-            small(0.)
-                .mr(px(-9.))
+        // They lie over the end of the row, so that nothing in it moves when the mouse comes.
+        let behind = if current { colors.raised } else { colors.hover };
+        let actions = hovered.then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .flex()
+                .set(text::SMALL)
+                .pr(layout.margin() - px(9.))
+                .bg(behind)
+                // The words under them fade out, and are not cut in the middle of a letter.
+                .child(
+                    div()
+                        .absolute()
+                        .right_full()
+                        .w(px(32.))
+                        .h_full()
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(behind.opacity(0.), 0.),
+                            linear_color_stop(behind, 1.),
+                        )),
+                )
                 .child(action(self.done_name(), Command::Done))
                 .child(action("Star", Command::Star))
                 .child(action("Label", Command::Label))
                 .child(action("Trash", Command::Trash))
-        } else {
-            small(size::TIME_W_768).child(message.time.clone())
-        };
+        });
         line.flex()
             .items_center()
             .gap(px(12.))
-            .children(self.render_mark(row, message, (8., 16.), look, cx))
+            .children(self.render_mark(row, message, look, cx))
             .child(
                 div()
                     .flex_none()
-                    .w(px(size::SENDER_W_768))
-                    .pl(px(24. + indent))
+                    .w(px(size::SENDER_W))
+                    .pl(px(size::SENDER_LEFT))
                     .child(sender(message, &colors)),
             )
             .child(subject_run(message, &colors))
@@ -910,7 +936,8 @@ impl Mail {
             .children(labels(message, layout, &colors))
             .children(draft)
             .children(star)
-            .child(end)
+            .child(small(size::TIME_W).child(message.time.clone()))
+            .children(actions)
             .into_any_element()
     }
 
@@ -1252,7 +1279,7 @@ impl Mail {
             .child(
                 div()
                     .flex_none()
-                    .w(px(184.))
+                    .w(px(size::COLUMN_W))
                     .pl(px(24.))
                     .pr(px(12.))
                     .child(title)
@@ -1522,7 +1549,7 @@ impl Mail {
         ];
         let Look { colors, layout } = look;
         let (key_width, name_width, start) = match layout {
-            Layout::Wide | Layout::Medium => (184., 130., 24.),
+            Layout::Wide | Layout::Medium => (size::COLUMN_W, 130., 24.),
             Layout::Narrow => (90., 0., 24.),
         };
         div()
@@ -1566,6 +1593,7 @@ impl Mail {
     /// The bottom row: the keys that work here at its right end, and at the left where a link leads
     /// or what became of a file.
     pub fn render_foot(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let look = look.on_well();
         let Look { colors, layout } = look;
         let narrow = layout == Layout::Narrow;
         // The editor has buttons, and needs the room more.
@@ -1576,7 +1604,7 @@ impl Mail {
             .flex_none()
             .h(px(size::KEY_BAR_H))
             .overflow_hidden()
-            .bg(colors.ground)
+            .bg(colors.well)
             .border_t_1()
             .border_color(colors.line)
             .flex()
@@ -1674,7 +1702,13 @@ fn placeholder_row(at: usize, look: Look) -> AnyElement {
         _ => row
             .items_center()
             .pr(layout.margin())
-            .child(div().flex_none().w(px(184.)).pl(px(24.)).child(bar(short)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(size::COLUMN_W))
+                    .pl(px(24.))
+                    .child(bar(short)),
+            )
             .child(div().flex_1().child(bar(long))),
     }
     .into_any_element()

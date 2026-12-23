@@ -742,7 +742,7 @@ impl Mail {
         }
         let Look { colors, layout } = look;
         let (width, start) = match layout {
-            Layout::Wide | Layout::Medium => (184., 24.),
+            Layout::Wide | Layout::Medium => (size::COLUMN_W, 24.),
             Layout::Narrow => (72., 24.),
         };
         let here = self.elsewhere().map(name_of).unwrap_or("Inbox".into());

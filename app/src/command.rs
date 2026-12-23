@@ -686,7 +686,7 @@ impl Mail {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(184.))
+                        .w(px(size::COLUMN_W))
                         .pl(px(24.))
                         .pr(px(12.))
                         .child(div().set(text::SENDER).child(title))
@@ -793,7 +793,7 @@ impl Mail {
                 .items_center()
                 .pl(px(match (overlay.kind, layout) {
                     (Kind::Labels | Kind::Places, _) => 20.,
-                    (_, Layout::Wide | Layout::Medium) => 184.,
+                    (_, Layout::Wide | Layout::Medium) => size::COLUMN_W,
                     (_, Layout::Narrow) => 24.,
                 }))
                 .text_color(colors.muted)
@@ -950,7 +950,7 @@ fn command_row(
     row.child(
         div()
             .flex_none()
-            .w(px(184.))
+            .w(px(size::COLUMN_W))
             .pl(px(24.))
             .text_color(colors.muted)
             .when(first, |this| this.child(entry.group)),
