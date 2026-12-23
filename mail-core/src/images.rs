@@ -171,7 +171,7 @@ impl Resolver for Outside {
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let found = DefaultResolver::default().resolve(uri, config, timeout)?;
         let mut allowed = self.empty();
-        for address in found.iter() {
+        for address in &found {
             if self.anywhere || is_outside(address.ip()) {
                 allowed.push(*address);
             }
@@ -283,7 +283,7 @@ mod tests {
     fn get(images: &Images, url: &str) -> Option<Vec<u8>> {
         let (send, answer) = channel();
         images.get(url.into(), move |image| {
-            send.send(image.map(|image| image.bytes)).unwrap()
+            send.send(image.map(|image| image.bytes)).unwrap();
         });
         answer.recv_timeout(Duration::from_secs(10)).unwrap()
     }

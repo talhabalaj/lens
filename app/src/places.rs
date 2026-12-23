@@ -259,7 +259,7 @@ impl Mail {
             }
             Command::Back if self.elsewhere().is_some() && !self.reading => self.go_to_inbox(cx),
             _ if command.changes_mail() && !self.can_act() => {
-                self.refuse("Enter opens a draft, to change it or throw it away", cx)
+                self.refuse("Enter opens a draft, to change it or throw it away", cx);
             }
             _ => return false,
         }
@@ -389,7 +389,7 @@ impl Mail {
 
     /// Reads the inbox and the place from the disk again, without holding up the window.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
-        self.read(true, cx)
+        self.read(true, cx);
     }
 
     /// A large inbox takes a while, and does not change when only the place needs more.
@@ -546,7 +546,7 @@ impl Mail {
             Some(Older::Failed(_)) if moved => {
                 let asked = self.lists.asked;
                 if asked.is_none_or(|asked| asked.elapsed() > ASK_AGAIN) {
-                    self.ask_for(place, false)
+                    self.ask_for(place, false);
                 }
             }
             _ => {}
@@ -745,7 +745,7 @@ impl Mail {
             Layout::Wide | Layout::Medium => (size::COLUMN_W, 24.),
             Layout::Narrow => (72., 24.),
         };
-        let here = self.elsewhere().map(name_of).unwrap_or("Inbox".into());
+        let here = self.elsewhere().map_or("Inbox".into(), name_of);
         let rows = GOALS.iter().map(|&(key, _, name, goal)| {
             div()
                 .id(name)
@@ -762,7 +762,7 @@ impl Mail {
                         .text_color(colors.gold),
                 )
                 .child(name)
-                .when(*name == *here && !self.search.is_some(), |this| {
+                .when(*name == *here && self.search.is_none(), |this| {
                     this.child(
                         div()
                             .pl(px(12.))

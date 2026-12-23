@@ -24,7 +24,7 @@ pub fn listen(
     cx.spawn(async move |cx| {
         while let Ok(urls) = addresses.recv().await {
             let _ = window.update(cx, |_, window, cx| {
-                mail.update(cx, |mail, cx| mail.open_addresses(&urls, window, cx))
+                mail.update(cx, |mail, cx| mail.open_addresses(&urls, window, cx));
             });
         }
     })

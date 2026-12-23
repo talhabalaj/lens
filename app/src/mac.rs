@@ -214,6 +214,7 @@ pub fn watch_input(heard: impl Fn(Option<Pointer>) + 'static) {
         )
     };
     // It stays for as long as the app runs.
+    #[expect(clippy::mem_forget, reason = "dropping it would end it")]
     std::mem::forget(monitor);
 }
 
@@ -237,6 +238,7 @@ fn place_in_page(event: &objc2_app_kit::NSEvent) -> Option<(f32, f32)> {
     let bounds = view.bounds();
     let inside = at.x >= 0. && at.y >= 0. && at.x < bounds.size.width && at.y < bounds.size.height;
     // WebKit's view counts from the top, like pages do.
+    #[expect(clippy::cast_possible_truncation, reason = "a place in a window fits")]
     (inside && view.isFlipped()).then_some((at.x as f32, at.y as f32))
 }
 

@@ -283,7 +283,7 @@ impl Mail {
                 }
                 match result {
                     Ok(path) if matches!(act, Act::Save | Act::SaveIn) => {
-                        mail.tell(saved(&path), cx)
+                        mail.tell(saved(&path), cx);
                     }
                     // Nobody expects a window about a message that they already left.
                     Ok(path) if !is_here => {
@@ -549,7 +549,7 @@ impl Mail {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .when(narrow, |this| this.flex_col())
+                    .when(narrow, Styled::flex_col)
                     .when(!narrow, |this| this.items_center().gap(px(16.)))
                     .child(div().min_w_0().truncate().child(file.name.clone()))
                     .child(about),
@@ -619,7 +619,7 @@ impl Mail {
 }
 
 fn saved(path: &Path) -> String {
-    let folder = path.parent().map(files::name_of).unwrap_or_default();
+    let folder = path.parent().map_or_default(files::name_of);
     format!("Saved {} in {folder}", files::name_of(path))
 }
 

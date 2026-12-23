@@ -15,7 +15,7 @@ use std::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mail_core::{Act, Helper, Leash, Matches, Query, Store, Summary};
+use mail_core::{Act, Helper, Hold as _, Leash, Matches, Query, Store, Summary};
 
 use crate::{
     Change, Mail,
@@ -57,7 +57,7 @@ impl Finder {
         &self,
         ask: impl FnOnce(&Store) -> mail_core::Result<T>,
     ) -> mail_core::Result<T> {
-        let mut store = self.store.lock().unwrap();
+        let mut store = self.store.hold();
         if store.is_none() {
             *store = Some((self.open)()?);
         }
@@ -166,7 +166,7 @@ impl Mail {
             Command::Open if self.types_search() => self.open_first_result(cx),
             Command::Down | Command::Next if self.types_search() => self.enter_results(cx),
             Command::Back if self.search.is_some() && !self.reading && !self.is_going() => {
-                self.leave_search(cx)
+                self.leave_search(cx);
             }
             _ => return false,
         }

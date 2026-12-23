@@ -104,7 +104,7 @@ impl Mail {
                 name,
                 control,
                 about: about.to_owned().into(),
-            })
+            });
         };
         let look = "Look";
         add(
@@ -489,7 +489,7 @@ impl Mail {
         }
         self.close_overlay(window, cx);
         // The question was asked here, with the same warning.
-        self.sign_out_asked = Some(std::time::Instant::now());
+        self.sign_out_asked = Some(Instant::now());
         self.run(Command::SignOut, window, cx);
     }
 
@@ -505,7 +505,7 @@ impl Mail {
         let answer = cx.register_url_scheme("mailto");
         cx.spawn(async move |mail, cx| {
             let _ = answer.await;
-            let _ = mail.update(cx, |mail, cx| mail.look_for_mail_app(cx));
+            let _ = mail.update(cx, Mail::look_for_mail_app);
         })
         .detach();
     }
@@ -543,7 +543,7 @@ impl Mail {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.highlight_setting(at);
-                    this.set_value(item, ix, window, cx)
+                    this.set_value(item, ix, window, cx);
                 }))
         };
         let controls = match &row.control {

@@ -1,9 +1,11 @@
 //! A few threads for downloads that somebody is waiting for.
 
 use std::{
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::Duration,
 };
+
+use crate::Hold as _;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -31,19 +33,19 @@ impl Pool {
     }
 
     pub fn run(&self, job: impl FnOnce() + Send + 'static) {
-        self.0.jobs.lock().unwrap().push(Box::new(job));
+        self.0.jobs.hold().push(Box::new(job));
         self.0.added.notify_one();
     }
 }
 
 fn work(waiting: &Weak<Waiting>) {
     while let Some(waiting) = waiting.upgrade() {
-        let jobs = waiting.jobs.lock().unwrap();
+        let jobs = waiting.jobs.hold();
         // Looks up now and then to see whether the app still wants anything.
         let (mut jobs, _) = waiting
             .added
             .wait_timeout_while(jobs, Duration::from_secs(5), |jobs| jobs.is_empty())
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         let next = jobs.pop();
         drop(jobs);
         drop(waiting);

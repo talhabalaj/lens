@@ -110,7 +110,7 @@ impl Mail {
             let chosen = mac::menu(&entries).and_then(|at| items.get(at)?.as_ref());
             if let Some(&(command, ..)) = chosen {
                 let _ = mail.update_in(cx, |mail, window, cx| {
-                    mail.run_from_menu(&key, command, window, cx)
+                    mail.run_from_menu(&key, command, window, cx);
                 });
             }
         })

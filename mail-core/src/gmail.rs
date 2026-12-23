@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use ureq::Agent;
 
 use crate::{
-    Error, Result,
+    Error, Hold as _, Result,
     changes::{Delivery, FEW, Target},
     compose::{self, Draft, DraftFile, Headers, Kind, Sender},
     message::{Content, Message, Resource, Source, decode, sources},
@@ -310,7 +310,7 @@ impl Gmail {
 
     fn access_token(&self) -> Result<String> {
         // Held during the request, so that parallel downloads refresh only once.
-        let mut access = self.access.lock().unwrap();
+        let mut access = self.access.hold();
         if let Some(access) = access
             .as_ref()
             .filter(|access| access.until > Instant::now())
@@ -344,7 +344,7 @@ impl Gmail {
             let error = match request() {
                 Err(Error::Gmail { status: 401, .. }) if !refreshed => {
                     refreshed = true;
-                    *self.access.lock().unwrap() = None;
+                    *self.access.hold() = None;
                     continue;
                 }
                 Err(error) => error,
@@ -439,7 +439,7 @@ impl Gmail {
         body += &format!("--{BOUNDARY}--\r\n");
         let token = self.access_token()?;
         let cost = quota::cost(&format!("{kind}/id"), query);
-        self.meter.note(cost * ids.len() as u32);
+        self.meter.note(quota::units(cost, ids.len()));
         let response = self
             .agent
             .post(&self.endpoints.batch)
@@ -681,7 +681,7 @@ impl Gmail {
     fn once<T>(&self, mut request: impl FnMut(&str) -> Result<T>) -> Result<T> {
         match request(&self.access_token()?) {
             Err(Error::Gmail { status: 401, .. }) => {
-                *self.access.lock().unwrap() = None;
+                *self.access.hold() = None;
                 request(&self.access_token()?)
             }
             result => result,

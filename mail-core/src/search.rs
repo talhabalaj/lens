@@ -4,6 +4,11 @@
 //! its own brings the index up to date from there. The index has no copy of the text, and none of
 //! FTS5's own for prefixes: that would more than double its size to speed up one-letter searches.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use std::{
     ops::Range,
     path::Path,
@@ -301,7 +306,7 @@ impl Parser<'_> {
             '-' => {
                 self.at += 1;
                 // On its own it is only a dash.
-                if self.peek().is_none_or(|next| next.is_whitespace()) || depth > DEEPEST {
+                if self.peek().is_none_or(char::is_whitespace) || depth > DEEPEST {
                     return None;
                 }
                 if matches!(self.peek(), Some(')' | '}')) {
@@ -771,7 +776,7 @@ impl Store {
         let count: i64 = self
             .db
             .query_row("SELECT count(*) FROM search_queue", [], |row| row.get(0))?;
-        Ok(count as usize)
+        Ok(usize::try_from(count).unwrap_or_default())
     }
 
     /// Brings the index up to date for about this long. Tells how many messages are left.
@@ -1081,9 +1086,13 @@ fn ask_gmail(gmail: &Gmail, store: &mut Store, query: &str) -> Result<Matches> {
         }
         threads.push(thread_id);
     }
-    save_found(gmail, store, &account, &gmail.summaries(&missing)?, &|| {
-        true
-    })?;
+    save_found(
+        gmail,
+        store,
+        account.as_deref(),
+        &gmail.summaries(&missing)?,
+        &|| true,
+    )?;
     Ok(Matches { threads, more })
 }
 
@@ -1094,7 +1103,7 @@ fn get_thread(gmail: &Gmail, store: &mut Store, id: &str) -> Result<()> {
         let messages = gmail.threads(&[id.into()])?;
         // Otherwise this may be from before the change, and nothing protects it here any more.
         let is_fresh = || gmail.changes_sent() == changes;
-        if save_found(gmail, store, &account, &messages, &is_fresh)? {
+        if save_found(gmail, store, account.as_deref(), &messages, &is_fresh)? {
             break;
         }
     }
@@ -1108,13 +1117,13 @@ fn get_thread(gmail: &Gmail, store: &mut Store, id: &str) -> Result<()> {
 fn save_found(
     gmail: &Gmail,
     store: &mut Store,
-    account: &Option<String>,
+    account: Option<&str>,
     messages: &[Message],
     is_fresh: &dyn Fn() -> bool,
 ) -> Result<bool> {
     let labels: Vec<_> = messages.iter().flat_map(|it| it.labels.clone()).collect();
     sync::learn_labels(gmail, store, &labels)?;
-    store.save_found(messages, account.as_deref(), is_fresh)
+    store.save_found(messages, account, is_fresh)
 }
 
 /// Answers whoever searches, until they are gone. `pause` is how long to leave Gmail alone when
@@ -1558,7 +1567,7 @@ mod tests {
             address: "bo@x.example".into(),
             subject: "Zebra".into(),
             snippet: String::new(),
-            labels: labels.iter().map(|label| label.to_string()).collect(),
+            labels: labels.iter().map(ToString::to_string).collect(),
             ..Message::default()
         };
         let before = shown(&store);
@@ -1651,5 +1660,14 @@ mod tests {
         assert_eq!(version, 12);
         drop(Store::open(&path).unwrap());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            text_of(text);
+            after_element(text, "style");
+            Query::new(text);
+        });
     }
 }

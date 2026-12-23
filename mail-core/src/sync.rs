@@ -243,7 +243,7 @@ pub fn complete_threads(gmail: &Gmail, store: &mut Store, limit: usize) -> Resul
     if ids.is_empty() {
         return Ok(None);
     }
-    let units = ids.len() as u32 * 40;
+    let units = quota::units(40, ids.len());
     let minute = gmail.meter.minute();
     gmail.meter.make_room(units, quota::BACKGROUND, minute);
     let changes = gmail.changes_sent();

@@ -6,6 +6,9 @@ mod compose;
 mod email_view;
 mod files;
 mod fixtures;
+#[cfg(test)]
+#[path = "../../mail-core/src/hostile.rs"]
+mod hostile;
 mod keys;
 mod lens;
 mod links;
@@ -26,7 +29,7 @@ mod selftest;
 mod settings;
 mod settings_view;
 mod theme;
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the whole scale, also the steps nobody uses yet")]
 mod tokens;
 mod unsubscribe;
 
@@ -396,7 +399,7 @@ impl Mail {
             while let Ok(answer) = answers.recv().await {
                 if mail
                     .update_in(cx, |mail, window, cx| {
-                        mail.receive_selected(&answer, window, cx)
+                        mail.receive_selected(&answer, window, cx);
                     })
                     .is_err()
                 {
@@ -805,6 +808,11 @@ impl Mail {
             _ => colors.paper,
         }
         .to_rgb();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "colors go from 0 to 1"
+        )]
         let byte = |value: f32| (value * 255.).round() as u8;
         let _ = self.webview.read(cx).raw().set_background_color((
             byte(color.r),
@@ -1102,11 +1110,11 @@ impl Mail {
             .iter()
             .position(|&message| message == ix)
             .unwrap_or(0);
-        if !same_split {
+        if same_split {
+            self.move_to(row, cx);
+        } else {
             self.motion = None;
             self.select(row, cx);
-        } else {
-            self.move_to(row, cx);
         }
     }
 
@@ -1138,7 +1146,7 @@ impl Mail {
             | Command::SelectAll
             | Command::SelectSender => {}
             Command::Open if self.messages.is_empty() && self.mailbox.signed_out() => {
-                self.mailbox.sign_in()
+                self.mailbox.sign_in();
             }
             Command::Open if self.first_sync => self.select(0, cx),
             Command::Open if self.reading => self.in_page(email_view::TOGGLE_PART, cx),
@@ -1160,7 +1168,7 @@ impl Mail {
             Command::PreviousSplit => self.step_split(self.mailbox.splits().len() - 1, cx),
             Command::SignIn => {
                 if self.mailbox.signed_out() {
-                    self.mailbox.sign_in()
+                    self.mailbox.sign_in();
                 }
             }
             Command::SignOut if self.holds_back_sign_out() => {
@@ -1175,7 +1183,7 @@ impl Mail {
                 self.slip = None;
                 self.files.sign_out();
                 self.brief = None;
-                self.mailbox.sign_out()
+                self.mailbox.sign_out();
             }
             Command::Sync => self.mailbox.sync(),
             Command::Notifications => cx.open_url(&mac::notification_settings()),
@@ -1224,7 +1232,7 @@ impl Mail {
                 return;
             }
         }
-        self.run(command, window, cx)
+        self.run(command, window, cx);
     }
 
     /// Changes that Gmail has not heard of go with the mail, so the first try only says so.
@@ -1272,7 +1280,7 @@ impl Mail {
         } else if self.overlay.is_none() && !self.is_writing() {
             let list = &self.list.0.borrow().base_handle;
             let at = list.offset();
-            let y = (at.y + by).clamp(-list.max_offset().y, gpui_kit::px(0.));
+            let y = (at.y + by).clamp(-list.max_offset().y, px(0.));
             list.set_offset(point(at.x, y));
             cx.notify();
         }
@@ -1344,13 +1352,13 @@ impl Render for Mail {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| {
                 if this.files.is_asking() {
-                    this.answer(event, window, cx)
+                    this.answer(event, window, cx);
                 } else if this.unsubscribing.is_asking() {
-                    this.answer_unsubscribe(event, cx)
+                    this.answer_unsubscribe(event, cx);
                 } else if this.is_going() {
-                    this.go_by_key(event, window, cx)
+                    this.go_by_key(event, window, cx);
                 } else {
-                    this.type_letter(event, cx)
+                    this.type_letter(event, cx);
                 }
             }))
             .on_action::<SelectNext>(command!(Command::Next))
@@ -1372,25 +1380,21 @@ impl Render for Mail {
                     true => Command::ScrollDown,
                     false => Command::Select,
                 };
-                this.press(command, window, cx)
+                this.press(command, window, cx);
             }))
             .on_action::<Unfold>(command!(Command::Unfold))
             .on_action::<ShowImages>(command!(Command::Images))
             .on_action::<AlwaysImages>(command!(Command::AlwaysImages))
             .on_action::<LetterLinks>(command!(Command::Links))
             .on_action::<ShowFiles>(command!(Command::Files))
-            .on_action::<OpenFile>(
-                cx.listener(|this, _, window, cx| {
-                    this.act_on_highlighted(FileAct::Open, window, cx)
-                }),
-            )
-            .on_action::<SaveFile>(
-                cx.listener(|this, _, window, cx| {
-                    this.act_on_highlighted(FileAct::Save, window, cx)
-                }),
-            )
+            .on_action::<OpenFile>(cx.listener(|this, _, window, cx| {
+                this.act_on_highlighted(FileAct::Open, window, cx);
+            }))
+            .on_action::<SaveFile>(cx.listener(|this, _, window, cx| {
+                this.act_on_highlighted(FileAct::Save, window, cx);
+            }))
             .on_action::<SaveFileIn>(cx.listener(|this, _, window, cx| {
-                this.act_on_highlighted(FileAct::SaveIn, window, cx)
+                this.act_on_highlighted(FileAct::SaveIn, window, cx);
             }))
             .on_action::<NextSplit>(command!(Command::NextSplit))
             .on_action::<PreviousSplit>(command!(Command::PreviousSplit))
@@ -1481,9 +1485,9 @@ impl Render for Mail {
 fn main() {
     let (opened, addresses) = async_channel::unbounded();
     mailto::application(opened)
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::Assets)
         .run(|cx| {
-            gpui_kit::init(cx);
+            init(cx);
             log::start();
             settings::start(cx);
             theme::set_scale(cx);
@@ -1633,7 +1637,7 @@ fn main() {
                 }),
                 ..TitleBar::window_options()
             };
-            let opening = gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = open_window(options, cx, |window, cx| {
                 // Without a window there would be nobody to notice new mail.
                 if cfg!(target_os = "macos") {
                     window.on_window_should_close(cx, |_, cx| {
@@ -1650,7 +1654,7 @@ fn main() {
                     notify::answer_clicks(clicks, window, mail.clone(), cx);
                     mailto::listen(addresses, window, mail.clone(), cx);
                     selftest::start_if_requested(window, mail, cx);
-                })
+                });
             })
             .detach();
         });

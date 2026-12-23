@@ -618,7 +618,7 @@ impl Store {
                     .db
                     .prepare_cached("SELECT count(*) FROM messages WHERE thread_id = ?1")?
                     .query_row([&row.thread], |row| row.get(0))?;
-                sizes.insert(&row.thread, size as usize);
+                sizes.insert(&row.thread, usize::try_from(size).unwrap_or_default());
             }
         }
         // A conversation that got a message since is changed message by message: the user has not

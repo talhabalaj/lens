@@ -448,7 +448,7 @@ impl Mail {
             }
             None => {}
             Some(Status::SignedOut { .. } | Status::WaitingForBrowser) => {
-                add("App", "Sign in with Google", "⌘I", Command::SignIn)
+                add("App", "Sign in with Google", "⌘I", Command::SignIn);
             }
             Some(_) => {
                 add("App", "Refresh mail", "⌘R", Command::Sync);
@@ -559,7 +559,7 @@ impl Mail {
         match choice {
             Choice::Run(command) => {
                 self.close_overlay(window, cx);
-                self.run(command, window, cx)
+                self.run(command, window, cx);
             }
             Choice::Nothing => {}
             Choice::Setting(item) => self.next_value(item, true, window, cx),
@@ -567,7 +567,7 @@ impl Mail {
             Choice::Fact(ix) => self.use_fact(ix, cx),
             Choice::ShowLabel(name) => {
                 self.close_overlay(window, cx);
-                self.go_to(Place::Label(name.to_string()), cx)
+                self.go_to(Place::Label(name.to_string()), cx);
             }
             // The conversation left while the labels were open, such as archived elsewhere.
             _ if overlay.for_selection != self.acts_on_selection()
@@ -575,7 +575,7 @@ impl Mail {
                     && overlay.conversation
                         != self.current().map(|ix| self.messages[ix].key.clone()) =>
             {
-                self.close_overlay(window, cx)
+                self.close_overlay(window, cx);
             }
             // Stays open, for messages that need more than one.
             Choice::ToggleLabel(name) => {
@@ -602,10 +602,10 @@ impl Mail {
 
     fn set_label(&mut self, name: SharedString, on: bool, cx: &mut Context<Self>) {
         // The undo key needs room beside it, and Gmail allows long names.
-        let short = match name.char_indices().nth(24) {
-            Some((at, _)) => format!("{}…", name[..at].trim_end()),
-            None => name.to_string(),
-        };
+        let mut short: String = name.chars().take(24).collect();
+        if short.len() < name.len() {
+            short = format!("{}…", short.trim_end());
+        }
         let summary = match on {
             true => format!("Labeled {short}"),
             false => format!("Removed {short}"),
@@ -907,7 +907,10 @@ fn named(row: Stateful<Div>, entry: &Entry, highlighted: bool) -> Stateful<Div> 
             false => format!("{}, {}", entry.name, entry.shortcut),
         })
         .aria_selected(highlighted);
-    row.when(highlighted, |this| this.aria_active_descendant())
+    row.when(
+        highlighted,
+        StatefulInteractiveElement::aria_active_descendant,
+    )
 }
 
 fn command_row(

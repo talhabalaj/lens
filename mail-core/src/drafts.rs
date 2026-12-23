@@ -3,6 +3,7 @@
 //! two places, there are two drafts after that.
 
 use rusqlite::{Connection, OptionalExtension as _, Row, TransactionBehavior::Immediate, params};
+use std::time::Duration;
 
 use crate::{
     Error, Result, Store,
@@ -106,6 +107,19 @@ pub(crate) struct Place {
 
 pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_millisecond()
+}
+
+pub(crate) fn milliseconds(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn from_now(wait: Duration) -> i64 {
+    now().saturating_add(milliseconds(wait))
+}
+
+/// Nothing if it is over.
+pub(crate) fn until(then: i64) -> Duration {
+    Duration::from_millis(u64::try_from(then - now()).unwrap_or_default())
 }
 
 /// Drafts of another mailbox stay out of sight until it is back.
@@ -313,7 +327,7 @@ impl Store {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 kind: row.get(2)?,
-                bytes: row.get::<_, i64>(3)? as u64,
+                bytes: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
                 source: row.get::<_, Option<String>>(4)?.zip(row.get(5)?),
             })
         })?;
@@ -332,11 +346,10 @@ impl Store {
         let found = query.query_map([], |row| {
             let body: String = row.get(4)?;
             // Neither the signature nor the quoted message is what the user wrote.
-            let end = body.find("\n-- \n").unwrap_or(body.len());
-            let own = body[..end].lines().take_while(|line| {
-                !line.starts_with(['>'])
-                    && !line.starts_with("----------")
-                    && !(line.starts_with("On ") && line.ends_with("wrote:"))
+            let own = body.split("\n-- \n").next().unwrap_or_default();
+            let own = own.lines().take_while(|line| {
+                let introduces = line.starts_with("On ") && line.ends_with("wrote:");
+                !(introduces || line.starts_with('>') || line.starts_with("----------"))
             });
             let own = own.flat_map(str::split_whitespace).collect::<Vec<_>>();
             Ok(DraftNote {
@@ -848,7 +861,10 @@ pub(crate) fn pull(gmail: &Gmail, store: &mut Store) -> Result<bool> {
     Ok(changed)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "used in one place, which has them all"
+)]
 fn import(
     store: &mut Store,
     account: &str,

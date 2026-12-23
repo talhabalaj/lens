@@ -14,8 +14,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use mail_core::{
-    Draft, DraftNote, Kind, Leaving, MOST_BYTES, Outgoing, Person, Place, Sender, Store, TOO_LARGE,
-    UNDO_SEND, read_people, write_person,
+    Draft, DraftNote, Hold as _, Kind, Leaving, MOST_BYTES, Outgoing, Person, Place, Sender, Store,
+    TOO_LARGE, UNDO_SEND, read_people, write_person,
 };
 
 use crate::{
@@ -156,7 +156,7 @@ impl Desk {
         let Some(store) = self.store.get() else {
             return;
         };
-        let store = store.lock().unwrap();
+        let store = store.hold();
         self.drafts = store.drafts().unwrap_or_default();
         self.outbox = store.outbox().unwrap_or_default();
     }
@@ -281,21 +281,21 @@ fn own_end(body: &str) -> usize {
 
 /// The people for what is typed last in a field, best first.
 fn suggest(people: &[Person], value: &str, others: &str) -> Option<(Range<usize>, Vec<Person>)> {
-    let start = value.rfind([',', ';']).map_or(0, |at| at + 1);
-    let typed = value[start..].trim_start();
+    let typed = value.rsplit([',', ';']).next()?.trim_start();
     let start = value.len() - typed.len();
     let query = typed.trim_end().to_lowercase();
     if query.is_empty() || query.contains(['<', '"']) {
         return None;
     }
     // Not who has it already.
-    let known = [&value[..start], others].map(|typed| read_people(typed).unwrap_or_default());
+    let known =
+        [value.strip_suffix(typed)?, others].map(|typed| read_people(typed).unwrap_or_default());
     let known = known.concat();
     let fits = |person: &&Person| {
         let (name, address) = (person.name.to_lowercase(), person.address.to_lowercase());
         let begins = |text: &str| {
             text.match_indices(&query).any(|(at, _)| {
-                let before = text[..at].chars().next_back();
+                let before = text.split_at(at).0.chars().next_back();
                 before.is_none_or(|before| !before.is_alphanumeric())
             })
         };
@@ -347,7 +347,7 @@ impl Mail {
         if !self.mailbox.can_change() {
             return false;
         }
-        let senders = self.drafts_store().lock().unwrap().senders();
+        let senders = self.drafts_store().hold().senders();
         let Some(draft) = mail_core::from_mailto(address, &senders.unwrap_or_default()) else {
             return false;
         };
@@ -360,7 +360,7 @@ impl Mail {
         let (window, mail) = (self.desk.window, cx.entity());
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                mail.update(cx, |mail, cx| mail.open_draft(id, window, cx))
+                mail.update(cx, |mail, cx| mail.open_draft(id, window, cx));
             });
         });
     }
@@ -380,7 +380,7 @@ impl Mail {
             Act::New | Act::Reply | Act::ReplyAll | Act::Forward => self.start(act, window, cx),
             Act::Open(id) => self.open_draft(id, window, cx),
             Act::WasSent(id, sent) => {
-                let result = self.drafts_store().lock().unwrap().settle_unclear(id, sent);
+                let result = self.drafts_store().hold().settle_unclear(id, sent);
                 if let Err(error) = result {
                     return self.say(error.to_string().into(), cx);
                 }
@@ -415,7 +415,7 @@ impl Mail {
                 cx.notify();
             }
             Act::NextField | Act::PreviousField => {
-                self.step_field(act == Act::NextField, window, cx)
+                self.step_field(act == Act::NextField, window, cx);
             }
             Act::Copies => {
                 if let Some(compose) = &mut self.desk.compose {
@@ -450,7 +450,7 @@ impl Mail {
             return;
         }
         let store = self.drafts_store();
-        let senders = store.lock().unwrap().senders().unwrap_or_default();
+        let senders = store.hold().senders().unwrap_or_default();
         if act == Act::New {
             return self.begin(mail_core::new_mail(&senders), window, cx);
         }
@@ -475,7 +475,7 @@ impl Mail {
             .drafts
             .iter()
             .filter(|it| it.thread_id.as_deref() == Some(thread) && !it.leaving);
-        let begun = begun.filter_map(|it| store.lock().unwrap().draft(it.id).ok()?);
+        let begun = begun.filter_map(|it| store.hold().draft(it.id).ok()?);
         if let Some(id) = begun.filter(|it| it.kind == kind).find_map(|it| it.id) {
             return self.open_draft(id, window, cx);
         }
@@ -489,7 +489,7 @@ impl Mail {
             );
         }
         let (original, me) = {
-            let store = store.lock().unwrap();
+            let store = store.hold();
             let me = store.account().ok().flatten();
             (
                 store.original(&key),
@@ -549,7 +549,7 @@ impl Mail {
 
     fn open_draft(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.drafts_store();
-        let found = store.lock().unwrap().draft(id);
+        let found = store.hold().draft(id);
         match found {
             Ok(Some(draft)) => self.begin(draft, window, cx),
             Ok(None) => self.desk_changed(cx),
@@ -584,7 +584,7 @@ impl Mail {
                     InputEvent::Change => this.typed(field, cx),
                     InputEvent::PressEnter { .. } => this.step_field(true, window, cx),
                     InputEvent::Blur => this.forget_suggestions(field, cx),
-                    _ => {}
+                    InputEvent::Focus => {}
                 },
             ));
             line
@@ -631,11 +631,11 @@ impl Mail {
         };
         compose.focus(first, window, cx);
         let store = self.drafts_store();
-        let _ = store.lock().unwrap().set_open_draft(compose.draft.id);
+        let _ = store.hold().set_open_draft(compose.draft.id);
         self.desk.compose = Some(compose);
         let people = cx
             .background_executor()
-            .spawn(async move { store.lock().unwrap().people().unwrap_or_default() });
+            .spawn(async move { store.hold().people().unwrap_or_default() });
         cx.spawn(async move |mail, cx| {
             let people = people.await;
             let _ = mail.update(cx, |mail, _| mail.desk.people = Arc::new(people));
@@ -677,7 +677,7 @@ impl Mail {
         if compose.saving.is_none() {
             compose.saving = Some(cx.spawn(async move |mail, cx| {
                 cx.background_executor().timer(SAVE).await;
-                let _ = mail.update(cx, |mail, cx| mail.save_written(cx));
+                let _ = mail.update(cx, Mail::save_written);
             }));
         }
         cx.notify();
@@ -707,9 +707,9 @@ impl Mail {
             return;
         }
         let result = {
-            let mut store = store.lock().unwrap();
+            let mut store = store.hold();
             let result = store.save_draft(&mut draft);
-            result.and_then(|_| store.set_open_draft(draft.id))
+            result.and_then(|()| store.set_open_draft(draft.id))
         };
         match result {
             Ok(()) => {
@@ -742,7 +742,7 @@ impl Mail {
             .compose
             .take()
             .is_some_and(|it| it.draft.id.is_some());
-        let _ = self.drafts_store().lock().unwrap().set_open_draft(None);
+        let _ = self.drafts_store().hold().set_open_draft(None);
         self.focus.focus(window, cx);
         if kept {
             self.last = None;
@@ -762,13 +762,13 @@ impl Mail {
         };
         let mut draft = compose.draft.clone();
         let result = {
-            let mut store = store.lock().unwrap();
+            let mut store = store.hold();
             // A forward may go out as it began.
             let saved = match draft.id {
                 Some(_) => Ok(()),
                 None => store.save_draft(&mut draft),
             };
-            saved.and_then(|_| store.send_draft(draft.id.expect("it was saved"), UNDO_SEND))
+            saved.and_then(|()| store.send_draft(draft.id.expect("it was saved"), UNDO_SEND))
         };
         compose.draft = draft;
         if let Err(error) = result {
@@ -797,13 +797,13 @@ impl Mail {
             // With the last words, in case it is brought back.
             let mut draft = compose.read(cx);
             let store = self.drafts_store();
-            let mut store = store.lock().unwrap();
+            let mut store = store.hold();
             let saved = match draft == compose.draft {
                 true => Ok(()),
                 false => store.save_draft(&mut draft),
             };
             let id = draft.id.unwrap_or(id);
-            let result = saved.and_then(|_| store.discard(id));
+            let result = saved.and_then(|()| store.discard(id));
             drop(store);
             if let Err(error) = result {
                 return self.say(error.to_string().into(), cx);
@@ -820,9 +820,9 @@ impl Mail {
     pub fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.drafts_store();
         let (id, result) = if let Some(id) = self.desk.discarded.take() {
-            (id, store.lock().unwrap().bring_back(id))
+            (id, store.hold().bring_back(id))
         } else if let Some(mail) = self.desk.waiting() {
-            (mail.draft, store.lock().unwrap().take_back(mail.draft))
+            (mail.draft, store.hold().take_back(mail.draft))
         } else {
             return;
         };
@@ -866,7 +866,7 @@ impl Mail {
                 loop {
                     let pause = Duration::from_millis(250);
                     cx.background_executor().timer(pause).await;
-                    match mail.update(cx, |mail, cx| mail.tick(cx)) {
+                    match mail.update(cx, Mail::tick) {
                         Ok(true) => {}
                         _ => return,
                     }
@@ -885,7 +885,7 @@ impl Mail {
             // Sample mail goes nowhere.
             {
                 let store = self.drafts_store();
-                let mut store = store.lock().unwrap();
+                let mut store = store.hold();
                 let _ = store.take_back(id);
                 let _ = store.discard(id);
             }
@@ -937,7 +937,7 @@ impl Mail {
     }
 
     fn switch_sender(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let senders = self.drafts_store().lock().unwrap().senders();
+        let senders = self.drafts_store().hold().senders();
         let senders = senders.unwrap_or_default();
         let Some(compose) = self.desk.compose.as_mut().filter(|_| senders.len() > 1) else {
             return;
@@ -1011,9 +1011,9 @@ impl Mail {
                 for file in files {
                     let result = file.and_then(|(name, bytes)| {
                         let mut draft = compose.read(cx);
-                        let mut store = store.lock().unwrap();
+                        let mut store = store.hold();
                         let result = store.attach(&mut draft, &name, &bytes);
-                        let result = result.and_then(|_| store.set_open_draft(draft.id));
+                        let result = result.and_then(|()| store.set_open_draft(draft.id));
                         if draft.id.is_some() {
                             compose.draft = draft;
                             compose.saved_at = Some(clock().into());
@@ -1042,9 +1042,9 @@ impl Mail {
         let mut draft = compose.read(cx);
         draft.files.remove(ix);
         let result = {
-            let mut store = store.lock().unwrap();
+            let mut store = store.hold();
             let result = store.save_draft(&mut draft);
-            result.and_then(|_| store.set_open_draft(draft.id))
+            result.and_then(|()| store.set_open_draft(draft.id))
         };
         match result {
             Ok(()) => {
@@ -1155,11 +1155,11 @@ impl Mail {
         let compose = self.desk.compose.as_ref()?;
         let Look { colors, layout } = look;
         let narrow = layout == Layout::Narrow;
-        let senders = self.drafts_store().lock().unwrap().senders();
+        let senders = self.drafts_store().hold().senders();
         let senders = senders.unwrap_or_default();
         let from = sender_of(&senders, compose.draft.from.as_deref()).map(|ix| &senders[ix]);
         let account = || {
-            let account = self.drafts_store().lock().unwrap().account();
+            let account = self.drafts_store().hold().account();
             account
                 .ok()
                 .flatten()
@@ -1427,7 +1427,7 @@ impl Mail {
             .bg(colors.raised)
             .when(layout == Layout::Medium, |this| this.mx(px(24.)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.attach(paths.paths().to_vec(), cx)
+                this.attach(paths.paths().to_vec(), cx);
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(colors.hover))
             .children(problem)
@@ -1500,7 +1500,7 @@ impl Mail {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         window.prevent_default();
-                        this.accept_suggestion(Some(ix), window, cx)
+                        this.accept_suggestion(Some(ix), window, cx);
                     }),
                 )
         });
@@ -1708,10 +1708,10 @@ mod tests {
             let found = suggest(&people, value, "di@z.example");
             found.map(|(at, people)| {
                 let names: Vec<_> = people.into_iter().map(|it| it.name).collect();
-                (value[at].to_owned(), names)
+                (value.get(at).unwrap().to_owned(), names)
             })
         };
-        let names = |names: &[&str]| names.iter().map(|it| it.to_string()).collect::<Vec<_>>();
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
         // The beginning of a word, and not the middle of one.
         assert_eq!(find("bo"), Some(("bo".into(), names(&["Bo Shah", "Cy"]))));
         assert_eq!(

@@ -574,7 +574,7 @@ pub fn samples(messages: &[Message]) -> Vec<Sample> {
                 html,
                 text,
                 labels: labels
-                    .chain(message.labels.iter().map(|label| label.to_string()))
+                    .chain(message.labels.iter().map(ToString::to_string))
                     .collect(),
             });
         }

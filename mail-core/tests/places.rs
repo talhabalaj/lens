@@ -1,6 +1,8 @@
 //! Lists outside the newest inbox mail, against a fake Gmail.
 
-#[allow(dead_code)]
+#![expect(clippy::unwrap_used, reason = "failing loudly is right here")]
+
+#[expect(dead_code, reason = "shared, and none needs all of it")]
 mod fake;
 
 use std::{
@@ -241,7 +243,7 @@ fn older_inbox_mail_follows_in_the_tab_where_gmail_has_it() {
     assert_eq!(count(true, updates).len(), 200);
     assert!(run.engine.search(1, "zebra"));
     run.wait_for(|event| matches!(event, Event::Found { .. }).then_some(()));
-    assert!(run.store.conversation("m4").unwrap().len() == 1);
+    assert_eq!(run.store.conversation("m4").unwrap().len(), 1);
     assert!(!run.inbox().contains(&"m4".into()));
     run.eventually("the text is here", |run| {
         let inbox = run.store.inbox().unwrap();

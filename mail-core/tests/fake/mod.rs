@@ -239,7 +239,7 @@ impl Fake {
             let query = pairs(url.query().unwrap_or_default());
             if url.path() == "/auth" {
                 // Stands in for the person clicking "Allow".
-                self.state().challenge = query["code_challenge"].clone();
+                self.state().challenge.clone_from(&query["code_challenge"]);
                 let back = format!(
                     "{}/?state={}&code=good-code",
                     query["redirect_uri"], query["state"]
@@ -427,9 +427,7 @@ impl Fake {
                 let wanted = query.get("q").and_then(|q| q.strip_prefix("rfc822msgid:"));
                 let found = state.drafts.iter().filter(|(_, message)| {
                     let message = state.messages.iter().find(|it| it["id"] == **message);
-                    let id = message
-                        .map(|it| header(it, "Message-ID"))
-                        .unwrap_or_default();
+                    let id = message.map_or_default(|it| header(it, "Message-ID"));
                     wanted.is_none_or(|wanted| id == format!("<{wanted}>"))
                 });
                 let found: Vec<_> = found.map(|draft| state.draft(draft)).collect();
@@ -944,8 +942,7 @@ pub fn parse(id: &str, thread: &str, label: &str, raw: &str) -> Value {
             let mut headers = headers.iter();
             headers
                 .find(|it| it.0 == name)
-                .map(|it| it.1.clone())
-                .unwrap_or_default()
+                .map_or_default(|it| it.1.clone())
         };
         let bytes = match of("Content-Transfer-Encoding").as_str() {
             "base64" => BASE64_STANDARD.decode(body.replace("\r\n", "")).unwrap(),

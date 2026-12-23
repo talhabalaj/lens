@@ -1,6 +1,11 @@
 //! Files from strangers: what to call them, which ones can do harm, and how to put them on the
 //! disk. The app never starts one, and macOS knows of each that it came from an email.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use std::{
     ffi::OsStr,
     fs::{File, OpenOptions},
@@ -377,7 +382,7 @@ mod tests {
             assert_eq!(risk(name), Risk::Unknown, "{name}");
         }
         let mut all = [PROGRAMS, PAGES, HARMLESS].concat();
-        all.sort();
+        all.sort_unstable();
         let count = all.len();
         all.dedup();
         assert_eq!(all.len(), count);
@@ -433,5 +438,15 @@ mod tests {
         opened.clear();
         assert!(!folder.join("opened").exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn takes_any_name() {
+        crate::hostile::each(|text| {
+            let name = safe_name(&text.repeat(20));
+            assert!(!name.is_empty() && name.len() <= LONGEST, "{name}");
+            assert!(!name.contains('/') && !name.starts_with('.'), "{name}");
+            risk(text);
+        });
     }
 }

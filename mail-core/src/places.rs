@@ -459,7 +459,7 @@ pub(crate) fn load(gmail: &Gmail, store: &mut Store, place: &Place, top: bool) -
         }
     }
     if !missing.is_empty() {
-        let units = missing.len() as u32 * 20;
+        let units = quota::units(20, missing.len());
         // Not forever: during a first sync there is never any room.
         let most = gmail.meter.minute() / 6;
         gmail.meter.make_room(units, quota::LISTS, most);

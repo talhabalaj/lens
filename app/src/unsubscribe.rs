@@ -225,7 +225,7 @@ impl Mail {
             }
             Step::Asking(Way::Mail(link)) => {
                 // It is theirs to read and send.
-                self.open_link(&link, cx)
+                self.open_link(&link, cx);
             }
             Step::Asking(Way::Page(link) | Way::PageInstead(link)) => {
                 self.open_link(&link, cx);
@@ -265,11 +265,11 @@ impl Mail {
                 cx.notify();
             }
             None if done => {
-                self.say_unsubscribed(format!("Unsubscribed from {}", now.sender), true, cx)
+                self.say_unsubscribed(format!("Unsubscribed from {}", now.sender), true, cx);
             }
             None => {
                 let what = format!("{} did not confirm that you unsubscribed", now.sender);
-                self.say_unsubscribed(what, false, cx)
+                self.say_unsubscribed(what, false, cx);
             }
         }
     }
@@ -443,14 +443,14 @@ mod tests {
         let mail = Some("mailto:stop@a.example?subject=stop".to_owned());
         let all = Ways {
             one_click: https.clone(),
-            page: https.clone(),
+            page: https,
             mail: mail.clone(),
         };
         let (way, page) = choose(all.clone());
         assert!(matches!(way, Some(Way::OneClick(_))) && page.is_some());
         let no_click = Ways {
             one_click: None,
-            ..all.clone()
+            ..all
         };
         assert!(matches!(choose(no_click).0, Some(Way::Page(_))));
         let only_mail = Ways {

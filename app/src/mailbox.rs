@@ -8,7 +8,7 @@ use std::{
 use gpui_kit::*;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use mail_core::{
-    Act, Attachments, Client, Config, Engine, Event, File, Image, Images, Person, Place,
+    Act, Attachments, Client, Config, Engine, Event, File, Hold as _, Image, Images, Person, Place,
     Recipients, Shelf, Status, Store, Summary, Undo, Unsubscriber, Ways, files::Opened,
 };
 
@@ -344,7 +344,7 @@ impl Mailbox {
             }
             return Ok(None);
         };
-        let mut store = live.store.lock().unwrap();
+        let mut store = live.store.hold();
         let undo = store.change_all(keys, act)?;
         live.engine.send_changes();
         for message in messages {
@@ -378,7 +378,7 @@ impl Mailbox {
     /// The list has to be read again after this.
     pub fn undo(&self, undo: &Undo) -> mail_core::Result<()> {
         if let Self::Live(live) = self {
-            live.store.lock().unwrap().undo(undo)?;
+            live.store.hold().undo(undo)?;
             live.engine.send_changes();
         }
         Ok(())
@@ -390,7 +390,7 @@ impl Mailbox {
             Self::Demo => fixtures::LABELS.iter().map(|&name| name.into()).collect(),
             Self::Broken(_) => vec![],
             Self::Live(live) => {
-                let names = live.store.lock().unwrap().label_names();
+                let names = live.store.hold().label_names();
                 let names = names.unwrap_or_default().into_iter();
                 names.map(Into::into).collect()
             }
@@ -443,7 +443,7 @@ impl Mailbox {
             Self::Broken(_) => vec![],
             Self::Live(live) => {
                 live.day = today();
-                let found = read_inbox(&live.store.lock().unwrap(), live.day);
+                let found = read_inbox(&live.store.hold(), live.day);
                 found.unwrap_or_else(|error| {
                     live.status = Status::Failed(error.to_string());
                     vec![]
@@ -456,7 +456,7 @@ impl Mailbox {
     pub fn read_list(&self, ask: &ListAsk, inbox: &[Message]) -> Listed {
         match self {
             Self::Live(live) => {
-                let store = live.store.lock().unwrap();
+                let store = live.store.hold();
                 read_list(&store, ask, live.day).unwrap_or_default()
             }
             _ => Listed {
@@ -484,7 +484,7 @@ impl Mailbox {
         match self {
             Self::Demo => true,
             Self::Broken(_) => false,
-            Self::Live(live) => matches!(live.store.lock().unwrap().account(), Ok(Some(_))),
+            Self::Live(live) => matches!(live.store.hold().account(), Ok(Some(_))),
         }
     }
 
@@ -493,7 +493,7 @@ impl Mailbox {
         let Self::Live(live) = self else {
             return None;
         };
-        let store = live.store.lock().unwrap();
+        let store = live.store.hold();
         live.message_in(&store, key, place).ok()?
     }
 
@@ -502,7 +502,7 @@ impl Mailbox {
         let Self::Live(live) = self else {
             return vec![];
         };
-        let me = live.store.lock().unwrap().account();
+        let me = live.store.hold().account();
         let me = me.ok().flatten().unwrap_or_default();
         let found = found.into_iter();
         found
@@ -532,7 +532,7 @@ impl Mailbox {
     /// Gets the rest of a conversation that a search found, if there may be more.
     pub fn complete(&self, key: &str) {
         if let Self::Live(live) = self
-            && !live.store.lock().unwrap().is_whole(key).unwrap_or(true)
+            && !live.store.hold().is_whole(key).unwrap_or(true)
         {
             live.engine.complete_thread(key);
         }
@@ -541,12 +541,7 @@ impl Mailbox {
     /// The same for a conversation in the inbox, but only if nothing else will.
     pub fn complete_if_left(&self, key: &str) {
         if let Self::Live(live) = self
-            && live
-                .store
-                .lock()
-                .unwrap()
-                .is_left_alone(key)
-                .unwrap_or(false)
+            && live.store.hold().is_left_alone(key).unwrap_or(false)
         {
             live.engine.complete_thread(key);
         }
@@ -559,7 +554,7 @@ impl Mailbox {
             Self::Live(live) => {
                 let store = live.store.clone();
                 Arc::new(move |page| {
-                    let store = store.lock().unwrap();
+                    let store = store.hold();
                     match page {
                         Page::Message { key, .. } => message_page(&store, key),
                         Page::Conversation {
@@ -587,7 +582,7 @@ impl Mailbox {
         if message.is_conversation() {
             let since = match self {
                 Self::Live(live) => {
-                    let store = live.store.lock().unwrap();
+                    let store = live.store.hold();
                     let parts = store.conversation_in(&message.key, message.place.shelf());
                     let parts = parts.unwrap_or_default();
                     let first = parts.first();
@@ -603,7 +598,7 @@ impl Mailbox {
             return ("To you".into(), describe_files(&files));
         };
         let key = &message.parts[0].key;
-        let store = live.store.lock().unwrap();
+        let store = live.store.hold();
         let (recipients, files) = store.details(key).unwrap_or_default();
         let me = store.account().ok().flatten().unwrap_or_default();
         (
@@ -625,8 +620,8 @@ impl Mailbox {
             Self::Live(live) => {
                 let (store, attachments) = (live.store.clone(), live.attachments.clone());
                 Arc::new(move |key, part, answer| {
-                    let details = store.lock().unwrap().details(key);
-                    let mut files = details.map(|(_, files)| files).unwrap_or_default();
+                    let details = store.hold().details(key);
+                    let mut files = details.map_or_default(|(_, files)| files);
                     files.retain(|file| file.part == part && file.shown_as.is_some());
                     match files.pop() {
                         Some(file) => attachments.picture(key.into(), file.part, file.kind, answer),
@@ -642,8 +637,8 @@ impl Mailbox {
     pub fn files(&self, message: &Message) -> Vec<Attached> {
         let files = |part: &Part| match self {
             Self::Live(live) => {
-                let details = live.store.lock().unwrap().details(&part.key);
-                details.map(|(_, files)| files).unwrap_or_default()
+                let details = live.store.hold().details(&part.key);
+                details.map_or_default(|(_, files)| files)
             }
             _ => fixtures::files(&part.key),
         };
@@ -690,7 +685,7 @@ impl Mailbox {
     /// The address of the mailbox, if it is known yet.
     pub fn account(&self) -> String {
         match self {
-            Self::Live(live) => live.store.lock().unwrap().account(),
+            Self::Live(live) => live.store.hold().account(),
             _ => Ok(None),
         }
         .ok()
@@ -704,7 +699,7 @@ impl Mailbox {
             return None;
         };
         let (thread, listed) = {
-            let store = live.store.lock().unwrap();
+            let store = live.store.hold();
             let thread = store.thread_of(message).ok()??;
             let listed = store.in_inbox(&thread).ok()?;
             (thread, listed)
@@ -715,7 +710,7 @@ impl Mailbox {
     /// Whether images from the web show without asking, by the choice from before the settings.
     pub fn shows_images(&self) -> bool {
         match self {
-            Self::Live(live) => live.store.lock().unwrap().shows_images().unwrap_or(false),
+            Self::Live(live) => live.store.hold().shows_images().unwrap_or(false),
             _ => false,
         }
     }
@@ -730,7 +725,7 @@ impl Mailbox {
     pub fn has_unsent(&self) -> bool {
         match self {
             Self::Live(live) => {
-                let store = live.store.lock().unwrap();
+                let store = live.store.hold();
                 let waits = |result: mail_core::Result<bool>| result.unwrap_or(false);
                 waits(store.has_unsent()) || waits(store.has_unsaved_drafts())
             }
@@ -756,7 +751,7 @@ impl Mailbox {
         if let Self::Live(live) = self {
             for key in keys {
                 // If this fails the message is unread again after the next sync, which is true.
-                let _ = live.store.lock().unwrap().mark_read(key);
+                let _ = live.store.hold().mark_read(key);
             }
             live.engine.send_changes();
         }
@@ -822,7 +817,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
     };
     let store = Arc::new(Mutex::new(Store::open(&config.database)?));
     // The time to undo starts again, now that the user can see it.
-    store.lock().unwrap().wait_again(mail_core::UNDO_SEND)?;
+    store.hold().wait_again(mail_core::UNDO_SEND)?;
     let opened = config.database.with_file_name("opened");
     let images = config.database.with_file_name("images");
     let images = Arc::new(Images::new(images, is_fake));
@@ -845,16 +840,16 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
                 Event::NewMail(new) => mail.announce(&new, cx),
                 Event::Refused(why) => {
                     log::note("Gmail did not accept a change");
-                    mail.say(why.into(), cx)
+                    mail.say(why.into(), cx);
                 }
                 Event::DraftsChanged | Event::OutboxChanged => mail.desk_changed(cx),
                 Event::NotSent { .. } => {
                     log::note("A mail was not sent, and is a draft again");
-                    mail.desk_changed(cx)
+                    mail.desk_changed(cx);
                 }
                 Event::Unclear { .. } => {
                     log::note("It is not clear whether a mail was sent");
-                    mail.desk_changed(cx)
+                    mail.desk_changed(cx);
                 }
                 Event::Sent { draft } => mail.mail_left(draft, cx),
                 Event::Found { turn, result } => mail.receive_found(turn, result, cx),
@@ -915,7 +910,7 @@ impl Mail {
         let new_day = live.day != today();
         match live.status {
             Status::Syncing { .. } if self.messages.is_empty() && !is_away => {
-                self.first_sync = true
+                self.first_sync = true;
             }
             Status::Syncing { .. } => {}
             _ => self.first_sync = false,
@@ -1084,10 +1079,8 @@ fn conversation(summaries: Vec<Summary>, me: &str, today: Date) -> Message {
         2
     } else if has_newest("CATEGORY_SOCIAL") || has_newest("CATEGORY_FORUMS") {
         3
-    } else if has_newest("CATEGORY_UPDATES") {
-        1
     } else {
-        0
+        usize::from(has_newest("CATEGORY_UPDATES"))
     };
     let mut labels: Vec<SharedString> = vec![];
     for label in summaries.iter().flat_map(|part| &part.labels) {
@@ -1231,7 +1224,7 @@ mod tests {
             (Place::Trash, Shelf::Trash),
         ] {
             message.place = place;
-            assert!(shelf_of(&message.page_key()) == ("18f0a", shelf));
+            assert_eq!(shelf_of(&message.page_key()), ("18f0a", shelf));
         }
     }
 

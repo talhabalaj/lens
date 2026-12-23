@@ -11,6 +11,8 @@ use std::{
     sync::Mutex,
 };
 
+use mail_core::Hold as _;
+
 use jiff::{Timestamp, tz::TimeZone};
 
 /// The file never grows beyond this. When it would, the older half goes.
@@ -33,7 +35,7 @@ pub fn file() -> PathBuf {
 pub fn start() {
     let file = file();
     let crashed = last_line(&file).is_some_and(|line| !line.ends_with(QUIT));
-    *LOG.lock().unwrap() = Some(Log {
+    *LOG.hold() = Some(Log {
         file,
         last_problem: String::new(),
     });
@@ -83,7 +85,8 @@ pub fn solved() {
 
 fn lock() -> std::sync::MutexGuard<'static, Option<Log>> {
     // Also after a crash on another thread, which is when it matters.
-    LOG.lock().unwrap_or_else(|broken| broken.into_inner())
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn write(what: &str) {

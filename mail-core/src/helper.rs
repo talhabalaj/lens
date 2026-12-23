@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Original, Person,
-    compose::{clean, is_same_address, quoted_text, time},
+    compose::{beginning, clean, is_same_address, quoted_text, time},
 };
 
 /// How long an answer may take. After that nobody waits for it any more.
@@ -247,7 +247,7 @@ impl Workplace {
         let name = format!("lens-helper-{}-{count}-{at}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let made = std::fs::DirBuilder::new().mode(0o700).create(&folder);
-        made.map(|_| Self(folder)).map_err(|_| Trouble::Failed)
+        made.map(|()| Self(folder)).map_err(|_| Trouble::Failed)
     }
 }
 
@@ -454,7 +454,7 @@ impl Setup {
         for reply in replies.iter().filter_map(Value::as_str) {
             let reply = clean(reply);
             let reply = reply.trim();
-            let reply = &reply[..reply.floor_char_boundary(MOST_OF_REPLY)];
+            let reply = beginning(reply, MOST_OF_REPLY);
             if !reply.is_empty() && !found.iter().any(|it| it == reply) {
                 found.push(reply.to_owned());
             }
@@ -603,7 +603,7 @@ fn run(
     // waited for it yet, so its number belongs to nothing else.
     unsafe { libc::kill(-group, libc::SIGKILL) };
     let _ = child.wait();
-    ended.map(|_| Said::new(&out, &complaints))
+    ended.map(|()| Said::new(&out, &complaints))
 }
 
 /// A message without what it repeats from the ones before.
@@ -624,7 +624,7 @@ fn own_words(original: &Original) -> String {
         "" => text.trim(),
         kept => kept,
     };
-    kept[..kept.floor_char_boundary(MOST_OF_MESSAGE)].to_owned()
+    beginning(kept, MOST_OF_MESSAGE).to_owned()
 }
 
 /// What a helper gets to know of a conversation: who wrote what and when, without addresses, files

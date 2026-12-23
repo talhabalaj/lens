@@ -222,7 +222,7 @@ impl Mail {
             Use::Map => open(&map_of(&fact.value), cx),
             Use::Track(_) => {
                 if let Some((_, page)) = &fact.track {
-                    open(page, cx)
+                    open(page, cx);
                 }
             }
             Use::Calendar => {

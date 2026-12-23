@@ -5,6 +5,12 @@
 //!
 //! `list_speed 50000 FOLDER` leaves it in FOLDER/mail.db instead, to open it with the app.
 
+#![expect(
+    clippy::cast_sign_loss,
+    clippy::unwrap_used,
+    reason = "failing loudly is right here"
+)]
+
 use std::time::Instant;
 
 use mail_core::{Place, Store};

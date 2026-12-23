@@ -1,6 +1,8 @@
 //! What the user does to mail, against a fake Gmail.
 
-#[allow(dead_code)]
+#![expect(clippy::unwrap_used, reason = "failing loudly is right here")]
+
+#[expect(dead_code, reason = "shared, and none needs all of it")]
 mod fake;
 
 use std::{
@@ -88,7 +90,7 @@ impl Running {
     fn labels(&self, id: &str) -> Vec<String> {
         let found = self.store.conversations().unwrap().into_iter().flatten();
         let mut found = found.filter(|part| part.id == id);
-        let mut labels = found.next().map(|part| part.label_ids).unwrap_or_default();
+        let mut labels = found.next().map_or_default(|part| part.label_ids);
         labels.sort();
         labels
     }

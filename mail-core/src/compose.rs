@@ -1,6 +1,11 @@
 //! Writing mail: what an answer starts with, and how it becomes a message that other programs
 //! understand. Everything is plain text, so nothing of what a stranger wrote is ever more than that.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
@@ -195,9 +200,8 @@ fn plain_address(typed: &str) -> Option<String> {
         return None;
     }
     // Names of servers in other scripts travel as `xn--`.
-    let host = match url::Host::parse(domain).ok()? {
-        url::Host::Domain(host) => host,
-        _ => return None,
+    let Ok(url::Host::Domain(host)) = url::Host::parse(domain) else {
+        return None;
     };
     let is_host = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
     let fits = host.len() < 250 && host.contains('.') && !host.starts_with('.');
@@ -283,7 +287,7 @@ pub fn reply(original: &Original, me: &str, senders: &[Sender], all: bool) -> Dr
         if !mine {
             first.extend(to.iter().cloned());
         }
-        copies = cc.clone();
+        copies.clone_from(cc);
     }
     let mut seen: Vec<String> = vec![];
     let mut others = |people: Vec<Person>| -> Vec<Person> {
@@ -376,7 +380,7 @@ pub fn forward(original: &Original, senders: &[Sender]) -> Draft {
 /// and whoever else gets a copy is there to be seen.
 pub fn from_mailto(address: &str, senders: &[Sender]) -> Option<Draft> {
     // Longer than anyone means.
-    let address = &address[..address.floor_char_boundary(200_000)];
+    let address = beginning(address, 200_000);
     let (scheme, rest) = address.trim().split_once(':')?;
     if !scheme.eq_ignore_ascii_case("mailto") {
         return None;
@@ -412,6 +416,11 @@ pub fn from_mailto(address: &str, senders: &[Sender]) -> Option<Draft> {
     Some(draft)
 }
 
+/// At most this many bytes of it, without cutting a letter in half.
+pub fn beginning(text: &str, most: usize) -> &str {
+    text.get(..text.floor_char_boundary(most)).unwrap_or(text)
+}
+
 pub(crate) fn time(milliseconds: i64, format: &str) -> String {
     let at = Timestamp::from_millisecond(milliseconds).unwrap_or_default();
     at.to_zoned_datetime(TimeZone::system())
@@ -426,15 +435,19 @@ pub(crate) fn quoted_text(original: &Original, links: bool) -> String {
         (None, Some(html)) => readable(html, links),
         (None, None) => String::new(),
     };
-    let end = text.floor_char_boundary(MOST_QUOTED);
-    let cut = if end < text.len() { "\n[…]" } else { "" };
-    format!("{}{cut}\n", text[..end].trim())
+    let kept = beginning(&text, MOST_QUOTED);
+    let cut = if kept.len() < text.len() {
+        "\n[…]"
+    } else {
+        ""
+    };
+    format!("{}{cut}\n", kept.trim())
 }
 
 /// Lines end in one way, and nothing is there that cannot be seen but changes what is.
 pub(crate) fn clean(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
-    text.retain(|c| !(c.is_control() && c != '\n' && c != '\t') && !is_separator(c));
+    text.retain(|c| matches!(c, '\n' | '\t') || !c.is_control() && !is_separator(c));
     text
 }
 
@@ -495,7 +508,7 @@ pub(crate) fn readable(html: &str, links: bool) -> String {
                 };
             }
             "div" | "tr" | "table" | "section" | "article" | "header" | "footer" | "hr" => {
-                out.new_line()
+                out.new_line();
             }
             "li" if !closing => {
                 out.new_line();
@@ -997,6 +1010,23 @@ fn quoted_printable(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            readable(text, true);
+            has_formatting(text);
+            message_ids(text);
+            from_mailto(&format!("mailto:{text}"), &[]);
+            let _ = read_people(text);
+            quoted_printable(text);
+            file_names(text);
+            file_kind(text, text);
+            subject_with("Re: ", &["re:"], text);
+            let headers = encode_words(text, 9);
+            assert!(headers.is_ascii(), "{headers}");
+        });
+    }
+
     fn person(text: &str) -> Person {
         parse_people(text).remove(0)
     }
@@ -1048,7 +1078,7 @@ mod tests {
         );
         assert_eq!(
             to_and_cc(&mail, false),
-            ("Bo <bo@x.example>".into(), "".into())
+            ("Bo <bo@x.example>".into(), String::new())
         );
         assert_eq!(
             to_and_cc(&mail, true),
@@ -1071,7 +1101,7 @@ mod tests {
         let mail = original(ME, "Bo <bo@x.example>", "Cy <cy@x.example>", "");
         assert_eq!(
             to_and_cc(&mail, false),
-            ("Bo <bo@x.example>".into(), "".into())
+            ("Bo <bo@x.example>".into(), String::new())
         );
         assert_eq!(to_and_cc(&mail, true).1, "Cy <cy@x.example>");
         // Unless there are none.
@@ -1210,7 +1240,7 @@ mod tests {
         };
         let long = format!("{}.pdf", "Übersicht ".repeat(15));
         let file = DraftFile {
-            name: long.clone(),
+            name: long,
             ..DraftFile::default()
         };
         let message = built(&draft, &[(file, vec![7; 1000])]);

@@ -1,6 +1,12 @@
 //! Drafts and sending, against a fake Gmail. What counts most: no mail goes out twice.
 
-#[allow(dead_code)]
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "failing loudly is right here"
+)]
+
+#[expect(dead_code, reason = "shared, and none needs all of it")]
 mod fake;
 
 use std::{

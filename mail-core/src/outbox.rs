@@ -13,9 +13,9 @@ use std::{
 use rusqlite::{OptionalExtension as _, TransactionBehavior::Immediate};
 
 use crate::{
-    Error, Event, Result, Store,
+    Error, Event, Hold as _, Result, Store,
     compose::{self, message_ids},
-    drafts::{self, Upload, now},
+    drafts::{self, Upload, from_now, milliseconds, now, until},
     gmail::Gmail,
     message::Message,
     sync,
@@ -68,7 +68,7 @@ impl Store {
         )?;
         change.execute(
             "INSERT OR IGNORE INTO outbox (draft_id, due, state) VALUES (?1, ?2, 'waiting')",
-            [id, now() + wait.as_millis() as i64],
+            [id, from_now(wait)],
         )?;
         change.commit()?;
         Ok(())
@@ -109,7 +109,7 @@ impl Store {
     pub fn wait_again(&self, wait: Duration) -> Result<()> {
         self.db.execute(
             "UPDATE outbox SET due = ?1 WHERE state = 'waiting'",
-            [now() + wait.as_millis() as i64],
+            [from_now(wait)],
         )?;
         self.set_open_draft(None)
     }
@@ -278,7 +278,7 @@ pub(crate) fn run(
         let (wait, failed) = match rest.take() {
             Some(rest) => (rest, true),
             None => {
-                let _busy = busy.lock().unwrap();
+                let _busy = busy.hold();
                 match nudges.try_recv() {
                     Ok(Nudge::Synced) => post.look = true,
                     Err(TryRecvError::Disconnected) => return,
@@ -325,7 +325,7 @@ impl Post<'_> {
                 if wait.is_zero() {
                     return Ok(wait);
                 }
-                next = next.min(now() + wait.as_millis() as i64);
+                next = next.min(from_now(wait));
             } else {
                 next = next.min(mail.due);
             }
@@ -337,7 +337,7 @@ impl Post<'_> {
             }
             next = next.min(due);
         }
-        let idle = (self.minute / 15).as_millis() as i64;
+        let idle = milliseconds(self.minute / 15);
         for (due, id) in drafts::unsaved(&self.store, idle)? {
             if due > now() {
                 next = next.min(due);
@@ -366,7 +366,7 @@ impl Post<'_> {
                 return Ok(Duration::ZERO);
             }
         }
-        Ok(Duration::from_millis((next - now()).max(0) as u64))
+        Ok(until(next))
     }
 
     /// Gmail makes a new message each time a draft is saved, so the old one goes here too. The next
@@ -444,7 +444,7 @@ impl Post<'_> {
             .db
             .execute("UPDATE drafts SET unsure = 0 WHERE id = ?1", [id])?;
         let headers = self.store.place(id)?.and_then(|place| place.headers);
-        let wanted = headers.map(|it| it.reply_to).unwrap_or_default();
+        let wanted = headers.map_or_default(|it| it.reply_to);
         let wanted = compose::read_people(&wanted).unwrap_or_default();
         let written = [&draft.to, &draft.cc, &draft.bcc]
             .into_iter()
@@ -461,18 +461,15 @@ impl Post<'_> {
     }
 
     fn later(&mut self, mail: &Next) -> Result<Duration> {
-        let wait =
-            (self.minute / 6 * 2u32.pow(mail.tries.clamp(0, 6) as u32)).min(self.minute * 10);
-        self.store
-            .move_to(mail.id, WAITING, now() + wait.as_millis() as i64)?;
+        let wait = (self.minute / 6 * (1 << mail.tries.clamp(0, 6))).min(self.minute * 10);
+        self.store.move_to(mail.id, WAITING, from_now(wait))?;
         (self.on_event)(Event::OutboxChanged);
         Ok(Duration::ZERO)
     }
 
     fn find_out_soon(&mut self, id: i64) -> Result<Duration> {
         let wait = self.minute / 20;
-        self.store
-            .move_to(id, SENDING, now() + wait.as_millis() as i64)?;
+        self.store.move_to(id, SENDING, from_now(wait))?;
         Ok(wait)
     }
 
@@ -519,7 +516,7 @@ impl Post<'_> {
     /// Nobody heard what became of a mail. Looks for it, for as long as it may still be under way.
     fn find_out(&mut self, mail: &Next) -> Result<Duration> {
         if mail.due > now() {
-            return Ok(Duration::from_millis((mail.due - now()) as u64));
+            return Ok(until(mail.due));
         }
         let Some(place) = self.store.place(mail.id)? else {
             return Ok(Duration::ZERO);
@@ -527,13 +524,12 @@ impl Post<'_> {
         if let Some(sent) = self.find_sent(mail)? {
             return self.done(mail.id, &sent.id, &sent.thread_id);
         }
-        let quiet = self.minute.as_millis() as i64 * 2;
+        let quiet = milliseconds(self.minute) * 2;
         // Or the clock was changed.
         let is_quiet = now() - mail.asked > quiet || mail.asked > now();
         let wait = self.minute / 6;
         if !is_quiet {
-            self.store
-                .move_to(mail.id, SENDING, now() + wait.as_millis() as i64)?;
+            self.store.move_to(mail.id, SENDING, from_now(wait))?;
             return Ok(wait);
         }
         let draft = place.draft.unwrap_or_default();

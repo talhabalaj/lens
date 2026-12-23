@@ -66,33 +66,33 @@ impl Session {
             let (gmail, database) = (gmail.clone(), database.clone());
             let (on_event, writing) = (on_event.clone(), writing.clone());
             spawn("mail-outbox", move || {
-                outbox::run(&gmail, &database, pause, &*on_event, &nudges, &writing)
+                outbox::run(&gmail, &database, pause, &*on_event, &nudges, &writing);
             });
         }
         {
             let (gmail, database) = (gmail.impatient(), database.clone());
             let on_event = on_event.clone();
             spawn("mail-search", move || {
-                search::answer(&gmail, &database, pause / 12, &*on_event, &questions)
+                search::answer(&gmail, &database, pause / 12, &*on_event, &questions);
             });
         }
         {
             let (gmail, database) = (gmail.impatient(), database.clone());
             let on_event = on_event.clone();
             spawn("mail-places", move || {
-                places::fill(&gmail, &database, &*on_event, &parts)
+                places::fill(&gmail, &database, &*on_event, &parts);
             });
         }
         {
             let (gmail, database, on_event) = (gmail.clone(), database.clone(), on_event.clone());
             spawn("mail-prefetch", move || {
-                prefetch_bodies(&gmail, &database, pause, &on_event, &start_prefetch)
+                prefetch_bodies(&gmail, &database, pause, &on_event, &start_prefetch);
             });
         }
         {
             let gmail = gmail.clone();
             spawn("mail-body", move || {
-                fetch_wanted(&gmail, &database, &on_event, &wants)
+                fetch_wanted(&gmail, &database, &on_event, &wants);
             });
         }
         Self {
@@ -206,7 +206,7 @@ fn prefetch_bodies(
                 break;
             };
             if !ids.is_empty() {
-                let units = ids.len() as u32 * 60;
+                let units = quota::units(60, ids.len());
                 let minute = gmail.meter.minute();
                 gmail.meter.make_room(units, quota::BACKGROUND, minute);
                 let began = Instant::now();

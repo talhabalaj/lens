@@ -13,7 +13,13 @@
 //! elsewhere. The next mail is `reject`ed, `vanish`es, or gets `lost`; or it is sent without an
 //! answer: `unanswered`.
 
-#[allow(dead_code)]
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::unwrap_used,
+    reason = "failing loudly is right here"
+)]
+
+#[expect(dead_code, reason = "shared, and none needs all of it")]
 #[path = "../tests/fake/mod.rs"]
 mod fake;
 
@@ -160,12 +166,12 @@ fn conversations(now: i64) -> Vec<serde_json::Value> {
     }
     // Not in the inbox, so only a search finds these.
     for ix in 0..40 {
-        let years = 1 + ix as i64 / 10;
+        let years = 1 + i64::from(ix) / 10;
         let id = format!("a{ix}");
         let text = "Your tax letter. Keep it with the others.";
         let mut old = message(
             &id,
-            now - (years * 365 * 24 + ix as i64) * hour,
+            now - (years * 365 * 24 + i64::from(ix)) * hour,
             "Tax Office <post@tax.example>",
             &format!("Tax letter {ix}"),
             &[],
@@ -214,7 +220,7 @@ fn elsewhere(now: i64) -> Vec<serde_json::Value> {
         found.push(message(&id, date, from, &subject, labels, None, &text));
     };
     for ix in 0..120 {
-        let day = ix as i64 * 24;
+        let day = i64::from(ix) * 24;
         add(
             format!("s{ix}"),
             3 + day,
@@ -235,7 +241,7 @@ fn elsewhere(now: i64) -> Vec<serde_json::Value> {
         );
     }
     for ix in 0..3 {
-        let hours = 5 + ix as i64 * 30;
+        let hours = 5 + i64::from(ix) * 30;
         add(
             format!("d{ix}"),
             hours,

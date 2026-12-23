@@ -6,7 +6,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{Error, Image, Result, gmail::Gmail, images::Kept, message::Source, pool::Pool};
+use crate::{
+    Error, Hold as _, Image, Result, gmail::Gmail, images::Kept, message::Source, pool::Pool,
+};
 
 /// The login that works now, if any.
 pub(crate) type Connection = Arc<Mutex<Option<Arc<Gmail>>>>;
@@ -81,19 +83,19 @@ impl Attachments {
 
     /// Forgets what is in memory. The pictures go with the images.
     pub fn clear(&self) {
-        *self.shared.sources.lock().unwrap() = None;
-        *self.shared.last.lock().unwrap() = None;
+        *self.shared.sources.hold() = None;
+        *self.shared.last.hold() = None;
     }
 }
 
 impl Shared {
     fn file(&self, message: &str, part: &str) -> Result<Arc<Vec<u8>>> {
         let is_it = |last: &&Got| last.0 == message && last.1 == part;
-        if let Some((_, _, bytes)) = self.last.lock().unwrap().as_ref().filter(is_it) {
+        if let Some((_, _, bytes)) = self.last.hold().as_ref().filter(is_it) {
             return Ok(bytes.clone());
         }
         let bytes = Arc::new(self.download(message, part)?);
-        *self.last.lock().unwrap() = Some((message.into(), part.into(), bytes.clone()));
+        *self.last.hold() = Some((message.into(), part.into(), bytes.clone()));
         Ok(bytes)
     }
 
@@ -106,14 +108,14 @@ impl Shared {
         if message.is_empty() || !is_plain(message) {
             return Err(gone());
         }
-        let gmail = self.connection.lock().unwrap().clone();
+        let gmail = self.connection.hold().clone();
         let gmail = gmail.ok_or(Error::SignedOut)?;
         match self.try_download(&gmail, message, part) {
             // The ids do not last.
             Err(Error::Gmail {
                 status: 400 | 404, ..
             }) => {
-                *self.sources.lock().unwrap() = None;
+                *self.sources.hold() = None;
                 self.try_download(&gmail, message, part)
             }
             result => result,
@@ -123,7 +125,7 @@ impl Shared {
     fn try_download(&self, gmail: &Gmail, message: &str, part: &str) -> Result<Vec<u8>> {
         let sources = {
             // Held during the request, so that all pictures of a message ask only once.
-            let mut known = self.sources.lock().unwrap();
+            let mut known = self.sources.hold();
             match known.as_ref().filter(|(id, _)| id == message) {
                 Some((_, sources)) => sources.clone(),
                 None => {

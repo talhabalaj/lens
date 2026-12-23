@@ -207,7 +207,7 @@ impl Mail {
         match self.mailbox.change(&key, vec![&mut message], &act) {
             Ok(_) => {
                 self.touched();
-                self.reload(cx)
+                self.reload(cx);
             }
             Err(error) => self.say(error.to_string().into(), cx),
         }
@@ -234,8 +234,8 @@ pub fn answer_clicks(
         while let Ok(response) = clicks.recv().await {
             let _ = window.update(cx, |_, window, cx| {
                 mail.update(cx, |mail, cx| {
-                    mail.answer_notification(&response, window, cx)
-                })
+                    mail.answer_notification(&response, window, cx);
+                });
             });
         }
     })

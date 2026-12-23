@@ -164,7 +164,7 @@ pub fn pressed(written: &str) -> Option<Keystroke> {
             '⌘' => "cmd-",
             _ => break,
         };
-        rest = &rest[sign.len_utf8()..];
+        rest = rest.strip_prefix(sign).unwrap_or_default();
     }
     key += &match rest.trim_start() {
         "Esc" => "escape".to_owned(),
@@ -175,7 +175,7 @@ pub fn pressed(written: &str) -> Option<Keystroke> {
     Keystroke::parse_with_os(&key, OperatingSystem::Mac).ok()
 }
 
-/// "mail::SelectNext" as "Select next".
+/// "`mail::SelectNext`" as "Select next".
 fn words(action: &str) -> String {
     let name = action.rsplit("::").next().unwrap_or(action);
     let mut words = String::new();
@@ -240,7 +240,7 @@ mod tests {
         let mut groups: Vec<_> = entries.iter().map(|it| it.group).collect();
         groups.dedup();
         let count = groups.len();
-        groups.sort();
+        groups.sort_unstable();
         groups.dedup();
         assert_eq!(groups.len(), count);
     }

@@ -279,9 +279,7 @@ impl Store {
              ORDER BY m.date DESC, m.id DESC",
         ))?;
         let split = |joined: Option<String>| -> Vec<String> {
-            joined
-                .map(|joined| joined.split('\u{1f}').map(Into::into).collect())
-                .unwrap_or_default()
+            joined.map_or_default(|joined| joined.split('\u{1f}').map(Into::into).collect())
         };
         let rows = query.query_map(params, |row| {
             Ok(Summary {
@@ -892,7 +890,7 @@ mod tests {
             let inbox = store.inbox().unwrap().into_iter();
             inbox.filter(|row| row.primary).map(|row| row.id).collect()
         };
-        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(
             store
                 .set_primary(&ids(&["new", "old", "unknown"]), true)

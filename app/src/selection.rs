@@ -222,7 +222,7 @@ impl Mail {
             Layout::Narrow => 19.,
             _ => size::ROW_H / 2.,
         };
-        if !selecting && !(hovered && self.can_act()) {
+        if !(selecting || hovered && self.can_act()) {
             let half = size::UNREAD_DOT / 2.;
             let dot = unread_dot(message, &colors)?;
             let dot = dot.left(px(size::BOX_LEFT + 8. - half));
@@ -356,7 +356,7 @@ mod tests {
 
     fn keys(selection: &Selection) -> Vec<&str> {
         let mut keys: Vec<_> = selection.chosen.keys().map(|key| &**key).collect();
-        keys.sort();
+        keys.sort_unstable();
         keys
     }
 

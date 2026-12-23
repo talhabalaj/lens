@@ -120,9 +120,22 @@ only for an app with a certificate, outside of `/tmp`.
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
+cargo deny check   # brew install cargo-deny
 ```
+
+The rules for Clippy are in `Cargo.toml`, with `pedantic` on. The ones that matter most here:
+
+- No `unwrap`. Use `?`, or `expect` with why it cannot fail. Locks are taken with `hold`, so that a panic
+  in one thread does not stop the others.
+- No slices of text by position (`&text[a..b]`), which panic in the middle of a letter. The files that
+  take mail apart may use them, and `mail-core/src/hostile.rs` feeds them what a stranger could send. New
+  code that reads mail gets such a test too.
+- An exception is an `#[expect(…, reason = "…")]`, which warns once it is not needed any more.
+- `unsafe` says above it why it is sound.
+
+`cargo deny` looks for known holes in the crates, licenses that do not fit, and crates from elsewhere.
 
 `MAIL_DEMO=1 MAIL_SELFTEST=blocking MAIL_PROBE_ORIGIN=http://127.0.0.1:PORT cargo run -p app` opens a
 hostile message, presses everything in it and quits. A server of yours on that port sees what got out:

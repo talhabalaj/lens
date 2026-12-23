@@ -1,5 +1,10 @@
 //! Turns Gmail's message format into what the app stores.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use std::{collections::HashMap, ops::Range};
 
 use base64::{
@@ -94,7 +99,7 @@ impl Resource {
     pub(crate) fn header(&self, name: &str) -> &str {
         let mut headers = self.payload.headers.iter();
         let found = headers.find(|header| header.name.eq_ignore_ascii_case(name));
-        found.map(|header| header.value.trim()).unwrap_or_default()
+        found.map_or_default(|header| header.value.trim())
     }
 }
 
@@ -247,12 +252,17 @@ fn picture_kind(kind: &str, name: &str) -> Option<String> {
     Some(format!("image/{kind}"))
 }
 
-/// Where HTML refers to pictures in the same message (`cid:`), with the name it uses for each.
+/// Where HTML refers to pictures in the same message (`cid:`), with the name it uses for each. In
+/// order, and none inside another.
 pub fn places_of_pictures(html: &str) -> Vec<(Range<usize>, String)> {
     // The same length, so places in one are places in the other.
     let lower = html.to_ascii_lowercase();
-    let mut found = vec![];
+    let mut found: Vec<(Range<usize>, String)> = vec![];
     for (start, scheme) in lower.match_indices("cid:") {
+        // A name can hold what looks like the next one, as in `cid:(cid:x`.
+        if found.last().is_some_and(|(last, _)| last.end > start) {
+            continue;
+        }
         let before = lower[..start].trim_end();
         let begins = ["\"", "'", "(", "=", "&quot;", "&#39;", "&#34;"];
         if !begins.iter().any(|begin| before.ends_with(begin)) {
@@ -389,6 +399,23 @@ fn unescape(snippet: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            parse_people(text);
+            parse_sender(text);
+            unescape(text);
+            decode_percent(text);
+            picture_kind(text, text);
+            let mut end = 0;
+            for (range, _) in places_of_pictures(text) {
+                assert!(end <= range.start, "one place is inside another");
+                assert!(text.get(range.clone()).is_some());
+                end = range.end;
+            }
+        });
+    }
 
     #[test]
     fn senders() {

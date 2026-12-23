@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::Hold as _;
+
 /// For what nobody is waiting for: the text of mail that was not opened, and whole conversations.
 pub const BACKGROUND: u32 = 4_800;
 /// For the next part of a list. The user waits for it, but new mail and changes still go first.
@@ -28,15 +30,12 @@ impl Meter {
     }
 
     pub fn note(&self, units: u32) {
-        self.spent
-            .lock()
-            .unwrap()
-            .push_back((Instant::now(), units));
+        self.spent.hold().push_back((Instant::now(), units));
     }
 
     /// How long until `units` more stay below `limit`. Nothing if they do now.
     fn wait_for(&self, units: u32, limit: u32) -> Option<Duration> {
-        let mut spent = self.spent.lock().unwrap();
+        let mut spent = self.spent.hold();
         while spent
             .front()
             .is_some_and(|(at, _)| at.elapsed() >= self.minute)
@@ -92,6 +91,11 @@ pub fn cost(path: &str, query: &str) -> u32 {
         (_, _, Some("attachments")) => 20,
         _ => 5,
     }
+}
+
+/// What this many requests of the same kind cost.
+pub fn units(each: u32, count: usize) -> u32 {
+    u32::try_from(count).map_or(u32::MAX, |count| count.saturating_mul(each))
 }
 
 #[cfg(test)]

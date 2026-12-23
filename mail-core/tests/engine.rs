@@ -1,6 +1,8 @@
 //! The whole engine against a fake Gmail.
 
-#[allow(dead_code)]
+#![expect(clippy::unwrap_used, reason = "failing loudly is right here")]
+
+#[expect(dead_code, reason = "shared, and none needs all of it")]
 mod fake;
 
 use std::{
@@ -825,7 +827,7 @@ fn files_come_from_gmail_when_somebody_wants_them() {
     let get = |part: &str| {
         let (send, answer) = channel();
         attachments.get("files".into(), part.into(), move |file| {
-            send.send(file).unwrap()
+            send.send(file).unwrap();
         });
         answer.recv_timeout(Duration::from_secs(20)).unwrap()
     };

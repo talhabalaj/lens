@@ -1,6 +1,8 @@
 //! Asks the real Claude or Codex for replies to made-up conversations, for what is in them and for
 //! searches, to see how good and how fast they are. `cargo run -p mail-core --example suggest -- claude ~/.claude sonnet`
 
+#![expect(clippy::unwrap_used, reason = "failing loudly is right here")]
+
 use std::{path::PathBuf, time::Instant};
 
 use mail_core::{Helper, Original, Person, Recipients, Setup, Stop, describe_conversation};

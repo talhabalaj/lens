@@ -3,6 +3,11 @@
 //! A helper writes both, so nothing here takes its word for more than it has to: a fact that is not in
 //! the mail word for word is dropped, and Lens makes calendar entries and addresses of pages itself.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use jiff::{
     Timestamp, ToSpan as _,
     civil::{Date, Time},
@@ -472,5 +477,16 @@ mod tests {
         assert_eq!(read(""), Err(Trouble::Failed));
         assert_eq!(read(&"a ".repeat(400)), Err(Trouble::Failed));
         assert_eq!(read_search(&json!({})), Err(Trouble::Failed));
+    }
+
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            has(text, "é");
+            has(&plain(text), text);
+            track(text, text);
+            folded(&escaped(text));
+            line(&serde_json::json!(text), 7);
+        });
     }
 }

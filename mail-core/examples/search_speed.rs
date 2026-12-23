@@ -2,6 +2,13 @@
 //!
 //!     cargo run --release -p mail-core --example search_speed
 
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::unwrap_used,
+    reason = "failing loudly is right here"
+)]
+
 use std::{
     path::Path,
     sync::mpsc::channel,
@@ -25,7 +32,7 @@ impl Dice {
 
     /// As in real text, a few words are everywhere and most are rare.
     fn word(&mut self) -> String {
-        let part = self.below(1 << 30) as f64 / (1 << 30) as f64;
+        let part = self.below(1 << 30) as f64 / f64::from(1 << 30);
         word(((WORDS as f64).powf(part) - 1.) as u64)
     }
 
@@ -169,10 +176,10 @@ fn main() {
 
     let (common, rare) = (word(0), word(30_000));
     let queries = [
-        common[..1].to_owned(),
-        common[..2].to_owned(),
+        common.chars().take(1).collect(),
+        common.chars().take(2).collect(),
         common.clone(),
-        rare.clone(),
+        rare,
         format!("{} {}", word(300), word(900)),
         format!("\"{} {}\"", word(1), word(2)),
         format!("from:{}", word(5)),

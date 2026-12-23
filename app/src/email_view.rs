@@ -15,6 +15,11 @@
 //! are off. A sender can still name elements so that they hide parts of `document`, which is why
 //! `OURS` takes the functions from where no name reaches.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -24,7 +29,7 @@ use std::{
 
 use gpui_kit::{App, Window};
 use gpui_webview::WebView;
-use mail_core::{File, Image};
+use mail_core::{File, Hold as _, Image};
 use wry::{
     BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, ProxyConfig, ProxyEndpoint,
     WebViewBuilder, http::Response,
@@ -745,7 +750,7 @@ impl Gate {
     pub fn open(&self, page: &Page) -> String {
         let url = page.url();
         let (Page::Message { images, .. } | Page::Conversation { images, .. }) = page;
-        *self.0.lock().unwrap() = Asked {
+        *self.0.hold() = Asked {
             url: url.clone(),
             at: Some(Instant::now()),
             frames: None,
@@ -756,7 +761,7 @@ impl Gate {
 
     /// Lets the messages in this page load too, if it is the one that the app asked for.
     fn serves(&self, page: &Page, html: &str) {
-        let mut asked = self.0.lock().unwrap();
+        let mut asked = self.0.hold();
         if matches!(page, Page::Conversation { .. }) && page.url() == asked.url {
             asked.frames = Some(html.into());
         }
@@ -764,15 +769,15 @@ impl Gate {
 
     /// The user asked for them while the page was already here.
     pub fn allow_images(&self) {
-        self.0.lock().unwrap().images = true;
+        self.0.hold().images = true;
     }
 
     fn allows_images(&self) -> bool {
-        self.0.lock().unwrap().images
+        self.0.hold().images
     }
 
     fn lets(&self, url: &str) -> bool {
-        let asked = self.0.lock().unwrap();
+        let asked = self.0.hold();
         let (page, place) = match url.split_once('#') {
             Some((page, _)) => (page, true),
             None => (url, false),
@@ -1097,5 +1102,38 @@ mod tests {
         for text in ["https://", "a.example javascript:alert(1)", "file:///x"] {
             assert_eq!(with_links(text), text);
         }
+    }
+
+    fn file(part: usize, name: &str) -> File {
+        File {
+            part: part.to_string(),
+            shown_as: Some(name.into()),
+            ..File::default()
+        }
+    }
+
+    #[test]
+    fn a_picture_inside_the_name_of_another_does_no_harm() {
+        assert_eq!(
+            with_pictures(
+                "<img src=cid:=cid:x>",
+                "a1",
+                &[file(1, "=cid:x"), file(2, "x")]
+            ),
+            "<img src=mail://message/picture/a1/1>"
+        );
+    }
+
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            // The sender names the files too, so every name can lead to one.
+            let names = mail_core::places_of_pictures(text).into_iter().enumerate();
+            let files: Vec<_> = names.map(|(ix, (_, name))| file(ix, &name)).collect();
+            with_pictures(text, "a1", &files);
+            with_images(text);
+            with_links(text);
+            without_actions(text);
+        });
     }
 }

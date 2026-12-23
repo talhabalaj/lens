@@ -8,7 +8,7 @@ use ureq::{Agent, unversioned::transport::DefaultConnector};
 use url::Url;
 
 use crate::{
-    Error, Result,
+    Error, Hold as _, Result,
     attachments::Connection,
     images::Outside,
     message::{Header, Resource},
@@ -72,7 +72,7 @@ impl Unsubscriber {
     /// Asks Gmail for the headers of this message, which are not kept here. Answers from another
     /// thread.
     pub fn ways(&self, message: String, answer: impl FnOnce(Result<Ways>) + Send + 'static) {
-        let gmail = self.connection.lock().unwrap().clone();
+        let gmail = self.connection.hold().clone();
         let anywhere = self.anywhere;
         self.pool.run(move || {
             let found = gmail.ok_or(Error::SignedOut);
@@ -365,7 +365,7 @@ mod tests {
                     let mut piece = [0; 4096];
                     match stream.read(&mut piece) {
                         Ok(length) if length > 0 => {
-                            request += &String::from_utf8_lossy(&piece[..length])
+                            request += &String::from_utf8_lossy(&piece[..length]);
                         }
                         _ => break,
                     }
@@ -429,5 +429,15 @@ mod tests {
         let agent = Agent::with_parts(config, DefaultConnector::default(), outside);
         assert!(agent.post(&origin).send(ONE_CLICK).is_err());
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            addresses(text);
+            without_comments(text);
+            tags(text);
+            host(text);
+        });
     }
 }

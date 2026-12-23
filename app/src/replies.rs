@@ -9,7 +9,7 @@ use std::{
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mail_core::{Helper, Leash, Setup, Standing, Store, Trouble, describe_conversation};
+use mail_core::{Helper, Hold as _, Leash, Setup, Standing, Store, Trouble, describe_conversation};
 
 use crate::{
     Mail,
@@ -166,7 +166,7 @@ impl Lack {
 
 /// The messages with these keys, as a helper gets them.
 pub fn conversation(store: &Mutex<Store>, keys: &[SharedString]) -> String {
-    let store = store.lock().unwrap();
+    let store = store.hold();
     let read = |key: &SharedString| store.original(key).ok().flatten();
     let messages: Vec<_> = keys.iter().filter_map(read).collect();
     let me = store.account().ok().flatten();
@@ -386,7 +386,7 @@ impl Mail {
             _ => 0,
         };
         let below = below.strip_prefix('\n').unwrap_or(below);
-        let below = &below[..below.floor_char_boundary(MOST_BELOW)];
+        let below = mail_core::beginning(below, MOST_BELOW);
         let take = ("Tab", "use this", Command::Write(Act::TakeOffer));
         let other = Command::Write(Act::NextOffer(true));
         let hints = (count > 0).then(|| {

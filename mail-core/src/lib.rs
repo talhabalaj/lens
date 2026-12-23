@@ -13,6 +13,9 @@ mod engine;
 pub mod files;
 mod gmail;
 mod helper;
+mod hold;
+#[cfg(test)]
+mod hostile;
 mod images;
 mod message;
 mod oauth;
@@ -30,12 +33,13 @@ pub use attachments::Attachments;
 pub use brief::{Brief, Fact, FactKind};
 pub use changes::{Act, Undo};
 pub use compose::{
-    Draft, DraftFile, Headers, Kind, MOST_BYTES, Original, Sender, TOO_LARGE, forward, from_mailto,
-    is_same_address, new_mail, read_people, reply, send_from, write_person,
+    Draft, DraftFile, Headers, Kind, MOST_BYTES, Original, Sender, TOO_LARGE, beginning, forward,
+    from_mailto, is_same_address, new_mail, read_people, reply, send_from, write_person,
 };
 pub use drafts::DraftNote;
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use helper::{Helper, Leash, Setup, Standing, Stop, Trouble, describe_conversation};
+pub use hold::Hold;
 pub use images::{Image, Images};
 pub use message::{File, Person, Recipients, places_of_pictures};
 pub use oauth::Client;

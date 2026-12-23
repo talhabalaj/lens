@@ -1,6 +1,11 @@
 //! The links of the open message. WebKit is never allowed to follow one: the app hears which link
 //! was clicked, looks at the address itself, and hands it to the browser.
 
+#![expect(
+    clippy::string_slice,
+    reason = "the places come from the same text, and a test tries hostile ones"
+)]
+
 use std::ops::Range;
 
 use async_channel::Receiver;
@@ -155,7 +160,7 @@ pub fn follow_pointer(points: Receiver<Pointer>, cx: &mut Context<Mail>) -> Task
                 next = later;
             }
             if next == Pointer::Back {
-                if mail.update(cx, |mail, cx| mail.close_message(cx)).is_err() {
+                if mail.update(cx, Mail::close_message).is_err() {
                     return;
                 }
                 continue;
@@ -293,7 +298,7 @@ impl Mail {
             // Holding V down must not choose a link.
             _ if event.is_held => return,
             letter if letter.len() == 1 && letter.as_bytes()[0].is_ascii_alphabetic() => {
-                lettered.typed += &letter.to_ascii_lowercase()
+                lettered.typed += &letter.to_ascii_lowercase();
             }
             _ => return,
         }
@@ -461,5 +466,18 @@ mod tests {
         // The page counts the ones that cannot open too.
         let first = link("https://a.example/a%20b");
         assert_eq!(found, [(0, first), (2, link("https://b.example/"))]);
+    }
+
+    #[test]
+    fn takes_anything_apart() {
+        crate::hostile::each(|text| {
+            for start in ["", "https://", "https://a.example/", "mailto:"] {
+                if let Some(link) = Link::new(&format!("{start}{text}")) {
+                    let (shown, host) = link.shown();
+                    assert!(shown.get(host).is_some(), "{shown}");
+                    link.mailbox();
+                }
+            }
+        });
     }
 }

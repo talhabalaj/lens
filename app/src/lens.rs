@@ -473,7 +473,7 @@ impl Mail {
     ) -> Stateful<Div> {
         hint_box(id, key, name, look).on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.run(command, window, cx)
+            this.run(command, window, cx);
         }))
     }
 
@@ -554,7 +554,7 @@ impl Mail {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_compose(window, cx);
                         if !this.is_writing() {
-                            this.show_split(ix, cx)
+                            this.show_split(ix, cx);
                         }
                     }))
             }))
@@ -613,7 +613,7 @@ impl Mail {
                 .child(bold(title).when_else(
                     narrow,
                     |this| this.min_w_0().truncate(),
-                    |this| this.flex_none(),
+                    Styled::flex_none,
                 ))
                 .when(!details.is_empty(), |this| {
                     this.child(
@@ -1165,7 +1165,7 @@ impl Mail {
                                 .mt(px(14.))
                                 .flex()
                                 .when(narrow, |this| this.flex_col().items_start())
-                                .when(!narrow, |this| this.items_center())
+                                .when(!narrow, Styled::items_center)
                                 .gap(px(if narrow { 12. } else { 18. }))
                                 .child(button)
                                 .child(
@@ -1429,7 +1429,7 @@ impl Mail {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_overlay(window, cx);
                     if !this.is_writing() {
-                        this.show_split(ix, cx)
+                        this.show_split(ix, cx);
                     }
                 }))
         });
@@ -1440,7 +1440,7 @@ impl Mail {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_overlay(window, cx);
                     if this.search.is_some() && !this.is_writing() {
-                        this.leave_search(cx)
+                        this.leave_search(cx);
                     }
                 }))
         });
@@ -1455,7 +1455,7 @@ impl Mail {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_overlay(window, cx);
                     if !this.is_writing() {
-                        this.run(Command::Go, window, cx)
+                        this.run(Command::Go, window, cx);
                     }
                 }))
         });
@@ -1496,7 +1496,7 @@ impl Mail {
                                 .child("Notifications are off")
                                 .child(bold("Turn on").text_color(colors.gold))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run(Command::Notifications, window, cx)
+                                    this.run(Command::Notifications, window, cx);
                                 })),
                         )
                     })
@@ -1692,7 +1692,7 @@ impl Mail {
 
 /// The place that a search went on top of, or the one in the list.
 fn name_of_place(mail: &Mail) -> SharedString {
-    mail.elsewhere().map(name_of).unwrap_or_default()
+    mail.elsewhere().map_or_default(name_of)
 }
 
 /// Stands in for mail that is still on its way.

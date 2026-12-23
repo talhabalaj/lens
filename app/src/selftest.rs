@@ -38,6 +38,11 @@ fn report(name: &str, mut samples: Vec<Duration>) {
         return;
     }
     samples.sort();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a part of the length"
+    )]
     let ms = |q: f64| samples[((samples.len() - 1) as f64 * q) as usize].as_secs_f64() * 1e3;
     println!(
         "{name}: n={} p50={:.1}ms p95={:.1}ms p99={:.1}ms max={:.1}ms over25ms={}",
@@ -116,7 +121,7 @@ fn blocking(mail: Entity<Mail>, cx: &mut App) {
                 if let Err(error) = result {
                     println!("{step}: failed: {error}");
                 }
-            })
+            });
         };
         timers.timer(Duration::from_secs(1)).await;
         // Framed in a conversation and on its own, first without images from the web.
@@ -135,7 +140,7 @@ fn blocking(mail: Entity<Mail>, cx: &mut App) {
             timers.timer(Duration::from_millis(700)).await;
             run(cx, "after load", PAGE_STATE);
             if images && !alone {
-                mail.update(cx, |mail, cx| mail.show_images(cx));
+                mail.update(cx, Mail::show_images);
             }
             // The fixture's meta refresh fires after one second.
             timers.timer(Duration::from_millis(1500)).await;
@@ -189,7 +194,7 @@ fn timing(window: AnyWindowHandle, mail: Entity<Mail>, cx: &mut App) {
             window.activate_window();
         });
         pause(2000).await;
-        mail.update(cx, |mail, cx| mail.open_message(cx));
+        mail.update(cx, Mail::open_message);
         pause(300).await;
         take_loads(cx);
 
@@ -221,9 +226,9 @@ fn timing(window: AnyWindowHandle, mail: Entity<Mail>, cx: &mut App) {
         pause(500).await;
         let frames = begin(cx);
         for _ in 0..12 {
-            mail.update(cx, |mail, cx| mail.close_message(cx));
+            mail.update(cx, Mail::close_message);
             pause(250).await;
-            mail.update(cx, |mail, cx| mail.open_message(cx));
+            mail.update(cx, Mail::open_message);
             pause(250).await;
         }
         report("close and open: frame interval", intervals(&frames));
@@ -232,7 +237,7 @@ fn timing(window: AnyWindowHandle, mail: Entity<Mail>, cx: &mut App) {
         for step in 0..300 {
             let wave = ((step as f32) / 25.).sin();
             let _ = window.update(cx, |_, window, _| {
-                window.resize(size(px(1000. + 260. * wave), px(700. + 100. * wave)))
+                window.resize(size(px(1000. + 260. * wave), px(700. + 100. * wave)));
             });
             pause(16).await;
         }

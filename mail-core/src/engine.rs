@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    Attachments, Client, Error, Images, Result, Store, Unsubscriber,
+    Attachments, Client, Error, Hold as _, Images, Result, Store, Unsubscriber,
     attachments::Connection,
     changes,
     gmail::{self, Endpoints, Gmail},
@@ -27,7 +27,7 @@ use crate::{
 const POLL_WITH_PUSH: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(20);
 /// Gmail stops reporting changes after seven days unless it is asked again.
-const WATCH_AGAIN: Duration = Duration::from_secs(24 * 3600);
+const WATCH_AGAIN: Duration = Duration::from_hours(24);
 /// Gmail does not report new and renamed labels, so ask for them now and then.
 const LABELS_AGAIN: Duration = Duration::from_secs(300);
 
@@ -50,7 +50,7 @@ impl TokenStore {
 
     fn load(&self) -> Result<Option<String>> {
         match self {
-            Self::Memory(token) => Ok(token.lock().unwrap().clone()),
+            Self::Memory(token) => Ok(token.hold().clone()),
             Self::Keychain => match Self::entry()?.get_password() {
                 Ok(token) => Ok(Some(token)),
                 Err(keyring::v1::Error::NoEntry) => Ok(None),
@@ -62,7 +62,7 @@ impl TokenStore {
     fn save(&self, token: &str) -> Result<()> {
         match self {
             Self::Memory(saved) => {
-                *saved.lock().unwrap() = Some(token.into());
+                *saved.hold() = Some(token.into());
                 Ok(())
             }
             Self::Keychain => Self::entry()?.set_password(token).map_err(keychain),
@@ -72,7 +72,7 @@ impl TokenStore {
     fn delete(&self) -> Result<()> {
         match self {
             Self::Memory(token) => {
-                *token.lock().unwrap() = None;
+                *token.hold() = None;
                 Ok(())
             }
             Self::Keychain => match Self::entry()?.delete_credential() {
@@ -263,7 +263,7 @@ impl Engine {
                     worker.lists = worker_lists;
                     worker.writes = worker_writes;
                     worker.connection = worker_connection;
-                    worker.run(&inbox)
+                    worker.run(&inbox);
                 }
                 Err(error) => on_event(Event::Status(Status::Failed(error.to_string()))),
             })
@@ -310,7 +310,7 @@ impl Engine {
     /// Looks after drafts and mail to send, because the store has something new. Without a login
     /// they wait for one.
     pub fn send_mail(&self) {
-        if let Some(outbox) = &*self.writes.lock().unwrap() {
+        if let Some(outbox) = &*self.writes.hold() {
             let _ = outbox.send(Nudge::Look);
         }
     }
@@ -332,7 +332,7 @@ impl Engine {
     }
 
     fn ask(&self, ask: Ask) -> bool {
-        match &*self.asks.lock().unwrap() {
+        match &*self.asks.hold() {
             Some(asks) => asks.send(ask).is_ok(),
             None => false,
         }
@@ -343,7 +343,7 @@ impl Engine {
     /// in.
     pub fn list(&self, place: &Place, top: bool) -> bool {
         let place = place.clone();
-        match &*self.lists.lock().unwrap() {
+        match &*self.lists.hold() {
             Some(lists) => lists.send(More { place, top }).is_ok(),
             None => false,
         }
@@ -352,7 +352,7 @@ impl Engine {
     /// Downloads the text of these messages next, because the user is looking at them.
     pub fn want_bodies(&self, ids: Vec<String>) {
         // Not a request to the worker, which may be busy with a sync.
-        if let Some(wanted) = &*self.wanted.lock().unwrap() {
+        if let Some(wanted) = &*self.wanted.hold() {
             let _ = wanted.send(ids);
         }
     }
@@ -445,7 +445,7 @@ impl Worker {
                 }
                 // Gmail was out of reach, so first see what happened to that mail.
                 Request::SendChanges if self.unsent + self.failures > 0 => {
-                    waiting.push_back(Request::Sync)
+                    waiting.push_back(Request::Sync);
                 }
                 Request::SendChanges => {
                     if let Err(error) = self.send_changes() {
@@ -493,21 +493,21 @@ impl Worker {
             self.config.backoff * 60,
             self.on_event.clone(),
         );
-        *self.wanted.lock().unwrap() = Some(session.wanted.clone());
-        *self.asks.lock().unwrap() = Some(session.asks.clone());
-        *self.lists.lock().unwrap() = Some(session.lists.clone());
-        *self.writes.lock().unwrap() = Some(session.outbox.clone());
-        *self.connection.lock().unwrap() = Some(session.gmail.clone());
+        *self.wanted.hold() = Some(session.wanted.clone());
+        *self.asks.hold() = Some(session.asks.clone());
+        *self.lists.hold() = Some(session.lists.clone());
+        *self.writes.hold() = Some(session.outbox.clone());
+        *self.connection.hold() = Some(session.gmail.clone());
         self.session = Some(session);
     }
 
     fn disconnect(&mut self) {
         self.session = None;
-        *self.wanted.lock().unwrap() = None;
-        *self.asks.lock().unwrap() = None;
-        *self.lists.lock().unwrap() = None;
-        *self.writes.lock().unwrap() = None;
-        *self.connection.lock().unwrap() = None;
+        *self.wanted.hold() = None;
+        *self.asks.hold() = None;
+        *self.lists.hold() = None;
+        *self.writes.hold() = None;
+        *self.connection.hold() = None;
     }
 
     /// Mail stays readable, and signing in again carries on from here.
@@ -634,7 +634,7 @@ impl Worker {
         let _ = self.send_changes();
         // Until everything is deleted, or a draft could come in after that.
         let writing = self.session.as_ref().map(|it| it.writing.clone());
-        let _writing = writing.as_ref().map(|it| it.lock().unwrap());
+        let _writing = writing.as_ref().map(|it| it.hold());
         if let Some(session) = &self.session {
             let _ = outbox::save_all(&session.gmail, &mut self.store);
         }
@@ -673,7 +673,7 @@ impl Worker {
                 next.push(Request::Sync);
                 next
             }
-            Ok(false) => Vec::from_iter(interrupted.into_inner().unwrap()),
+            Ok(false) => Vec::from_iter(interrupted.hold().take()),
             Err(error) => {
                 self.status(Status::SignedOut {
                     note: Some(error.to_string()),
@@ -695,7 +695,7 @@ impl Worker {
             Ok(Request::Sync | Request::SendChanges | Request::Labels)
             | Err(std::sync::mpsc::TryRecvError::Empty) => false,
             Ok(request) => {
-                *interrupted.lock().unwrap() = Some(request);
+                *interrupted.hold() = Some(request);
                 true
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
