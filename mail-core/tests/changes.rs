@@ -149,7 +149,7 @@ fn archives_a_whole_conversation_and_takes_it_back() {
     // One request for all of them.
     let changes = fake.state().changes.clone();
     assert_eq!(changes.len(), 1);
-    assert!(changes[0].starts_with("/threads/a/modify "));
+    assert!(changes[0].starts_with("/messages/batchModify "));
     let inbox = |fake: &Fake| {
         let labels = all_labels(fake).into_iter();
         labels
@@ -292,9 +292,6 @@ fn trash_and_spam_can_be_taken_back() {
         run.sync();
         assert_eq!(run.store.conversation("a").unwrap().len(), 4);
     }
-    let changes = &fake.state().changes;
-    assert_eq!(changes[0], "/threads/a/trash");
-    assert_eq!(changes[1], "/threads/a/untrash");
 }
 
 #[test]
@@ -306,6 +303,7 @@ fn nothing_stays_in_the_trash_that_was_not_here_yet() {
     run.up_to_date();
     let before = all_labels(&fake);
     let undo = run.act("a", Act::Trash);
+    fake.state().threads_limited = 0;
     run.sent();
     assert_eq!(fake.state().labels_of("m1"), ["TRASH"]);
     run.undo(&undo);
@@ -566,24 +564,25 @@ fn changes_many_at_once_with_one_undo() {
 }
 
 #[test]
-fn a_few_conversations_go_one_by_one_and_so_do_incomplete_ones() {
+fn what_is_missing_of_a_conversation_is_fetched_before_it_changes() {
     let (fake, mut run, path, threads) = many("few", 8);
     run.store.change_all(&threads[..3], &Act::Archive).unwrap();
     run.engine.send_changes();
     run.sent();
     let changes = std::mem::take(&mut fake.state().changes);
-    assert_eq!(changes.len(), 3);
-    assert!(changes.iter().all(|change| change.starts_with("/threads/")));
-    // Of one, nobody knows whether every message is here.
+    assert_eq!(changes.len(), 1);
+    // As if one of its messages had never been here.
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute("DELETE FROM whole_threads WHERE thread_id = 't1'", [])
-        .unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    db.execute_batch(
+        "DELETE FROM whole_threads WHERE thread_id = 't1'; DELETE FROM messages WHERE id = 'm3';",
+    )
+    .unwrap();
     run.store.change_all(&threads, &Act::Trash).unwrap();
     run.engine.send_changes();
     run.sent();
     let changes = fake.state().changes.clone();
-    assert_eq!(changes.len(), 2, "{changes:?}");
-    assert!(changes.contains(&"/threads/t1/trash".into()));
+    assert_eq!(changes.len(), 1, "{changes:?}");
     assert!(
         all_labels(&fake)
             .iter()
@@ -736,4 +735,48 @@ fn asks_only_for_the_headers_that_say_how_to_unsubscribe() {
     assert_eq!(ways("m2").unwrap(), Default::default());
     fake.state().relabel("m4", &["SPAM"]);
     assert!(ways("m4").is_err());
+}
+
+#[test]
+fn an_answer_that_is_not_here_yet_is_not_changed_along() {
+    for act in [Act::Archive, Act::Trash, Act::Spam] {
+        let (fake, mut run, _) = ready(&format!("not-yet-{act:?}"));
+        eventually("it is complete", || run.store.is_whole("a").unwrap());
+        // Gmail has not told anyone yet.
+        fake.state().add(part(6, "a", &["INBOX", "UNREAD"]));
+        run.act("a", act.clone());
+        run.sent();
+        assert_eq!(fake.state().labels_of("m6"), ["INBOX", "UNREAD"], "{act:?}");
+        assert_ne!(all_labels(&fake)[1], ["INBOX"], "{act:?}");
+        while run.events.try_recv().is_ok() {}
+        run.engine.sync();
+        let new = run.wait_for(|event| match event {
+            Event::NewMail(new) => Some(new),
+            _ => None,
+        });
+        assert_eq!(new[0].id, "m6");
+        eventually("it is in the inbox", || run.shows("a"));
+    }
+}
+
+#[test]
+fn an_answer_that_comes_with_the_rest_of_a_conversation_is_news() {
+    let (fake, path) = (mailbox(), database("rest"));
+    fake.state().threads_limited = 100_000;
+    let mut run = run(&fake, &path);
+    run.up_to_date();
+    // Not complete here, so Lens asks for all of it before it archives, and gets this too.
+    fake.state().add(part(6, "a", &["INBOX", "UNREAD"]));
+    fake.state().threads_limited = 0;
+    run.act("a", Act::Archive);
+    run.sent();
+    assert_eq!(fake.state().labels_of("m6"), ["INBOX", "UNREAD"]);
+    assert_eq!(fake.state().labels_of("m2"), [] as [&str; 0]);
+    run.engine.sync();
+    let new = run.wait_for(|event| match event {
+        Event::NewMail(new) => Some(new),
+        _ => None,
+    });
+    assert_eq!(new[0].id, "m6");
+    eventually("it is in the inbox", || run.shows("a"));
 }

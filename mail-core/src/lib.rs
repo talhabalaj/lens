@@ -4,44 +4,40 @@
 //! Claude or Codex suggest a reply. No UI.
 //! Only drafts are ever deleted for good.
 
-mod attachments;
-mod brief;
-mod changes;
-mod compose;
-mod drafts;
+mod ai;
+mod content;
 mod engine;
-pub mod files;
-mod gmail;
-mod helper;
+mod google;
 mod hold;
 #[cfg(test)]
 mod hostile;
-mod images;
-mod message;
-mod oauth;
-mod outbox;
-mod places;
+mod mailbox;
 mod pool;
-mod quota;
-mod search;
 mod session;
-mod store;
-mod sync;
-mod unsubscribe;
+mod writing;
+
+// So that a file is `crate::drafts` everywhere, whatever folder it is in.
+use ai::{brief, helper};
+pub use content::files;
+use content::{attachments, html, images, unsubscribe};
+use google::{gmail, oauth, quota};
+use mailbox::{changes, message, places, search, store, sync};
+use writing::{compose, drafts, outbox};
 
 pub use attachments::Attachments;
 pub use brief::{Brief, Fact, FactKind};
 pub use changes::{Act, Undo};
 pub use compose::{
     Draft, DraftFile, Headers, Kind, MOST_BYTES, Original, Sender, TOO_LARGE, beginning, forward,
-    from_mailto, is_same_address, new_mail, read_people, reply, send_from, write_person,
+    from_mailto, new_mail, read_people, reply, send_from, write_person,
 };
 pub use drafts::DraftNote;
 pub use engine::{Config, Engine, Event, NewMail, Status, TokenStore};
 pub use helper::{Helper, Leash, Setup, Standing, Stop, Trouble, describe_conversation};
 pub use hold::Hold;
+pub use html::{places_of_pictures, web_images};
 pub use images::{Image, Images};
-pub use message::{File, Person, Recipients, places_of_pictures};
+pub use message::{File, Person, Recipients};
 pub use oauth::Client;
 pub use outbox::{Leaving, Outgoing, UNDO_SEND};
 pub use places::{Listing, Place, Shelf};

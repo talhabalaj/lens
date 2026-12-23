@@ -868,3 +868,74 @@ fn files_come_from_gmail_when_somebody_wants_them() {
     assert_eq!(picture("3"), None);
     assert!(!fake.state().calls.contains_key(whole));
 }
+
+#[test]
+fn what_was_under_way_does_not_come_back_after_signing_out() {
+    let fake = mailbox(10);
+    fake.state().slow_threads = Some(Duration::from_millis(700));
+    let run = run(&fake, &database("sign-out-race"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.wait_until(|| fake.state().calls.contains_key("slow"));
+    run.engine.sign_out();
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(run.ids().is_empty());
+}
+
+#[test]
+fn a_rest_of_a_mailbox_does_not_mix_into_the_next_one() {
+    let path = database("rest-of-another");
+    let fake = mailbox(1);
+    let run = run(&fake, &path, None);
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet)
+         VALUES ('old', 'old', 1, '', '', '', '');
+         INSERT INTO message_labels VALUES ('old', 'INBOX');",
+    )
+    .unwrap();
+    assert_eq!(run.ids(), ["old"]);
+    run.engine.sign_in();
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.ids(), ["m0"]);
+}
+
+#[test]
+fn announces_all_new_mail_after_a_failure_halfway() {
+    let fake = mailbox(1);
+    let run = run(&fake, &database("news"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    {
+        // The first batch arrives, and the second one fails for longer than one sync tries.
+        let mut state = fake.state();
+        state.broken = ("m55".into(), 6);
+        for ix in 1..61 {
+            state.add(plain(ix));
+        }
+    }
+    run.engine.sync();
+    let new = run.wait_for(|event| match event {
+        Event::NewMail(new) => Some(new.len()),
+        _ => None,
+    });
+    assert_eq!(new, 60);
+}
+
+#[test]
+fn listens_for_new_mail_once_gmail_lets_it() {
+    let fake = mailbox(1);
+    fake.state().no_watch = 1;
+    let run = run(&fake, &database("watch-later"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert!(!fake.state().watched);
+    run.wait_until(|| {
+        run.engine.sync();
+        fake.state().watched
+    });
+    // Nobody asks for this one.
+    while run.events.try_recv().is_ok() {}
+    std::thread::sleep(Duration::from_millis(1200));
+    fake.deliver(plain(7));
+    run.wait_for(|event| matches!(event, Event::NewMail(_)).then_some(()));
+}

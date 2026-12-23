@@ -104,11 +104,24 @@ that are not in the conversation, and makes the tracking links itself. A summary
 ## Layout
 
 ```
-app/         GPUI app: the list, the reader, commands, the editor
+app/src/     GPUI app. main.rs holds the window's state and what each key does, and mailbox.rs where
+             the mail comes from
+  list/      the rows, other places, search, several at once
+  reading/   the open conversation: its text, links, files, summary, unsubscribing
+  writing/   the editor and suggested replies
+  window/    the bars, commands, keys, menus and settings
+  look/      colors, sizes and movement
+  macos/     what only macOS has
+  samples/   sample mail and the checks that run on it
 app/macos/   Info.plist, icon, bundle script
-mail-core/   Gmail, sync, search and SQLite, no UI. examples/fake_gmail.rs is a stand-in server,
-             examples/search_speed.rs times a search in 50,000 made-up messages,
-             examples/list_speed.rs the lists
+mail-core/src/  no UI. engine.rs runs everything else on threads of its own
+  google/    the login, the Gmail API and its limits
+  mailbox/   the copy of the mail in SQLite, sync, changes, search
+  writing/   making mail, drafts, sending
+  content/   HTML, pictures, files, ways to unsubscribe
+  ai/        asking Claude or Codex
+mail-core/examples/  fake_gmail.rs is a stand-in server, search_speed.rs times a search in 50,000
+             made-up messages, list_speed.rs the lists
 site/        lens.apps.balaj.me (Cloudflare Worker)
 ```
 
@@ -142,7 +155,11 @@ hostile message, presses everything in it and quits. A server of yours on that p
 nothing but four images, and only in the second half, which allows them. WebKit does not use its
 blocked proxy for addresses of this Mac, so pressing links also makes a few empty connections there.
 
-`.github/workflows/ci.yml` runs them on every push. `site-deploy.yml` deploys `site/` from `main` once
+Two more, for people and for coding agents, are in `.claude/skills`. `verify-sending/check.py` tries every order of
+crashes, lost answers and key presses on a model of sending a mail. `verify-lens/lens` drives the real window
+against the made-up Gmail and takes pictures of it.
+
+`.github/workflows/ci.yml` runs the others on every push. `site-deploy.yml` deploys `site/` from `main` once
 the repository has the variables `CLOUDFLARE_CI_ENABLED=true` and `CLOUDFLARE_ACCOUNT_ID`, and the
 secret `CLOUDFLARE_API_TOKEN`.
 

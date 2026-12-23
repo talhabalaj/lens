@@ -11,7 +11,8 @@
 //! Climbing` an email. `labels ID INBOX UNREAD` changes a message as another device would.
 //! `outgoing` prints the mail that was sent, `drafts` how many there are, and `draft TEXT` begins one
 //! elsewhere. The next mail is `reject`ed, `vanish`es, or gets `lost`; or it is sent without an
-//! answer: `unanswered`.
+//! answer: `unanswered`. With `phone`, the next draft goes out from a phone as soon as it is saved,
+//! and the app does not hear that it was saved.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -359,6 +360,10 @@ fn main() {
                     "lost" => Mishap::Lost,
                     _ => Mishap::Unanswered,
                 });
+                continue;
+            }
+            ("phone", _) => {
+                fake.state().phone_sends = Some(false);
                 continue;
             }
             (answer @ ("refuse" | "accept"), _) => {

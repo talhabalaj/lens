@@ -43,6 +43,7 @@ pub struct Session {
     pub writing: Arc<Mutex<()>>,
     /// Gmail tells us about changes, so there is little need to ask.
     pushed: Arc<AtomicBool>,
+    listening: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
 
@@ -104,6 +105,7 @@ impl Session {
             outbox,
             writing,
             pushed: Default::default(),
+            listening: Default::default(),
             closed: Default::default(),
         }
     }
@@ -117,10 +119,17 @@ impl Session {
         self.pushed.load(Ordering::Relaxed)
     }
 
+    /// Whether `listen` is still at work. It gives up if Gmail will not have it.
+    pub fn is_listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
+    }
+
     /// Calls `changed` whenever Gmail reports a change, from now on.
     pub fn listen(&self, retry: Duration, changed: impl Fn() + Send + 'static) {
         let gmail = self.gmail.clone();
         let (pushed, closed) = (self.pushed.clone(), self.closed.clone());
+        let listening = self.listening.clone();
+        listening.store(true, Ordering::Relaxed);
         spawn("mail-push", move || {
             while !closed.load(Ordering::Relaxed) {
                 match gmail.wait_for_change() {
@@ -139,6 +148,7 @@ impl Session {
                         },
                     ) => {
                         pushed.store(false, Ordering::Relaxed);
+                        listening.store(false, Ordering::Relaxed);
                         return;
                     }
                     Err(_) => {

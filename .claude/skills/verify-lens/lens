@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Drives the real Lens against a made-up Gmail on this Mac. Never touches a real mailbox.
+
+  lens start [--name N] [--theme light|dark] [--demo] [--keep] [--attach FILE]
+                          builds, starts and signs in. --keep goes on with the mail of the last run
+  lens doctor             is this instance worth driving? Only looks
+  lens do 'COMMAND' …     to the window: 'key cmd-enter', 'type "Hello"', 'click label:Settings',
+                          'find role:listboxoption', 'wait 300', 'resize 390 780'
+  lens gmail 'LINE' …     to the made-up Gmail: '' is new mail, outgoing, changes, drafts, offline, online,
+                          lost, unanswered, vanish, reject, phone, 'labels ID INBOX STARRED', 'draft TEXT'
+  lens db 'SELECT …'      reads the mail database, never writes
+  lens wait 'SELECT …' VALUE [SECONDS]   until the first value is VALUE
+  lens shot NAME [WIDTH …]               a picture of the window at each width, 1240 if none
+  lens crash              ends Lens at once, like a power cut. `start --keep` goes on from there
+  lens stop               ends what `start` started and deletes its mail. The evidence stays
+
+--name (or LENS_RUN) tells several instances apart, also for the other commands. The default is `one`.
+"""
+import json, os, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+APP = REPO / "target/debug/app"
+GMAIL = REPO / "target/debug/examples/fake_gmail"
+
+
+def stop_with(why):
+    print(why, file=sys.stderr)
+    sys.exit(1)
+
+
+def option(args, name, default=None):
+    if name not in args:
+        return default
+    at = args.index(name)
+    if at + 1 == len(args):
+        stop_with(f"{name} needs a value")
+    value = args[at + 1]
+    del args[at : at + 2]
+    return value
+
+
+def flag(args, name):
+    found = name in args
+    if found:
+        args.remove(name)
+    return found
+
+
+class Run:
+    def __init__(self, name):
+        if not name.replace("-", "").isalnum():
+            stop_with("A name has only letters, digits and -")
+        self.name = name
+        self.folder = REPO / "target/verify-lens/runs" / name
+        self.evidence = REPO / "target/verify-lens/evidence" / name
+        self.file = self.folder / "state.json"
+        self.state = json.loads(self.file.read_text()) if self.file.exists() else {}
+
+    def save(self):
+        self.file.write_text(json.dumps(self.state, indent=2))
+
+    def note(self, asked, answer):
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        with (self.evidence / "transcript.txt").open("a") as out:
+            out.write(f"{time.strftime('%H:%M:%S')} {asked}\n    {str(answer).strip()}\n")
+
+    def alive(self, what):
+        """Still the process that `start` started, and not another one with its number."""
+        known = self.state.get(what)
+        return bool(known) and born(known["pid"]) == known["born"]
+
+    def need(self):
+        if not self.alive("app"):
+            stop_with(f"No Lens runs as “{self.name}”. See {self.folder / 'app.log'}, or run: lens start")
+
+    def drive(self, command, quiet=False):
+        with socket.socket(socket.AF_UNIX) as line:
+            line.settimeout(30)
+            line.connect(self.state["socket"])
+            line.sendall(command.encode() + b"\n")
+            answer = line.makefile().readline()
+        if not quiet:
+            self.note(f"lens do {command!r}", answer)
+        return json.loads(answer or '{"ok": false, "error": "no answer"}')
+
+    def gmail(self, text):
+        log = self.folder / "gmail.log"
+        start = log.stat().st_size
+        with open(self.state["fifo"], "w") as line:
+            line.write(text + "\n")
+        if text not in ("outgoing", "changes", "drafts"):
+            time.sleep(0.3)
+            return ""
+        for _ in range(50):
+            answer = log.read_bytes()[start:].decode()
+            if answer.endswith("end\n"):
+                return answer[: -len("end\n")]
+            time.sleep(0.1)
+        stop_with("The made-up Gmail does not answer")
+
+    def query(self, sql):
+        path = self.folder / "mail/mail.db"
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+    def wait(self, sql, wanted, seconds):
+        end, last = time.time() + seconds, None
+        while time.time() < end:
+            try:
+                rows = self.query(sql)
+                last = rows[0][0] if rows else None
+                if str(last) == wanted:
+                    return True, last
+            except sqlite3.Error as error:
+                last = error
+            time.sleep(0.1)
+        return False, last
+
+    def window(self):
+        found = subprocess.run(["swift", HERE / "window-id.swift", str(self.state["app"]["pid"])], capture_output=True, text=True)
+        return found.stdout.strip()
+
+
+def born(pid):
+    done = subprocess.run(["ps", "-o", "lstart=,comm=", "-p", str(pid)], capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def spawn(command, env, log, stdin):
+    with open(log, "a") as out:
+        child = subprocess.Popen(command, env=env, stdin=stdin, stdout=out, stderr=out, start_new_session=True)
+    time.sleep(0.2)
+    return {"pid": child.pid, "born": born(child.pid)}
+
+
+def two_free_ports():
+    """It also takes the port after its own, for the senders of lists."""
+    for _ in range(50):
+        with socket.socket() as first, socket.socket() as second:
+            first.bind(("127.0.0.1", 0))
+            port = first.getsockname()[1]
+            try:
+                second.bind(("127.0.0.1", port + 1))
+                return port
+            except OSError:
+                pass
+    stop_with("No two free ports in a row")
+
+
+def start_gmail(run, env):
+    os.mkfifo(run.state["fifo"])
+    # Open for both, so that it never sees an end.
+    line = os.open(run.state["fifo"], os.O_RDWR)
+    log = run.folder / "gmail.log"
+    for _ in range(5):
+        port = two_free_ports()
+        run.state["origin"] = f"http://127.0.0.1:{port}"
+        run.state["gmail"] = spawn([GMAIL, str(port)], env, log, line)
+        run.save()
+        # Another instance may have taken the ports just now. Then it ends at once.
+        for _ in range(50):
+            if run.state["origin"] in log.read_text() and run.alive("gmail"):
+                return
+            if not run.alive("gmail"):
+                break
+            time.sleep(0.1)
+    stop_with(f"The made-up Gmail does not start. See {log}")
+
+
+def build():
+    for what in (["-p", "app", "--features", "driver"], ["-p", "mail-core", "--example", "fake_gmail"]):
+        if subprocess.run(["cargo", "build", "--locked", "-q", *what], cwd=REPO).returncode:
+            stop_with("It does not build, so there is nothing to verify")
+
+
+def start(run, args):
+    theme = option(args, "--theme", "light")
+    attach = option(args, "--attach")
+    demo, keep = flag(args, "--demo"), flag(args, "--keep")
+    if args:
+        stop_with(f"What is {args[0]}?")
+    if run.alive("app"):
+        stop_with(f"“{run.name}” runs already. Stop it, or choose another --name")
+    build()
+    if keep and not run.alive("gmail"):
+        stop_with("Nothing to keep: the made-up Gmail of that run has ended")
+    if not keep:
+        end(run)
+        run.state = {}
+        run.folder.mkdir(parents=True)
+        # Paths to sockets have to be short.
+        run.state["folder"] = tempfile.mkdtemp(prefix="lens-", dir="/tmp")
+        run.state["socket"] = run.state["folder"] + "/window"
+        run.state["fifo"] = run.state["folder"] + "/gmail"
+        run.save()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("MAIL_")}
+    env |= {
+        "GPUI_KIT_DRIVER": "socket:" + run.state["socket"],
+        "MAIL_APPEARANCE": theme,
+        "MAIL_LOG_OPENS": "1",
+        "MAIL_SAVE_FOLDER": str(run.folder / "saved"),
+    }
+    if attach:
+        env["MAIL_ATTACH"] = str(Path(attach).resolve())
+    if demo:
+        env["MAIL_DEMO"] = "1"
+    elif not keep:
+        start_gmail(run, env)
+    if not demo:
+        env["MAIL_FAKE_GMAIL"] = run.state["origin"]
+        env["MAIL_FAKE_DATABASE"] = str(run.folder / "mail/mail.db")
+    Path(run.state["socket"]).unlink(missing_ok=True)
+    log = run.folder / "app.log"
+    before = log.stat().st_size if log.exists() else 0
+    run.state["app"] = spawn([APP], env, log, subprocess.DEVNULL)
+    run.save()
+    for _ in range(100):
+        try:
+            if run.drive("windows", quiet=True).get("ok"):
+                break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        stop_with(f"The window does not answer. See {log}")
+    if not demo:
+        sign_in(run, log, before, "cmd-i" if keep else "enter")
+    print(f"“{run.name}” is ready. Evidence goes to {run.evidence.relative_to(REPO)}")
+
+
+def sign_in(run, log, before, key):
+    """As the user does it: Enter in the empty window or ⌘I beside mail, and then “Allow” on the page that
+    opens. The login is only kept in memory here, so it is gone after each end."""
+    page = None
+    for _ in range(20):
+        run.drive(f"key {key}", quiet=True)
+        for _ in range(10):
+            lines = log.read_bytes()[before:].decode().splitlines()
+            page = next((line[5:] for line in lines if line.startswith("open http://127.0.0.1")), None)
+            if page:
+                break
+            time.sleep(0.1)
+        if page:
+            break
+    if not page:
+        stop_with(f"Lens did not open the page to sign in. See {log}")
+    urllib.request.urlopen(page, timeout=10).read()
+    in_inbox = "SELECT count(*) >= 200 FROM message_labels WHERE label_id = 'INBOX'"
+    texts = "SELECT count(*) > 20 FROM bodies"
+    for sql in (in_inbox, texts):
+        ok, last = run.wait(sql, "1", 30)
+        if not ok:
+            stop_with(f"The mail did not arrive: {last}")
+
+
+def newest_source():
+    files = [REPO / "Cargo.lock"]
+    for folder in ("app/src", "app/fixtures", "mail-core/src"):
+        files += [file for file in (REPO / folder).rglob("*") if file.is_file()]
+    return max(files, key=lambda file: file.stat().st_mtime)
+
+
+def doctor(run):
+    checks = [("Lens runs, and `start` started it", run.alive("app"))]
+    if checks[0][1]:
+        try:
+            checks.append(("its window answers", run.drive("windows", quiet=True).get("ok", False)))
+        except OSError as error:
+            checks.append((f"its window answers ({error})", False))
+        source = newest_source()
+        is_new = APP.stat().st_mtime >= source.stat().st_mtime
+        checks.append((f"it is built from the code as it is (newest: {source.relative_to(REPO)})", is_new))
+        if "origin" in run.state:
+            port = run.state["origin"].rsplit(":", 1)[1]
+            owner = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+            ours = run.alive("gmail") and owner.stdout.split() == [str(run.state["gmail"]["pid"])]
+            checks.append((f"the made-up Gmail has port {port}", ours))
+            try:
+                account = run.query("SELECT value FROM meta WHERE key = 'account'")
+            except sqlite3.Error:
+                account = []
+            checks.append((f"signed in as {account[0][0] if account else 'nobody'}", account == [("me@personal.example",)]))
+        checks.append(("macOS lets this take pictures of the window", bool(run.window())))
+    for what, ok in checks:
+        print(("ok    " if ok else "WRONG ") + what)
+    sys.exit(0 if all(ok for _, ok in checks) else 1)
+
+
+def shot(run, args):
+    name, widths = args[0], [int(width) for width in args[1:]] or [1240]
+    number = run.window()
+    if not number:
+        stop_with("There is no window to take a picture of")
+    run.evidence.mkdir(parents=True, exist_ok=True)
+    for width in widths:
+        # Twice, so that it is drawn again.
+        for command in (f"resize {width + 1} 780", f"resize {width} 780", "wait 500"):
+            run.drive(command, quiet=True)
+        file = run.evidence / f"{name}-{width}.png"
+        done = subprocess.run(["screencapture", "-x", "-o", f"-l{number}", file])
+        if done.returncode or not file.exists():
+            stop_with("No picture. Allow Screen Recording for the program that runs this, in System Settings")
+        run.note(f"lens shot {name} {width}", file.name)
+        print(file)
+
+
+def end(run):
+    for what in ("app", "gmail"):
+        if not run.alive(what):
+            continue
+        pid = run.state[what]["pid"]
+        if what == "app":
+            try:
+                run.drive("quit", quiet=True)
+            except OSError:
+                pass
+        else:
+            os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            if not run.alive(what):
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    folder = run.state.get("folder", "")
+    if folder.startswith("/tmp/lens-"):
+        shutil.rmtree(folder, ignore_errors=True)
+    if run.folder.exists():
+        shutil.rmtree(run.folder)
+
+
+def main():
+    args = sys.argv[1:]
+    run = Run(option(args, "--name", os.environ.get("LENS_RUN", "one")))
+    if not args:
+        stop_with(__doc__)
+    what = args.pop(0)
+    if what == "start":
+        start(run, args)
+    elif what == "doctor":
+        doctor(run)
+    elif what == "stop":
+        end(run)
+        print(f"Ended. Evidence: {run.evidence.relative_to(REPO)}" if run.evidence.exists() else "Ended.")
+    elif what == "crash":
+        run.need()
+        os.kill(run.state["app"]["pid"], signal.SIGKILL)
+        run.note("lens crash", "killed")
+    elif what == "do" and args:
+        run.need()
+        for command in args:
+            answer = run.drive(command)
+            print(json.dumps(answer, ensure_ascii=False))
+            if not answer.get("ok"):
+                sys.exit(1)
+    elif what == "gmail" and args:
+        for line in args:
+            answer = run.gmail(line)
+            run.note(f"lens gmail {line!r}", answer)
+            print(answer, end="")
+    elif what == "db" and len(args) == 1:
+        rows = run.query(args[0])
+        run.note(f"lens db {args[0]!r}", rows)
+        for row in rows:
+            print(" | ".join(str(value) for value in row))
+    elif what == "wait" and len(args) in (2, 3):
+        ok, last = run.wait(args[0], args[1], float(args[2]) if len(args) == 3 else 10)
+        run.note(f"lens wait {args[0]!r} {args[1]}", last)
+        print(last)
+        sys.exit(0 if ok else 1)
+    elif what == "shot" and args:
+        run.need()
+        shot(run, args)
+    else:
+        stop_with(__doc__)
+
+
+main()

@@ -380,7 +380,8 @@ struct Worker {
     lists: Lists,
     writes: Writes,
     connection: Connection,
-    watched: Option<Instant>,
+    /// When to ask Gmail again to tell us about changes.
+    watch_at: Option<Instant>,
     failures: u32,
     /// The same for telling Gmail about changes.
     unsent: u32,
@@ -407,7 +408,7 @@ impl Worker {
             lists: Lists::default(),
             writes: Writes::default(),
             connection: Connection::default(),
-            watched: None,
+            watch_at: None,
             failures: 0,
             unsent: 0,
             labeled: None,
@@ -484,7 +485,7 @@ impl Worker {
     }
 
     fn connect(&mut self, gmail: Gmail) {
-        self.watched = None;
+        self.watch_at = None;
         self.labeled = None;
         let session = Session::start(
             gmail,
@@ -577,13 +578,7 @@ impl Worker {
                     on_event(Event::MailChanged);
                 }
                 if !outcome.new.is_empty() {
-                    let new = outcome.new.into_iter().map(|message| NewMail {
-                        id: message.id,
-                        sender: message.sender,
-                        subject: message.subject,
-                        snippet: message.snippet,
-                    });
-                    on_event(Event::NewMail(new.collect()));
+                    on_event(Event::NewMail(outcome.new));
                 }
                 session.prefetch();
                 let _ = session.outbox.send(Nudge::Synced);
@@ -612,16 +607,18 @@ impl Worker {
     /// Has Gmail tell us about changes. If it will not, polling still works.
     fn watch(&mut self) {
         let Some(session) = &self.session else { return };
-        if self.watched.is_some_and(|at| at.elapsed() < WATCH_AGAIN) {
+        if self.watch_at.is_some_and(|at| Instant::now() < at) {
             return;
         }
-        let first = self.watched.is_none();
         let result = session.gmail.watch();
-        if matches!(result, Err(Error::Network(_))) {
-            return;
-        }
-        self.watched = Some(Instant::now());
-        if result.is_ok() && first {
+        let wait = match &result {
+            Ok(()) => WATCH_AGAIN,
+            Err(Error::Network(_)) => Duration::ZERO,
+            // Google may be busy, or somebody is just now giving the permission that is missing.
+            Err(_) => self.config.retry * 60,
+        };
+        self.watch_at = Some(Instant::now() + wait);
+        if result.is_ok() && !session.is_listening() {
             let requests = self.requests.clone();
             session.listen(self.config.retry, move || {
                 let _ = requests.send(Request::Sync);
@@ -716,9 +713,10 @@ impl Worker {
             other => other,
         })?;
         let gmail = self.gmail(token.clone());
-        // Never mix two mailboxes in one database.
+        // Never mix two mailboxes in one database. If it does not say whose mail it has, that can
+        // only be a rest of what was signed out of.
         let account = gmail.profile()?.email_address;
-        if self.store.account()?.is_some_and(|known| known != account) {
+        if self.store.account()?.as_ref() != Some(&account) {
             self.store.clear()?;
             (self.on_event)(Event::MailChanged);
         }

@@ -1,0 +1,107 @@
+---
+name: verify-lens
+description: Drives the real Lens app (the Mac mail window, not its tests) with keys against a made-up Gmail, and captures pictures, database rows and what reached Gmail as proof. Use to show that a change to the window, reading, writing, sending, search, sync or offline behaviour works for a user, to reproduce a bug by hand, or before you call visible work done.
+---
+
+# Verify Lens
+
+Lens is a Mac app in Rust with GPUI: `app/` is the window, `mail-core/` the mail. A debug build can be driven from
+a script without taking the focus, and `mail-core/examples/fake_gmail.rs` stands in for Gmail and Google's login. The
+helper `lens` in this folder joins them. The Gmail server is the only stand-in: window, database, sync and sending
+are the real ones. The website in `site/` is another surface and not covered.
+
+```sh
+export PATH="$PWD/.claude/skills/verify-lens:$PATH"   # in the root of the repository
+lens                                                   # lists all commands
+```
+
+**Never** use the Lens in Applications, `~/Library/Application Support/mail-client`, or a real account for this.
+Never run `cargo run -p app` without `MAIL_DEMO` or the variables that `lens start` sets: it opens the real mailbox.
+
+## Launch
+
+```sh
+lens start                 # light. Also --theme dark, --attach FILE (what ⌘U attaches), --name NAME
+```
+
+It builds the app with its `driver` feature and the made-up Gmail, starts both with an empty database, signs in as the
+user does, and waits until the inbox and the first texts are on disk. “`one` is ready” means that you can press keys. A
+build without changes takes about ten seconds; the first one takes minutes.
+
+`--demo` shows sample mail without any server or database: good for looks, useless as proof of sync or sending.
+
+Several instances can run side by side, each with its `--name` (or `LENS_RUN`): own ports, database, socket and window.
+They share only the build in `target/debug`, so do not change code while another one is being driven.
+
+## Doctor
+
+```sh
+lens doctor                # first, whenever something looks odd. It only looks
+```
+
+Exit 0 if the process is ours and answers, the build is newer than the code, the port belongs to our server, the made-up
+account is signed in, and macOS allows pictures of the window. Each line that begins with WRONG says what is not.
+
+## Drive
+
+```sh
+lens do 'key c' 'wait 300' 'type "Cy <cy@x.example>"' 'key tab'      # each argument is one command
+lens do 'find role:textinput'                                        # label, value and focus of each field
+lens gmail outgoing                                                  # what Gmail was given to send
+lens db "SELECT state FROM outbox"                                   # what is on disk
+lens wait "SELECT count(*) FROM outbox" 0 20                         # until it is so, at most 20 seconds
+```
+
+- **Keys are the handles.** Everything in Lens has one. `?` in the app lists them, and `app/src/main.rs` binds them
+  (`KeyBinding::new`). Write `cmd-enter`, `shift-tab`, `escape`, `?`.
+- Fields have labels: `Name or address`, `What it is about`, `Message`, `Search mail`. `click label:…` works for them.
+- Rows of the list and buttons are **not** found by `find`. Which row is highlighted, and what a bar says, you see in a
+  picture; what a row is, in the database.
+- After a key that changes the window, `wait 300`. For anything that goes to disk or to Gmail, use `lens wait`.
+- The driver of GPUI Kit knows more: `move`, `drag`, `scroll`, `record start FILE.mp4`. An unknown command
+  answers with what it expected.
+
+The journeys are in [features/README.md](features/README.md). Read the one for your change before you drive.
+
+## Evidence
+
+```sh
+lens shot after-send 1240 768 390 375      # one picture for each width
+```
+
+Everything goes to `target/verify-lens/evidence/NAME/`: the pictures, and `transcript.txt` with each command and its
+answer. `lens stop` leaves it alone, `cargo clean` does not: copy what has to last.
+
+What counts as proof:
+
+- The way of the user: keys and clicks in the window. Never write to the database, and call no function instead.
+- The action and what came of it: a picture before and after, not only the end.
+- The side effect beside the picture: the row (`lens db`) **and** what reached Gmail (`lens gmail outgoing`, `changes`).
+  “Sent to Cy” in the bar alone proves nothing.
+- Look at each picture yourself. For a visible change, take all four widths, and `--theme dark` too.
+- A journey that fails is a result. Say which command, what you expected and what came. Do not take an easier way.
+
+What the test setup really skips, seen by looking: links are printed as `open …` in
+`target/verify-lens/runs/NAME/app.log` and not opened, `⌘S` saves in `runs/NAME/saved`, `⌘U` takes the file of
+`--attach`, and notifications are only printed. **Not** skipped: `R`, `A` and `B` start the Claude or Codex of this Mac
+if somebody turned that on in the settings of that instance (it is off at first), and `I` loads pictures from the web.
+
+## Cleanup
+
+```sh
+lens stop                  # also after a run that failed
+```
+
+It ends the two processes that `start` started, by their number and their start time, and deletes their mail. Never
+`pkill app` or `killall`: the user's own Lens may be open. `lens --name NAME stop` for each name.
+
+`lens crash` ends the app like a power cut and leaves the server and the mail; `lens start --keep` goes on from there. It
+signs in again, because the login of the made-up Gmail is only in memory.
+
+## Helpers
+
+- `lens`: the command above. Needs Python 3, Xcode's `swift`, and Screen Recording for the program that runs it
+  (System Settings, Privacy & Security).
+- `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window.
+
+For what cannot be seen by driving, such as each order of crashes while sending, use the skill `verify-sending`.

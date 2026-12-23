@@ -46,8 +46,16 @@ pub struct State {
     pub watched: bool,
     /// Pushes that wait for the client.
     pub pushes: usize,
+    /// Refuse this many times to report changes.
+    pub no_watch: usize,
     /// Drop every connection.
     pub offline: bool,
+    /// Answers about conversations are this old when they arrive.
+    pub slow_threads: Option<Duration>,
+    /// Asking for this message fails this many times.
+    pub broken: (String, usize),
+    /// Fail to save drafts with this in them.
+    pub broken_draft: Option<String>,
     /// Do as many changes as this without answering.
     pub silent: usize,
     /// The labels the user made: id and name.
@@ -68,6 +76,9 @@ pub struct State {
     pub mishaps: VecDeque<Mishap>,
     /// Do this many requests to save a draft without answering.
     pub drafts_silent: usize,
+    /// The next draft that is saved goes out from a phone at once, and nobody hears that it was
+    /// saved. With `true` the phone gives it another `Message-ID`.
+    pub phone_sends: Option<bool>,
     /// Every message that went out, as it was given to Gmail.
     pub outgoing: Vec<Vec<u8>>,
     /// The settings of the addresses to send from.
@@ -258,7 +269,13 @@ impl Fake {
                 "/batch" if authorized => {
                     *self.state().calls.entry("/batch".into()).or_default() += 1;
                     kind = "multipart/mixed; boundary=batch_fake";
-                    (200, self.batch(&text, &token))
+                    let answer = self.batch(&text, &token);
+                    let slow = self.state().slow_threads;
+                    if let Some(slow) = slow.filter(|_| text.contains("/threads/")) {
+                        *self.state().calls.entry("slow".into()).or_default() += 1;
+                        std::thread::sleep(slow);
+                    }
+                    (200, answer)
                 }
                 path if first.starts_with("POST /me")
                     && !path.ends_with("/watch")
@@ -290,6 +307,14 @@ impl Fake {
                             let id = (verb == Some("PUT")).then_some(id);
                             let answer = self.state().save_draft(id, &body);
                             let mut state = self.state();
+                            if let Some(renames) = state.phone_sends.take() {
+                                let draft = answer.1["id"].as_str().unwrap();
+                                state.send_draft(draft);
+                                if renames {
+                                    state.rename_last();
+                                }
+                                return None;
+                            }
                             if state.drafts_silent > 0 {
                                 state.drafts_silent -= 1;
                                 return None;
@@ -396,6 +421,10 @@ impl Fake {
             state.rate_limited -= 1;
             return error(403, "rateLimitExceeded");
         }
+        if state.broken.1 > 0 && path.ends_with(&format!("/messages/{}", state.broken.0)) {
+            state.broken.1 -= 1;
+            return error(500, "backendError");
+        }
         if path.contains("/threads/") && state.threads_limited > 0 {
             state.threads_limited -= 1;
             return error(403, "rateLimitExceeded");
@@ -408,6 +437,10 @@ impl Fake {
         }
         let number = |name: &str| query.get(name).and_then(|n| n.parse::<usize>().ok());
         match path.strip_prefix("/me").unwrap_or(path) {
+            "/watch" if state.no_watch > 0 => {
+                state.no_watch -= 1;
+                error(500, "backendError")
+            }
             "/watch" => {
                 state.watched = true;
                 (200, json!({ "historyId": "1", "expiration": "1" }))
@@ -591,6 +624,12 @@ fn search(messages: &[Value], words: &str, limit: usize) -> (u16, Value) {
         if let Some(id) = words.strip_prefix("rfc822msgid:") {
             return header(message, "Message-ID") == format!("<{id}>");
         }
+        if let Some(after) = words.strip_prefix("in:sent after:") {
+            let after: i64 = after.parse().unwrap();
+            let date: i64 = message["internalDate"].as_str().unwrap().parse().unwrap();
+            let labels = message["labelIds"].as_array().unwrap();
+            return labels.contains(&"SENT".into()) && date / 1000 >= after;
+        }
         let text = message["snippet"].to_string() + &message["payload"]["headers"].to_string();
         let text = text.to_lowercase();
         words
@@ -727,6 +766,13 @@ impl State {
             return error(403, "insufficientPermissions");
         }
         let text = String::from_utf8_lossy(body);
+        if self
+            .broken_draft
+            .as_ref()
+            .is_some_and(|it| text.contains(it))
+        {
+            return error(500, "backendError");
+        }
         let border = text.lines().next().unwrap().to_owned();
         let start = format!("{border}\r\n");
         let mut parts = text.split(&start).skip(1);
@@ -794,6 +840,16 @@ impl State {
             200,
             json!({ "id": sent, "threadId": thread, "labelIds": ["SENT"] }),
         )
+    }
+
+    fn rename_last(&mut self) {
+        let message = self.messages.last_mut().unwrap();
+        let headers = message["payload"]["headers"].as_array_mut().unwrap();
+        let is_id = |it: &&mut Value| {
+            let name = it["name"].as_str().unwrap();
+            name.eq_ignore_ascii_case("Message-ID")
+        };
+        headers.iter_mut().find(is_id).unwrap()["value"] = "<other@phone.example>".into();
     }
 
     pub fn add(&mut self, message: Value) {

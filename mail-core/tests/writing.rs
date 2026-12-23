@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::{Engine as _, prelude::BASE64_URL_SAFE};
-use fake::{Fake, Mishap, REFRESH, attach, header, message};
+use fake::{Fake, Line, Mishap, REFRESH, attach, header, message};
 use mail_core::{
     Config, Draft, Engine, Event, Leaving, Place, Status, Store, forward, new_mail, reply,
 };
@@ -375,6 +375,191 @@ fn a_crash_after_the_request_does_not_repeat_it() {
     crash_while_sending("crash-after", true);
 }
 
+/// For a mail that waits, with the answer to saving it.
+fn at_gmail(fake: &Fake) {
+    eventually("the draft is at Gmail", || fake.state().drafts.len() == 1);
+    a_while();
+}
+
+/// The user sends the first draft from a phone.
+fn send_from_phone(fake: &Fake) {
+    let draft = fake.state().drafts[0].0.clone();
+    fake.state().send_draft(&draft);
+}
+
+fn write(database: &Path, sql: &str) {
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+/// The time to undo is over.
+const DUE: &str = "UPDATE outbox SET due = 1;";
+
+impl Running {
+    fn not_sent(&self) -> String {
+        self.wait_for(|event| match event {
+            Event::NotSent { why, .. } => Some(why),
+            Event::Sent { .. } => panic!("it says that it was sent"),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn what_a_phone_has_sent_does_not_go_out_again_when_the_answer_to_saving_it_got_lost() {
+    std::thread::scope(|scope| {
+        for (ix, (was_saved, renames)) in
+            [(false, false), (false, true), (true, false), (true, true)]
+                .into_iter()
+                .enumerate()
+        {
+            scope.spawn(move || {
+                let (fake, mut run, _) = ready(&format!("phone{ix}"));
+                let mut draft = letter("Only once");
+                if was_saved {
+                    draft.body = "Only".into();
+                    run.save(&mut draft);
+                    run.saved();
+                    draft.body = "Only once".into();
+                }
+                fake.state().phone_sends = Some(renames);
+                let id = run.send(&mut draft, 0);
+                let why = run.not_sent();
+                assert!(why.contains("already sent"), "{why}");
+                a_while();
+                assert_eq!(outgoing(&fake).len(), 1);
+                assert!(run.store.outbox().unwrap().is_empty());
+                let mut draft = run.store.draft(id).unwrap().unwrap();
+                assert_eq!(draft.body, "Only once");
+                assert_eq!(draft.failure, Some(why));
+                // Now it is the user's choice.
+                run.send(&mut draft, 0);
+                run.sent();
+                assert_eq!(outgoing(&fake).len(), 2);
+            });
+        }
+    });
+}
+
+#[test]
+fn an_open_draft_that_a_phone_has_sent_says_so_when_it_is_sent() {
+    let (fake, mut run, _) = ready("phone-idle");
+    fake.state().phone_sends = Some(false);
+    let mut draft = letter("Only once");
+    let id = run.save(&mut draft);
+    run.store.set_open_draft(Some(id)).unwrap();
+    eventually("the phone has sent it", || outgoing(&fake).len() == 1);
+    a_while();
+    // It stays, is not saved again, and other drafts still come in.
+    assert!(run.store.draft(id).unwrap().is_some());
+    assert!(drafts(&fake).is_empty());
+    let raw = raw("From elsewhere");
+    fake.state().put_draft(None, None, &raw);
+    run.sync();
+    eventually("the other draft is here", || {
+        run.store.drafts().unwrap().len() == 2
+    });
+    // Like the window, which only saves what is different.
+    run.store.send_draft(id, Duration::ZERO).unwrap();
+    run.engine.send_mail();
+    let why = run.not_sent();
+    assert!(why.contains("already sent"), "{why}");
+    a_while();
+    assert_eq!(outgoing(&fake).len(), 1);
+}
+
+#[test]
+fn new_words_go_out_although_a_phone_has_sent_the_old_ones() {
+    let (fake, mut run, _) = ready("phone-new");
+    fake.state().phone_sends = Some(false);
+    let mut draft = letter("Old words");
+    run.save(&mut draft);
+    eventually("the phone has sent it", || outgoing(&fake).len() == 1);
+    draft.body = "New words".into();
+    run.send(&mut draft, 0);
+    run.sent();
+    let out = outgoing(&fake);
+    assert_eq!(out.len(), 2);
+    assert!(out[1].contains("New words"));
+}
+
+#[test]
+fn a_mail_that_is_gone_at_gmail_comes_back_whole_or_not_at_all() {
+    let (fake, mut run, path) = ready("gone");
+    let id = run.send(&mut letter("Only once"), 60_000);
+    at_gmail(&fake);
+    send_from_phone(&fake);
+    // As if Lens ended in the middle: what was written until then must not stay.
+    write(
+        &path,
+        "CREATE TRIGGER ends BEFORE DELETE ON outbox BEGIN SELECT RAISE(ABORT, 'ends'); END;",
+    );
+    write(&path, DUE);
+    run.engine.send_mail();
+    a_while();
+    assert_eq!(run.store.outbox().unwrap().len(), 1);
+    write(&path, "DROP TRIGGER ends;");
+    run.engine.send_mail();
+    let why = run.not_sent();
+    assert!(why.contains("sent or deleted"), "{why}");
+    a_while();
+    assert_eq!(outgoing(&fake).len(), 1);
+    assert!(run.store.outbox().unwrap().is_empty());
+    assert!(run.store.draft(id).unwrap().is_some());
+}
+
+#[test]
+fn a_mail_that_was_not_sent_is_a_draft_again_or_still_unclear() {
+    let (fake, mut run, path) = ready("settle");
+    fake.state().mishaps.push_back(Mishap::Vanished);
+    let id = run.send(&mut letter("Never sent"), 0);
+    run.wait_for(|event| matches!(event, Event::Unclear { .. }).then_some(()));
+    write(
+        &path,
+        "CREATE TRIGGER ends BEFORE UPDATE OF gmail_draft ON drafts
+         BEGIN SELECT RAISE(ABORT, 'ends'); END;",
+    );
+    run.store.settle_unclear(id, false).unwrap_err();
+    assert_eq!(run.store.outbox().unwrap()[0].state, Leaving::Unclear);
+    write(&path, "DROP TRIGGER ends;");
+    run.store.settle_unclear(id, false).unwrap();
+    // Looking at Gmail, where the old draft is gone, leaves it alone.
+    run.sync();
+    a_while();
+    assert_eq!(run.store.draft(id).unwrap().unwrap().body, "Never sent");
+    assert!(outgoing(&fake).is_empty());
+}
+
+#[test]
+fn new_words_are_not_taken_for_a_mail_that_went_out_before() {
+    let (fake, mut run, path) = ready("stale");
+    let mut draft = letter("First words");
+    let id = run.send(&mut draft, 60_000);
+    at_gmail(&fake);
+    // An earlier try did not get through, and the user has sent it from a phone since.
+    let asks = format!("/me/drafts/{}", fake.state().drafts[0].0);
+    send_from_phone(&fake);
+    fake.state().calls.remove(&asks);
+    fake.state().line = Some(Line {
+        round_trip: Duration::from_millis(700),
+        bytes_per_second: 10_000_000,
+    });
+    write(&path, "UPDATE outbox SET tries = 1, asked = 1, due = 1;");
+    run.engine.send_mail();
+    eventually("Lens asks for the draft", || {
+        fake.state().calls.contains_key(&asks)
+    });
+    // While the answer is on its way, the user changes it and sends it again.
+    assert!(run.store.take_back(id).unwrap());
+    draft = run.store.draft(id).unwrap().unwrap();
+    draft.body = "Better words".into();
+    assert_eq!(run.send(&mut draft, 1500), id);
+    assert_eq!(run.sent(), id);
+    let out = outgoing(&fake);
+    assert_eq!(out.len(), 2);
+    assert!(out[1].contains("Better words"));
+}
+
 #[test]
 fn waits_while_lens_is_closed_and_while_offline() {
     let (fake, mut run_, path) = ready("closed");
@@ -628,4 +813,52 @@ fn suggests_people_by_how_well_the_user_knows_them() {
     let people = run.store.people().unwrap();
     assert_eq!(people[0].address, "bo@x.example");
     assert_eq!(people[0].name, "Bo");
+}
+
+#[test]
+fn an_earlier_mail_to_the_same_people_is_not_taken_for_this_one() {
+    for (ix, mishap) in [Mishap::Lost, Mishap::Vanished].into_iter().enumerate() {
+        let (fake, mut run, _) = ready(&format!("earlier{ix}"));
+        let original = run.store.original("m1").unwrap().unwrap();
+        let mut first = reply(&original, ME, &[], false);
+        first.body = "First answer".into();
+        run.send(&mut first, 0);
+        run.sent();
+        let mut second = reply(&original, ME, &[], false);
+        second.body = "Second answer, forgot this".into();
+        fake.state().mishaps.push_back(mishap);
+        let id = run.send(&mut second, 0);
+        let sent = run.wait_for(|event| match event {
+            Event::Sent { draft } => Some(draft == id),
+            Event::Unclear { .. } => Some(false),
+            _ => None,
+        });
+        assert_eq!(sent, mishap == Mishap::Lost);
+        assert_eq!(outgoing(&fake).len(), if sent { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn one_mail_that_gmail_cannot_take_does_not_hold_up_the_others() {
+    let (fake, mut run, _) = ready("poison");
+    fake.state().broken_draft = Some("Subject: Poison".into());
+    let mut bad = letter("x");
+    bad.subject = "Poison".into();
+    let bad = run.send(&mut bad, 0);
+    std::thread::sleep(Duration::from_millis(50));
+    let good = run.send(&mut letter("fine"), 0);
+    assert_eq!(run.sent(), good);
+    // A draft that nobody has sent yet is saved, too.
+    let mut other = letter("later");
+    let other = run.save(&mut other);
+    eventually("the other draft is saved", || {
+        drafts(&fake).contains(&"later".into())
+    });
+    assert_ne!(bad, other);
+    let why = run.wait_for(|event| match event {
+        Event::NotSent { draft, why } if draft == bad => Some(why),
+        _ => None,
+    });
+    assert!(why.contains("Gmail"), "{why}");
+    assert_eq!(outgoing(&fake).len(), 1);
 }

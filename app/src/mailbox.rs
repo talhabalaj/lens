@@ -332,7 +332,7 @@ impl Mailbox {
     pub fn change(
         &self,
         keys: &[SharedString],
-        messages: Vec<&mut Message>,
+        messages: &mut [&mut Message],
         act: &Act,
     ) -> mail_core::Result<Option<Undo>> {
         let Self::Live(live) = self else {
@@ -349,7 +349,7 @@ impl Mailbox {
         live.engine.send_changes();
         for message in messages {
             if let Some(now) = live.message_in(&store, &message.key, &message.place)? {
-                *message = now;
+                **message = now;
             }
             message.done = match &message.place {
                 Place::Tab(_) => !store.in_inbox(&message.key)?,
@@ -909,8 +909,9 @@ impl Mail {
         }
         let new_day = live.day != today();
         match live.status {
-            Status::Syncing { .. } if self.messages.is_empty() && !is_away => {
+            Status::Syncing { .. } if self.list.has_nothing() && !is_away => {
                 self.first_sync = true;
+                self.untouched = true;
             }
             Status::Syncing { .. } => {}
             _ => self.first_sync = false,
