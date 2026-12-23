@@ -1,9 +1,10 @@
 //! The list of all keys. It is made from the list of commands and from the key bindings themselves,
 //! so a key that works is always on it.
 
-use gpui_kit::{KeyContext, Keymap, Keystroke, SharedString};
+use gpui_kit::{KeyContext, Keymap, Keystroke, OperatingSystem, SharedString};
 
 use crate::{
+    brief,
     command::{Choice, Entry},
     files,
 };
@@ -32,7 +33,14 @@ const OTHERS: &[(&str, &str, &str)] = &[
 const ELSEWHERE: &[(&str, &str, &str)] = &[
     ("While searching", "Open the first result", "Enter"),
     ("While searching", "Go to the results", "Down"),
+    (
+        "While searching",
+        "Ask Claude or Codex what you mean",
+        "Tab",
+    ),
     ("While searching", "Leave the search", "Esc"),
+    ("While writing", "Use the suggested reply", "Tab"),
+    ("While writing", "Another suggestion", "Down"),
     ("While writing", "Send", "⌘ Enter"),
     ("While writing", "Attach a file", "⌘U"),
     ("While writing", "Remove the last file", "⇧⌘U"),
@@ -47,6 +55,7 @@ const ELSEWHERE: &[(&str, &str, &str)] = &[
     ("In settings", "Change, or press the button", "Enter"),
 ];
 const FILES: &str = "Attached files";
+const BRIEF: &str = "In a summary";
 
 /// Adds to the commands what else has a key.
 pub fn all(commands: Vec<Entry>, keymap: &Keymap) -> Vec<Entry> {
@@ -69,6 +78,9 @@ pub fn all(commands: Vec<Entry>, keymap: &Keymap) -> Vec<Entry> {
         entries.push(entry(FILES, name, key.into()));
     }
     entries.push(entry(FILES, "Save in another folder", "⇧⌘S".into()));
+    for &(key, name) in brief::KEYS {
+        entries.push(entry(BRIEF, name, key.into()));
+    }
     for &(group, name, key) in ELSEWHERE {
         entries.push(entry(group, name, key.into()));
     }
@@ -140,6 +152,29 @@ fn shown(key: &Keystroke) -> String {
     shown
 }
 
+/// The key that `shown` writes like this, to press it for a click. `None` for two at once.
+pub fn pressed(written: &str) -> Option<Keystroke> {
+    let mut key = String::new();
+    let mut rest = written;
+    while let Some(sign) = rest.chars().next() {
+        key += match sign {
+            '⌃' => "ctrl-",
+            '⌥' => "alt-",
+            '⇧' => "shift-",
+            '⌘' => "cmd-",
+            _ => break,
+        };
+        rest = &rest[sign.len_utf8()..];
+    }
+    key += &match rest.trim_start() {
+        "Esc" => "escape".to_owned(),
+        "Delete" => "backspace".to_owned(),
+        name if name.contains(' ') => return None,
+        name => name.to_lowercase(),
+    };
+    Keystroke::parse_with_os(&key, OperatingSystem::Mac).ok()
+}
+
 /// "mail::SelectNext" as "Select next".
 fn words(action: &str) -> String {
     let name = action.rsplit("::").next().unwrap_or(action);
@@ -159,7 +194,7 @@ fn words(action: &str) -> String {
 mod tests {
     use gpui_kit::{KeyBinding, Keymap, Keystroke};
 
-    use super::{all, shown};
+    use super::{all, pressed, shown};
     use crate::{
         OverlayNext, Quit, SelectNext, Star,
         command::{Choice, Command, Entry},
@@ -220,7 +255,14 @@ mod tests {
             ("cmd-,", "⌘,"),
             ("#", "#"),
         ] {
-            assert_eq!(shown(&Keystroke::parse(key).unwrap()), wanted);
+            let key = Keystroke::parse(key).unwrap();
+            assert_eq!(shown(&key), wanted);
+            assert_eq!(pressed(wanted), Some(key));
         }
+        assert_eq!(pressed("Up Down"), None);
+        assert_eq!(
+            pressed("⇧⌘ Delete"),
+            Keystroke::parse("cmd-shift-backspace").ok()
+        );
     }
 }

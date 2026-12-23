@@ -1,4 +1,4 @@
-//! Writing mail: the line holds who it goes to and what it is about, and the text is below it. All
+//! Writing mail: the top holds who it goes to and what it is about, and the text is below it. All
 //! of it is plain text, so nothing that a stranger wrote is ever shown as more than that here.
 
 use std::{
@@ -22,7 +22,7 @@ use crate::{
     Mail,
     command::Command,
     fixtures,
-    lens::{bold, key_column},
+    lens::{bold, mark_current},
     links::logs_opens,
     mailbox::{Mailbox, clock, describe_size},
     replies::Offer,
@@ -36,19 +36,9 @@ const SAVE: Duration = Duration::from_millis(250);
 const QUIT_AGAIN: Duration = Duration::from_secs(10);
 const MOST_SUGGESTIONS: usize = 5;
 const COPY_H: f32 = 32.;
-const KEYS: &[(&str, &str)] = &[
-    ("⌘ Enter", "Send"),
-    ("⌘U", "Attach"),
-    ("Tab", "Next field"),
-    ("Esc", "Close"),
-];
-
-const OFFER_KEYS: &[(&str, &str)] = &[
-    ("⌘ Enter", "Send"),
-    ("⌘U", "Attach"),
-    ("Tab", "Use this"),
-    ("Esc", "Not this"),
-];
+/// Those that no button shows.
+const KEYS: &[(&str, &str)] = &[("Tab", "Next field"), ("Esc", "Close")];
+const OFFER_KEYS: &[(&str, &str)] = &[("Tab", "Use this"), ("Esc", "Not this")];
 
 /// What can be done about mail that is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,7 +112,7 @@ pub struct Desk {
     pub compose: Option<Compose>,
     drafts: Vec<DraftNote>,
     outbox: Vec<Outgoing>,
-    /// Good news for the row above the line.
+    /// Good news for the row below the list.
     pub news: Option<SharedString>,
     /// Can still be brought back.
     discarded: Option<i64>,
@@ -524,6 +514,12 @@ impl Mail {
             let keys = parts.map(|it| it.key.clone()).collect();
             self.ask_for_replies(keys, cx);
         }
+    }
+
+    pub fn writing_keys(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        let compose = self.desk.compose.as_ref()?;
+        let offered = compose.offer.as_ref().and_then(|it| it.reply());
+        Some(if offered.is_some() { OFFER_KEYS } else { KEYS })
     }
 
     /// Whether the keyboard goes to a suggested reply, and whether there are more of them.
@@ -1134,6 +1130,7 @@ impl Mail {
             .border_1()
             .border_color(if gold { colors.gold } else { colors.border })
             .set(text::BUTTON)
+            .cursor_pointer()
             .when(gold, |this| {
                 this.bg(colors.gold)
                     .text_color(colors.on_gold)
@@ -1153,14 +1150,7 @@ impl Mail {
             .on_click(cx.listener(move |this, _, window, cx| this.write(act, window, cx)))
     }
 
-    /// How high the line is while writing, which depends on the fields that show.
-    pub fn writing_line_height(&self, layout: Layout) -> Option<Pixels> {
-        let compose = self.desk.compose.as_ref()?;
-        let copies = if compose.copies { 2. * COPY_H } else { 0. };
-        Some(layout.line_height() + px(copies))
-    }
-
-    /// The line while a mail is written.
+    /// The fields while a mail is written.
     pub fn render_writing_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let compose = self.desk.compose.as_ref()?;
         let Look { colors, layout } = look;
@@ -1175,9 +1165,9 @@ impl Mail {
                 .flatten()
                 .unwrap_or_else(|| fixtures::ME.into())
         };
-        let (name, address) = match from {
-            Some(sender) => (sender.name.clone(), sender.address.clone()),
-            None => (String::new(), account()),
+        let address = match from {
+            Some(sender) => sender.address.clone(),
+            None => account(),
         };
         let label = |name: &'static str| {
             div()
@@ -1210,11 +1200,7 @@ impl Mail {
         };
         let copies = (!compose.copies).then(|| {
             let hint = ("⇧⌘B", "Cc, Bcc", Command::Write(Act::Copies));
-            let hint = if layout != Layout::Wide {
-                ("", hint.1, hint.2)
-            } else {
-                hint
-            };
+            let hint = if narrow { ("", hint.1, hint.2) } else { hint };
             self.render_hint("copies", hint, look, cx)
         });
         let more = compose.copies.then(|| {
@@ -1223,8 +1209,7 @@ impl Mail {
         });
         let subject = compose.line(Field::Subject).expect("it is not the text");
         let style = match layout {
-            Layout::Wide => text::SUBJECT,
-            Layout::Medium => text::SUBJECT_768,
+            Layout::Wide | Layout::Medium => text::SUBJECT,
             Layout::Narrow => text::SUBJECT_390,
         };
         let subject = Input::new(subject)
@@ -1241,8 +1226,8 @@ impl Mail {
         if narrow {
             return Some(
                 div()
-                    .size_full()
-                    .pt(px(12.))
+                    .w_full()
+                    .py(px(12.))
                     .pr(px(16.))
                     .pl(px(24.))
                     .child(
@@ -1273,61 +1258,37 @@ impl Mail {
                     ),
             );
         }
-        let offered = compose.offer.as_ref().and_then(|it| it.reply());
-        let keys = if offered.is_some() { OFFER_KEYS } else { KEYS };
-        let wide = layout == Layout::Wide;
         let who = div()
             .flex_none()
-            .w(px(if wide { size::SENDER_W } else { 184. }))
-            .pl(px(if wide { 20. } else { 24. }))
+            .w(px(184.))
+            .pl(px(24.))
             .pr(px(16.))
-            .when(wide, |this| this.pt(px(4.)))
-            .when(!wide, |this| {
-                this.child(div().set(text::SENDER).child(compose.title()))
-                    .child(muted(compose.state()))
-            })
+            .child(div().set(text::SENDER).child(compose.title()))
+            .child(muted(compose.state()))
             .child(muted("From".into()))
-            .when(wide && !name.is_empty(), |this| {
-                this.child(bold(name).truncate())
-            })
             .child(muted(address.into()))
             .children(switch);
-        let line = div().size_full().flex().pr(layout.margin());
-        let line = match layout {
-            Layout::Wide => line.pt(px(15.)).child(
-                div()
-                    .flex_none()
-                    .w(px(size::RAIL_W))
-                    .pl(px(20.))
-                    .pr(px(8.))
-                    .child(div().set(text::SPLIT).child(compose.title()))
-                    .child(muted(compose.state())),
-            ),
-            _ => line.pt(px(13.)),
-        };
+        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
         Some(
-            line.child(who)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pr(px(if wide { 24. } else { 16. }))
-                        .child(to)
-                        .children(more.into_iter().flatten())
-                        .child(
-                            div()
-                                .mt(px(10.))
-                                .pt(px(10.))
-                                .border_t_1()
-                                .border_color(colors.line)
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(label("Subject"))
-                                .child(div().flex_1().min_w_0().child(subject)),
-                        ),
-                )
-                .child(key_column(keys, look, |_, row| row.into_any_element())),
+            line.child(who).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(to)
+                    .children(more.into_iter().flatten())
+                    .child(
+                        div()
+                            .mt(px(10.))
+                            .pt(px(10.))
+                            .border_t_1()
+                            .border_color(colors.line)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(label("Subject"))
+                            .child(div().flex_1().min_w_0().child(subject)),
+                    ),
+            ),
         )
     }
 
@@ -1433,8 +1394,8 @@ impl Mail {
         });
         let discard = Command::Write(Act::Discard);
         let discard = match layout {
-            Layout::Wide => ("⇧⌘ Delete", "throw away", discard),
-            _ => ("", "Throw away", discard),
+            Layout::Narrow => ("", "Throw away", discard),
+            _ => ("⇧⌘ Delete", "throw away", discard),
         };
         let foot = div()
             .flex_none()
@@ -1464,7 +1425,6 @@ impl Mail {
             .flex()
             .flex_col()
             .bg(colors.raised)
-            .when(layout == Layout::Wide, |this| this.mr(px(24.)))
             .when(layout == Layout::Medium, |this| this.mx(px(24.)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.attach(paths.paths().to_vec(), cx)
@@ -1497,9 +1457,6 @@ impl Mail {
                 .min_w_0()
                 .h_full()
                 .flex()
-                .when(layout == Layout::Wide, |this| {
-                    this.child(div().flex_none().w(px(size::SENDER_W)))
-                })
                 .child(sheet)
                 .into_any_element(),
         )
@@ -1518,14 +1475,13 @@ impl Mail {
             div()
                 .id(("suggestion", ix))
                 .h(px(size::ROW_H))
-                .px(px(22.))
+                .px(px(24.))
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .border_2()
-                .border_color(transparent_black())
+                .relative()
                 .when(ix == found.highlighted, |this| {
-                    this.border_color(colors.gold)
+                    this.bg(colors.hover).child(mark_current(&colors))
                 })
                 .hover(move |style| style.bg(colors.hover))
                 .when(named, |this| {
@@ -1562,7 +1518,7 @@ impl Mail {
         )
     }
 
-    /// The row above the line, as long as there is mail that the user should know about.
+    /// The row below the list, as long as there is mail that the user should know about.
     pub fn render_outgoing(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
         let narrow = layout == Layout::Narrow;
@@ -1570,10 +1526,7 @@ impl Mail {
             div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(match layout {
-                    Layout::Wide => size::RAIL_W + 20.,
-                    _ => 24.,
-                }))
+                .pl(px(24.))
                 .pr(layout.margin())
                 .flex()
                 .items_center()

@@ -31,6 +31,8 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Sending waits 10 seconds with undo; offline mail waits. A mail is never sent twice, and when it is unclear whether one was sent, Lens says so
 - Drafts kept on this Mac at once and at Gmail soon after
 - Suggested replies in grey from Claude or Codex on this Mac, off until turned on, with the login, model and effort in the settings
+- With the same setting, on a key press only: a summary with dates, packages, amounts, numbers, places and tasks to use (B), and plain words turned into a search (Tab in the search)
+- Everything by mouse too: buttons on the row under the pointer, a menu on the right button, every key hint can be clicked
 
 ## What is missing
 
@@ -105,6 +107,8 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 | Drafts in Gmail | M | **Done.** When a draft changes in two places, both are kept. |
 | Address suggestions | S | **Done.** From mail already here. |
 | Suggested replies | M | **Done.** Off until turned on. `Tab` takes one, `Down` shows another. Claude answers in about 3 seconds, Codex in about 6. Tried with made-up mail only. |
+| Summary with things to use | M | **Done.** `B`. Dates go to Calendar as a file, parcels of a few carriers to their page. Values that are not in the conversation are dropped. About 3 to 6 seconds. Tried with made-up mail only. |
+| Search in plain words | S | **Done.** `Tab` in the search. The search it makes can be changed, and `Tab` brings your own words back. |
 | Signature and aliases | S | **Done.** `gmail.modify` is enough to read them. Signatures are used as plain text. |
 | Send attachments | M | **Done.** Up to 25 MB, by picker, paste or drop. |
 | Send and archive | S | |
@@ -131,7 +135,7 @@ No new sign-in is needed: the app already asked for `gmail.modify`, which covers
 |---|---|---|
 | Settings | M | **Done**, except for choosing your own keys. |
 | Several accounts | L | Touches storage, sync and every list. Get the design right before milestone 3 grows. |
-| VoiceOver and larger text | M | **Larger text done**, up to 130% for the window and 150% for messages. Settings, commands and keys have names for VoiceOver, but nobody has listened to them. The list of mail and the line have none yet. |
+| VoiceOver and larger text | M | **Larger text done**, up to 130% for the window and 150% for messages. Settings, commands and keys have names for VoiceOver, but nobody has listened to them. The list of mail has none yet. |
 | Updates and notarization | M | Only needed once others install it. |
 | Menu bar, Dock badge, default mail app | S | **Done**. |
 | Crash and error log, kept local | S | **Done.** `lens.log`, at most 128 KB. |
@@ -143,7 +147,7 @@ Calendar invitations, filters and vacation responder, print, Windows and Linux.
 ### Left out on purpose
 - **Read receipts:** the tracking that Lens blocks in others' mail.
 - **Team features and chat:** they need a server; there is none, by design.
-- **AI that reads mail by itself:** no sorting, summaries or drafts in the background. The one use of AI is a suggested reply, with the user's own Claude or Codex, only when they answer a message and only after they turned it on. Before others use Lens, check that against Google's rules for Gmail data, which may ask for a yearly security assessment, and against Anthropic's and OpenAI's rules for apps that use a plan. A model running on the Mac would avoid all of that.
+- **AI that reads mail by itself:** no sorting, summaries or drafts in the background. AI suggests a reply, sums up or makes a search only when the user presses the key for it, with their own Claude or Codex, and only after they turned it on. Before others use Lens, check that against Google's rules for Gmail data, which may ask for a yearly security assessment, and against Anthropic's and OpenAI's rules for apps that use a plan. A model running on the Mac would avoid all of that.
 
 ## Things that limit the plan
 

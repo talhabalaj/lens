@@ -14,7 +14,7 @@ use mail_core::files::{self, Opened, Risk};
 use crate::{
     Mail,
     command::{Command, Kind},
-    lens::bold,
+    lens::{bold, mark_current},
     links::logs_opens,
     mac,
     mailbox::{Attached, describe_size},
@@ -83,6 +83,13 @@ impl Files {
 
     pub fn is_asking(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// Shows something that Lens made in the app for it, such as a date in Calendar.
+    pub fn open_made(&self, name: &str, bytes: &[u8], cx: &App) -> std::io::Result<()> {
+        let path = self.opened.put(name, bytes)?;
+        show(&path, Act::Open, cx);
+        Ok(())
     }
 
     /// For when the list of files closes.
@@ -314,8 +321,7 @@ impl Mail {
     pub fn render_files_bar(&self, look: Look, cx: &mut Context<Self>) -> Div {
         let Look { colors, layout } = look;
         let most = match layout {
-            Layout::Wide => 3,
-            Layout::Medium => 2,
+            Layout::Wide | Layout::Medium => 3,
             Layout::Narrow => 1,
         };
         let files = self.files.list.iter().enumerate().take(most);
@@ -339,6 +345,8 @@ impl Mail {
                     .min_w_0()
                     .max_w(px(280.))
                     .gap(px(8.))
+                    .py(px(8.))
+                    .cursor_pointer()
                     .hover(move |style| style.text_color(colors.gold))
                     .child(bold(attached.file.name.clone()).min_w_0().truncate())
                     .child(
@@ -361,7 +369,7 @@ impl Mail {
             .child(self.render_hint("files", ("D", "Files", Command::Files), look, cx))
     }
 
-    /// The list of files, in place of the rows below the line.
+    /// The list of files, in place of the list.
     pub fn render_files(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
         let Look { colors, layout } = look;
@@ -433,11 +441,10 @@ impl Mail {
                 .child(filter)
                 .child(list),
         };
-        let wide = layout == Layout::Wide;
         let about = div()
             .flex_none()
-            .w(px(if wide { size::SENDER_W - 20. } else { 164. }))
-            .pl(px(if wide { 20. } else { 24. }))
+            .w(px(164.))
+            .pl(px(24.))
             .pr(px(12.))
             .pt(px(10.))
             .child(bold("Attached files").text_color(colors.gold))
@@ -493,6 +500,10 @@ impl Mail {
             div()
                 .id((name, ix))
                 .flex_none()
+                .px(px(8.))
+                .py(px(8.))
+                .mx(px(-8.))
+                .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors.gold)
                 .hover(move |style| style.text_color(colors.text))
@@ -523,17 +534,15 @@ impl Mail {
             } else {
                 size::ROW_H
             }))
-            .pl(px(if narrow { 22. } else { 18. }))
+            .pl(px(if narrow { 24. } else { 20. }))
             .pr(layout.margin())
             .flex()
             .items_center()
             .gap(px(16.))
-            // Always there, so that nothing shifts when the highlight moves.
-            .border_2()
-            .border_color(transparent_black())
+            .relative()
             .hover(move |style| style.bg(colors.hover))
             .when(highlighted, |this| {
-                this.bg(colors.raised).border_color(colors.gold)
+                this.bg(colors.raised).child(mark_current(&colors))
             })
             .child(
                 div()
@@ -569,6 +578,7 @@ impl Mail {
                 .rounded(px(size::RADIUS_BUTTON))
                 .border_1()
                 .border_color(if yes { colors.border } else { colors.gold })
+                .cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
                 .child(bold(key).text_color(colors.gold))
                 .child(name)
@@ -577,7 +587,7 @@ impl Mail {
         div()
             .flex_1()
             .min_w_0()
-            .px(px(if layout == Layout::Wide { 20. } else { 24. }))
+            .px(px(24.))
             .pr(layout.margin())
             .pt(px(10.))
             .child(

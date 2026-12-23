@@ -1,4 +1,4 @@
-//! Several conversations at once. The rows are marked, the row above the line says how many there
+//! Several conversations at once. The rows are marked, the row below the list says how many there
 //! are, and every command that changes mail changes all of them.
 
 use std::collections::{HashMap, HashSet};
@@ -94,7 +94,7 @@ pub fn conversations(count: usize) -> String {
 }
 
 impl Mail {
-    /// Commands are about the selection, and not about the message on the line. An open message
+    /// Commands are about the selection, and not about the current message. An open message
     /// is changed on its own; the selection waits in the list.
     pub fn acts_on_selection(&self) -> bool {
         !self.selection.is_empty() && !self.reading && !self.types_search()
@@ -224,13 +224,9 @@ impl Mail {
         }
         let selected = selecting && self.selection.has(&message.key);
         let border = if selected { colors.gold } else { colors.border };
-        // With 10 between the box and the sender. There is less room in a smaller window, until the
-        // senders move over for a selection.
-        let left = match look.layout {
-            Layout::Wide => left - 6.,
-            _ if selecting => left,
-            _ => left - 6.,
-        };
+        // With 10 between the box and the sender. There is less room until the senders move over for a
+        // selection.
+        let left = if selecting { left } else { left - 6. };
         // Easier to hit than the box alone, because next to it a click opens the message.
         let around = left.clamp(0., 8.);
         Some(
@@ -238,10 +234,11 @@ impl Mail {
                 .id(("select", row))
                 .absolute()
                 .left(px(left - around))
-                .top(px(top - 12.))
+                .top(px(top - 16.))
                 .pl(px(around))
                 .pr(px(4.))
-                .py(px(8.))
+                .py(px(12.))
+                .cursor_pointer()
                 .child(checkbox(selected, border, &colors))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -254,22 +251,17 @@ impl Mail {
         )
     }
 
-    /// How far the senders move over in a smaller window, to have room for the boxes.
-    pub fn indent(&self, layout: Layout) -> f32 {
-        match layout {
-            Layout::Wide => 0.,
-            _ if self.acts_on_selection() => 10.,
-            _ => 0.,
-        }
+    /// How far the senders move over, to have room for the boxes.
+    pub fn indent(&self) -> f32 {
+        if self.acts_on_selection() { 10. } else { 0. }
     }
 
-    /// The row above the line while something is selected: how many, and from whom.
+    /// The row below the list while something is selected: how many, and from whom.
     pub fn render_selected(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
         if !self.acts_on_selection() {
             return None;
         }
-        let wide = layout == Layout::Wide;
         let count = div()
             .flex()
             .flex_none()
@@ -282,14 +274,14 @@ impl Mail {
             div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(if wide { size::RAIL_W - 6. } else { 8. }))
+                .pl(px(8.))
                 .pr(layout.margin())
                 .flex()
                 .items_center()
                 .gap(px(16.))
                 .border_t_1()
                 .border_color(colors.line)
-                .child(count.when(wide, |this| this.min_w(px(size::SENDER_W - 10.))))
+                .child(count)
                 .child(
                     div()
                         .flex_1()

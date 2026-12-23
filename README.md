@@ -1,8 +1,7 @@
 # Lens
 
-A fast, keyboard-driven Gmail client for the Mac, in Rust. The message you are on stays in one
-place, enlarged between two gold lines, and the mail moves through it. Website:
-[lens.apps.balaj.me](https://lens.apps.balaj.me).
+A fast Gmail client for the Mac, in Rust. Everything has a key, the keys that work now are always at
+the bottom right, and the mouse can do it all too. Website: [lens.apps.balaj.me](https://lens.apps.balaj.me).
 
 ![Lens showing an inbox with sample mail](site/public/images/app.webp)
 
@@ -14,13 +13,17 @@ place, enlarged between two gold lines, and the mail moves through it. Website:
 - **Write:** `R` replies, `A` replies to all, `F` forwards and `C` starts a new mail. Plain text, with
   files, address suggestions, your signature, and 10 seconds to take a sent mail back. Drafts are
   kept on your Mac and at Gmail.
-- **Suggested replies, if you want them:** with Claude Code or Codex on your Mac, `R` shows a reply in
-  grey. `Tab` takes it, typing makes it go away, and nothing is sent until you send it. This is off
-  until you turn it on in the settings, because the conversation then goes to Anthropic or OpenAI.
+- **Help from AI, if you want it:** with Claude Code or Codex on your Mac, `R` shows a reply in grey, and
+  `Tab` takes it. `B` sums a conversation up and finds its dates, packages, amounts, numbers, places and
+  tasks, to put in your calendar, track, show on a map or copy. In a search, `Tab` turns plain words
+  into a search that you can still change. This is off until you turn it on in the settings, because
+  what you ask about then goes to Anthropic or OpenAI. It never sends or changes mail.
 - **Search:** press `/`. Results come from your Mac while you type, then Gmail adds what is not here.
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Many at once:** `Space` or `X`, `Shift` with the arrows, `⌘A` or `⇧X` (all from one sender) select
   conversations. One key then changes all of them, and one `Z` takes it back.
+- **Mouse:** point at a conversation for its buttons, right-click for its menu, and click any key at the
+  bottom to press it. The side button of a mouse goes back.
 - **Quieter:** `⌘U` unsubscribes from a list, after asking you. `M` mutes a conversation, so replies
   stay out of the inbox. Gmail offers no mute to other apps, so this works only while Lens runs.
 - **At home on the Mac:** settings on `⌘,`, all keys on `?`, a menu bar, unread mail on the Dock icon, and
@@ -85,21 +88,23 @@ what failed and where it crashed. It holds nothing from your mail, and nothing s
 Lens can be the default mail app (`⌘,`). An email link then opens a new mail to look at. Nothing is sent
 until you say so.
 
-## Suggested replies
+## Help from AI
 
 Choose Claude or Codex in the settings (`⌘,`), and then which login, model and effort. Lens runs the
 `claude` or `codex` program that you installed and signed in to yourself, and never reads its login. If
 there are several logins on this Mac, it asks nobody until you choose one, and shows whose it is.
 
-Only `R` and `A` ask. What is told: the subject and the last 8 messages of that conversation, with names
-and dates, but no addresses in the headers, no files and no pictures. Mail can contain tricks aimed at
-an AI, so the program runs without tools in an empty folder, and can only give text back.
+Only four keys ask. `R`, `A` and `B` tell the subject and the last 8 messages of that conversation, with
+names and dates, but no addresses in the headers, no files and no pictures. `Tab` in a search tells only
+the words you typed and today's date. Mail can contain tricks aimed at an AI, so the program runs
+without tools in an empty folder, and can only give text back. Lens drops numbers, amounts and addresses
+that are not in the conversation, and makes the tracking links itself. A summary can still be wrong.
 `cargo run -p mail-core --example suggest -- claude ~/.claude sonnet` tries it on made-up mail.
 
 ## Layout
 
 ```
-app/         GPUI app: the line, the list, the reader, commands
+app/         GPUI app: the list, the reader, commands, the editor
 app/macos/   Info.plist, icon, bundle script
 mail-core/   Gmail, sync, search and SQLite, no UI. examples/fake_gmail.rs is a stand-in server,
              examples/search_speed.rs times a search in 50,000 made-up messages,

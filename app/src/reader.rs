@@ -24,11 +24,10 @@ impl Mail {
         let message = &self.messages[ix];
         let sheet = div()
             .relative()
-            .top(px(self.travel.offset(NUDGE)))
+            .top(px(self.travel * NUDGE))
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(layout == Layout::Wide, |this| this.mr(px(24.)))
             .when(layout == Layout::Medium, |this| this.mx(px(24.)));
         let sheet = if message.has_body() {
             sheet
@@ -53,10 +52,6 @@ impl Mail {
             .h_full()
             .overflow_hidden()
             .flex()
-            // Keeps the sheet below the subject.
-            .when(layout == Layout::Wide, |this| {
-                this.child(div().flex_none().w(px(size::SENDER_W)))
-            })
             .child(sheet)
             .into_any_element()
     }
@@ -117,12 +112,7 @@ impl Mail {
         let colors = look.colors;
         let row = div().flex_1().min_w_0().flex().gap(px(16.)).set(text::META);
         if let Some(says) = self.letters_say() {
-            let cancel = div()
-                .flex()
-                .gap(px(4.))
-                .child(bold("Esc").text_color(colors.gold))
-                .child("cancel");
-            return Some(row.child(says).child(cancel.text_color(colors.muted)));
+            return Some(row.child(says));
         }
         if let Some(link) = self.links.hovered() {
             let (address, host) = link.shown();
@@ -169,6 +159,7 @@ impl Mail {
                     .border_1()
                     .border_color(colors.gold)
                     .text_color(colors.gold)
+                    .cursor_pointer()
                     .hover(move |style| style.bg(colors.hover))
                     .child(glyph(Glyph::Download, size::ICON_SMALL, colors.gold))
                     .child(bold("Download images"))

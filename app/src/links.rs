@@ -7,7 +7,7 @@ use async_channel::Receiver;
 use gpui_kit::*;
 use url::Url;
 
-use crate::{Mail, command::Command, email_view, mac::Pointer, settings::Settings};
+use crate::{Mail, email_view, mac::Pointer, settings::Settings};
 
 /// An address that may be opened.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,10 +149,16 @@ pub fn follow_pointer(points: Receiver<Pointer>, cx: &mut Context<Mail>) -> Task
     cx.spawn(async move |mail, cx| {
         while let Ok(mut next) = points.recv().await {
             // Of a movement, only where it led to matters.
-            while !matches!(next, Pointer::Click(..))
+            while !matches!(next, Pointer::Click(..) | Pointer::Back)
                 && let Ok(later) = points.try_recv()
             {
                 next = later;
+            }
+            if next == Pointer::Back {
+                if mail.update(cx, |mail, cx| mail.close_message(cx)).is_err() {
+                    return;
+                }
+                continue;
             }
             let (Pointer::Click(x, y)
             | Pointer::Over(Some((x, y)))
@@ -338,9 +344,6 @@ impl Mail {
         })
     }
 }
-
-/// The key and name for the hints.
-pub const HINT: crate::lens::Hint = ("V", "Links", Command::Links);
 
 #[cfg(test)]
 mod tests {

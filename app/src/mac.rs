@@ -151,6 +151,8 @@ pub enum Pointer {
     Click(f32, f32),
     /// The page moved under it.
     Scroll(Option<(f32, f32)>),
+    /// The button on the side of the mouse that goes back.
+    Back,
 }
 
 /// Calls `heard` on every scroll, key press and use of the mouse in the app, before anything reacts
@@ -187,6 +189,12 @@ pub fn watch_input(heard: impl Fn(Option<Pointer>) + 'static) {
             }
             NSEventType::ScrollWheel => heard(Some(Pointer::Scroll(place_in_page(it)))),
             NSEventType::KeyDown => heard(None),
+            // Everywhere else GPUI hears it.
+            NSEventType::OtherMouseDown => {
+                if it.buttonNumber() == 3 && place_in_page(it).is_some() {
+                    heard(Some(Pointer::Back));
+                }
+            }
             _ => heard(Some(Pointer::Over(place_in_page(it)))),
         }
         event.as_ptr()
@@ -199,6 +207,7 @@ pub fn watch_input(heard: impl Fn(Option<Pointer>) + 'static) {
                 | NSEventMask::KeyDown
                 | NSEventMask::LeftMouseDown
                 | NSEventMask::LeftMouseUp
+                | NSEventMask::OtherMouseDown
                 | NSEventMask::MouseMoved
                 | NSEventMask::MouseExited,
             &handler,
@@ -337,4 +346,77 @@ pub fn quick_look(path: &std::path::Path, _: &gpui_kit::App) {
 #[cfg(not(target_os = "macos"))]
 pub fn quick_look(path: &std::path::Path, cx: &gpui_kit::App) {
     cx.open_with_system(path);
+}
+
+/// An entry of a menu: its name, and the key that does the same, which is shown beside it.
+pub struct Entry {
+    pub name: String,
+    pub key: &'static str,
+}
+
+/// Shows a menu where the mouse is and waits until it is gone. Tells which entry was chosen. `None`
+/// among the entries is a line. macOS draws it, because the page covers everything that GPUI draws.
+#[cfg(target_os = "macos")]
+pub fn menu(entries: &[Option<Entry>]) -> Option<usize> {
+    use std::cell::Cell;
+
+    use objc2::{
+        DefinedClass as _, MainThreadMarker, MainThreadOnly as _, define_class, msg_send,
+        rc::Retained, runtime::NSObject, sel,
+    };
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem};
+    use objc2_foundation::{NSObjectProtocol, NSString};
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        #[ivars = Cell<Option<usize>>]
+        struct Chosen;
+
+        unsafe impl NSObjectProtocol for Chosen {}
+
+        impl Chosen {
+            #[unsafe(method(choose:))]
+            fn choose(&self, item: &NSMenuItem) {
+                self.ivars().set(usize::try_from(item.tag()).ok());
+            }
+        }
+    );
+
+    let main = MainThreadMarker::new()?;
+    let chosen = Chosen::alloc(main).set_ivars(Cell::new(None));
+    // SAFETY: this is how every NSObject begins.
+    let chosen: Retained<Chosen> = unsafe { msg_send![super(chosen), init] };
+    let menu = NSMenu::new(main);
+    for (ix, entry) in entries.iter().enumerate() {
+        let Some(entry) = entry else {
+            menu.addItem(&NSMenuItem::separatorItem(main));
+            continue;
+        };
+        let key = entry.key.trim_start_matches('⌘');
+        let with = match key == entry.key {
+            true => NSEventModifierFlags::empty(),
+            false => NSEventModifierFlags::Command,
+        };
+        // Names of keys, such as "Enter", are not something to type.
+        let key = if key.chars().count() == 1 { key } else { "" };
+        // SAFETY: the target has this method, and lives until the menu is gone.
+        unsafe {
+            let item = menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(&entry.name),
+                Some(sel!(choose:)),
+                &NSString::from_str(&key.to_lowercase()),
+            );
+            item.setKeyEquivalentModifierMask(with);
+            item.setTarget(Some(&chosen));
+            item.setTag(ix as isize);
+        }
+    }
+    menu.popUpMenuPositioningItem_atLocation_inView(None, NSEvent::mouseLocation(), None);
+    chosen.ivars().get()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn menu(_: &[Option<Entry>]) -> Option<usize> {
+    None
 }

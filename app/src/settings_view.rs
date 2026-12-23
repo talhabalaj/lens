@@ -1,8 +1,9 @@
-//! The settings, in the place of the list. The line shows the one that is chosen, with its values and
-//! what it means, and the arrows do the rest.
+//! The settings, in the place of the list. Each row says what it means and has its values, for the
+//! mouse and for the arrows.
 
 use std::path::Path;
 
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mail_core::{Helper, Status};
@@ -10,7 +11,7 @@ use mail_core::{Helper, Status};
 use crate::{
     Mail,
     command::{Choice as Chosen, Command, Entry},
-    lens::{bold, key_column},
+    lens::mark_current,
     links::logs_opens,
     mac, menu,
     replies::short,
@@ -118,7 +119,7 @@ impl Mail {
             Item::Text,
             "Text size",
             values(settings.text),
-            "The list, the line and all else around a message.",
+            "The list and all else around a message.",
         );
         add(
             look,
@@ -158,21 +159,21 @@ impl Mail {
             either(["Off", "On"], settings.badge),
             "How many conversations in Primary are unread.",
         );
-        let replies = "Replies";
+        let replies = "Help from AI";
         let helper = settings.suggest.helper();
         let promise = match helper {
             None => {
-                "Claude or Codex on this Mac can suggest what to answer. Off asks nobody.".into()
+                "Suggests replies, sums mail up and understands searches in your own words, with the Claude or Codex on this Mac. Off asks nobody.".into()
             }
             Some(helper) => format!(
-                "R and A send the conversation to {}, with your own login. You decide what is sent.",
+                "R, A and B send the conversation to {}, and Tab in a search only its words. Nothing else does. It uses your own login.",
                 helper.company()
             ),
         };
         add(
             replies,
             Item::Suggest,
-            "Suggest replies",
+            "Claude or Codex",
             values(settings.suggest),
             &promise,
         );
@@ -520,137 +521,70 @@ impl Mail {
         let _ = page.set_zoom(Settings::page_scale(cx).into());
     }
 
-    /// The line while the settings are open: the chosen one, enlarged like a message.
-    pub fn render_setting(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let row = self.highlighted_setting(cx)?;
-        let Look { colors, layout } = look;
-        let muted = |content: SharedString| {
-            let line = div().set(text::META).text_color(colors.muted);
-            line.child(content)
-        };
-        let title = div()
-            .set(match layout {
-                Layout::Wide => text::SUBJECT,
-                Layout::Medium => text::SUBJECT_768,
-                Layout::Narrow => text::SUBJECT_390,
-            })
-            .truncate()
-            .child(row.name);
-        let button = |id: usize, name: SharedString, on: bool| {
+    /// What a setting can be, to click on.
+    fn render_control(&self, row: &Row, at: usize, look: Look, cx: &mut Context<Self>) -> Div {
+        let colors = look.colors;
+        let item = row.item;
+        let button = |ix: usize, name: SharedString, on: bool| {
             div()
-                .id(("value", id))
+                .id(("value", ix))
                 .flex_none()
-                .px(px(if layout == Layout::Narrow { 10. } else { 12. }))
+                .px(px(10.))
                 .py(px(3.))
                 .rounded(px(size::RADIUS_BUTTON))
                 .border_1()
                 .border_color(if on { colors.gold } else { colors.border })
                 .when(on, |this| this.bg(colors.gold).text_color(colors.on_gold))
-                .when(!on, |this| this.hover(move |style| style.bg(colors.hover)))
+                .when(!on, |this| this.hover(move |style| style.bg(colors.line)))
+                .cursor_pointer()
                 .set(text::BUTTON)
                 .child(name.clone())
                 .aria_label(name)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.highlight_setting(at);
+                    this.set_value(item, ix, window, cx)
+                }))
         };
-        let item = row.item;
         let controls = match &row.control {
-            Control::Values(names, at) => div()
-                .id("values")
+            Control::Values(names, chosen) => div()
+                .id(("values", at))
                 .role(Role::RadioGroup)
                 .aria_label(row.name)
                 .children(names.iter().enumerate().map(|(ix, name)| {
-                    button(ix, name.clone(), Some(ix) == *at)
+                    let on = Some(ix) == *chosen;
+                    let toggled = if on { Toggled::True } else { Toggled::False };
+                    button(ix, name.clone(), on)
                         .role(Role::RadioButton)
-                        .aria_toggled(if Some(ix) == *at {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_value(item, ix, window, cx)
-                        }))
+                        .aria_toggled(toggled)
                 })),
-            Control::Button(name, _) => div().id("press").child(
-                button(0, SharedString::from(*name), true)
-                    .role(Role::Button)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.set_value(item, 0, window, cx)),
-                    ),
-            ),
+            Control::Button(name, says) => div()
+                .id(("press", at))
+                .items_center()
+                .when(!says.is_empty(), |this| {
+                    let says = div().min_w_0().truncate().child(says.clone());
+                    this.child(says.text_color(colors.muted))
+                })
+                .child(button(0, SharedString::from(*name), false).role(Role::Button)),
         };
-        let content = div()
-            .flex_1()
-            .min_w_0()
-            .child(title)
-            .child(controls.mt(px(8.)).flex().flex_wrap().gap(px(8.)))
-            .child(
-                muted(row.about.clone())
-                    .mt(px(8.))
-                    .when(layout == Layout::Wide, |this| this.truncate())
-                    .when(layout != Layout::Wide, |this| {
-                        this.line_height(px(18.)).line_clamp(3)
-                    }),
-            );
-        let line = div().size_full().flex().pr(layout.margin());
-        let keys = key_column(self.setting_keys(cx), look, |_, row| row.into_any_element());
-        Some(match layout {
-            Layout::Wide => line
-                .pt(px(15.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::RAIL_W))
-                        .pl(px(20.))
-                        .child(div().set(text::SPLIT).child("Settings"))
-                        .child(muted("⌘,".into())),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::SENDER_W))
-                        .pl(px(20.))
-                        .pr(px(16.))
-                        .pt(px(4.))
-                        .child(div().set(text::SENDER).child(row.group))
-                        .child(muted(row.value()).truncate()),
-                )
-                .child(content.pr(px(24.)))
-                .child(keys),
-            Layout::Medium => line
-                .pt(px(13.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(184.))
-                        .pl(px(24.))
-                        .pr(px(12.))
-                        .child(div().set(text::SENDER).child("Settings"))
-                        .child(muted(row.group.into())),
-                )
-                .child(content.pr(px(16.)))
-                .child(keys),
-            Layout::Narrow => line
-                .flex_col()
-                .pt(px(12.))
-                .pl(px(24.))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .child(div().set(text::SENDER).child("Settings"))
-                        .child(muted(row.group.into())),
-                )
-                .child(content.mt(px(4.))),
-        })
+        div().child(controls.flex().flex_wrap().gap(px(8.)))
     }
 
-    /// All of them, with their values.
+    fn highlight_setting(&mut self, at: usize) {
+        if let Some(overlay) = self.overlay.as_mut().filter(|it| it.highlighted != at) {
+            overlay.highlighted = at;
+            overlay.asked = false;
+        }
+    }
+
+    /// All of them, each with what it can be.
     pub fn render_settings(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Look { colors, layout } = look;
         let Some(overlay) = &self.overlay else {
             return div().into_any_element();
         };
         let highlighted = overlay.highlighted;
+        let narrow = layout == Layout::Narrow;
         let mut group = "";
         let rows = self.setting_rows(cx).into_iter().enumerate();
         let rows: Vec<_> = rows
@@ -659,14 +593,15 @@ impl Mail {
                 let value = row.value();
                 let line = div()
                     .id(("setting", ix))
+                    .relative()
                     .flex_none()
-                    .h(px(size::ROW_H))
+                    .w_full()
+                    .py(px(12.))
+                    .pl(px(24.))
                     .pr(layout.margin())
-                    .flex()
-                    .items_center()
-                    .border_2()
-                    .border_color(transparent_black())
-                    .hover(move |style| style.bg(colors.hover))
+                    .when(first && ix > 0, |this| {
+                        this.border_t_1().border_color(colors.line)
+                    })
                     .role(Role::ListBoxOption)
                     .aria_label(match value.is_empty() {
                         true => row.name.into(),
@@ -676,54 +611,71 @@ impl Mail {
                     .aria_selected(ix == highlighted)
                     .when(ix == highlighted, |this| {
                         this.bg(colors.raised)
-                            .border_color(colors.gold)
+                            .child(mark_current(&colors))
                             .aria_active_descendant()
                     })
-                    // Only brings it to the line, where its values are.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(overlay) = &mut this.overlay {
-                            overlay.highlighted = ix;
-                            overlay.asked = false;
-                            cx.notify();
-                        }
+                        this.highlight_setting(ix);
+                        cx.notify();
                     }));
-                let name = div().flex_1().min_w_0().truncate().child(row.name);
-                let value = bold(value)
-                    .max_w(relative(0.5))
-                    .flex_none()
-                    .truncate()
-                    .text_color(colors.text_soft);
-                if layout == Layout::Narrow {
-                    return line.pl(px(22.)).gap(px(12.)).child(name).child(value);
+                let about = div()
+                    .set(text::META)
+                    .line_height(px(18.))
+                    .text_color(colors.muted)
+                    .child(row.about.clone());
+                let about = (!row.about.is_empty()).then_some(about);
+                let name = div().font_weight(FontWeight::SEMIBOLD).child(row.name);
+                let group = div().text_color(colors.muted).child(row.group);
+                let control = self.render_control(&row, ix, look, cx);
+                if narrow {
+                    return line
+                        .when(first, |this| this.child(group.set(text::META)))
+                        .child(name)
+                        .children(about)
+                        .child(control.mt(px(8.)));
                 }
-                let (width, start) = match layout {
-                    Layout::Wide => (size::SENDER_W, 20.),
-                    _ => (184., 24.),
-                };
-                line.child(
-                    div()
-                        .flex_none()
-                        // Less the row's own border.
-                        .w(px(width - 2.))
-                        .pl(px(start - 2.))
-                        .text_color(colors.muted)
-                        .when(first, |this| this.child(row.group)),
-                )
-                .child(name)
-                .child(value)
+                line.flex()
+                    .gap(px(24.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(136.))
+                            .when(first, |this| this.child(group)),
+                    )
+                    .child(div().flex_1().min_w_0().child(name).children(about))
+                    .child(control.flex_none().max_w(relative(0.5)))
             })
             .collect();
-        div()
+        let title = div()
+            .flex_none()
+            .px(px(24.))
+            .pt(px(16.))
+            .pb(px(8.))
+            .set(text::SPLIT)
+            .child("Settings");
+        let list = div()
             .id("settings")
             .role(Role::ListBox)
             .aria_label("Settings")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&overlay.scroll)
-            .children(rows)
+            .children(rows);
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(title)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .vertical_scrollbar(&overlay.scroll),
+            )
             .into_any_element()
     }
 }

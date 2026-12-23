@@ -1,4 +1,4 @@
-//! Unsubscribing from a list. The line asks first and names where the request goes, because it
+//! Unsubscribing from a list. It asks first and names where the request goes, because it
 //! tells the sender that somebody reads this. Only `Y` is a yes.
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -58,11 +58,6 @@ impl Unsubscribing {
         matches!(step, Some(Step::Asking(_) | Step::Offering { .. }))
     }
 
-    /// There is something to see on the line or above it.
-    pub fn is_busy(&self) -> bool {
-        self.now.is_some() || self.said.is_some()
-    }
-
     /// The user went on to something else. A request on its way still counts.
     pub fn leave(&mut self) {
         if !matches!(&self.now, Some(now) if matches!(now.step, Step::Sending)) {
@@ -114,7 +109,7 @@ impl Mail {
         self.show_slip(cx);
     }
 
-    /// Looks for a way for the message on the line, and then asks.
+    /// Looks for a way for the current message, and then asks.
     pub fn unsubscribe(&mut self, cx: &mut Context<Self>) {
         let Some(message) = self.current().map(|ix| &self.messages[ix]) else {
             return;
@@ -190,7 +185,7 @@ impl Mail {
         cx.notify();
     }
 
-    /// Takes every key while the line asks. Enter is too easily pressed twice to be a yes.
+    /// Takes every key while it asks. Enter is too easily pressed twice to be a yes.
     pub fn answer_unsubscribe(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let with = event.keystroke.modifiers;
         if with.control || with.alt || with.platform || with.function {
@@ -286,7 +281,7 @@ impl Mail {
         theirs.map(|it| it.key.clone()).collect()
     }
 
-    /// The line while it asks.
+    /// The question, above the list or the message.
     pub fn render_unsubscribe_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
         let now = self.unsubscribing.now.as_ref()?;
@@ -352,6 +347,7 @@ impl Mail {
                 .rounded(px(size::RADIUS_BUTTON))
                 .border_1()
                 .border_color(if yes { colors.border } else { colors.gold })
+                .cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
                 .child(bold(key).text_color(colors.gold))
                 .child(name)
@@ -364,8 +360,7 @@ impl Mail {
             .child(
                 div()
                     .set(match layout {
-                        Layout::Wide => text::SUBJECT,
-                        Layout::Medium => text::SUBJECT_768,
+                        Layout::Wide | Layout::Medium => text::SUBJECT,
                         Layout::Narrow => text::SUBJECT_390,
                     })
                     .line_clamp(if narrow { 2 } else { 1 })
@@ -398,34 +393,20 @@ impl Mail {
                 .child(div().set(text::SENDER).truncate().child(sender.clone()))
                 .child(muted.child(now.address.clone()))
         };
-        let line = div().size_full().flex().pr(layout.margin());
+        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
         Some(match layout {
-            Layout::Wide => line
-                .pt(px(15.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::RAIL_W))
-                        .pl(px(20.))
-                        .child(div().set(text::SPLIT).child("Unsubscribe")),
-                )
-                .child(who(size::SENDER_W, 20.).pt(px(4.)))
-                .child(content),
-            Layout::Medium => line.pt(px(13.)).child(who(184., 24.)).child(content),
-            Layout::Narrow => line.pt(px(12.)).pl(px(24.)).child(content),
+            Layout::Wide | Layout::Medium => line.child(who(184., 24.)).child(content),
+            Layout::Narrow => line.pl(px(24.)).child(content),
         })
     }
 
-    /// The row above the line, on the way there and at the end.
+    /// The row below the list, on the way there and at the end.
     pub fn render_unsubscribe_slip(&self, look: Look) -> Option<Div> {
         let Look { colors, layout } = look;
         let row = div()
             .flex_none()
             .h(px(size::ROW_H))
-            .pl(px(match layout {
-                Layout::Wide => size::RAIL_W + 20.,
-                _ => 24.,
-            }))
+            .pl(px(24.))
             .pr(layout.margin())
             .flex()
             .items_center()

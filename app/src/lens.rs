@@ -1,9 +1,9 @@
-//! The window around the message: the line that the mail moves through, the rows above and below
-//! it, the splits, and what is said about the state of the mailbox.
+//! The window around the message: the list of mail, the splits beside it, what stands above an open
+//! message, the row with the keys, and what is said about the state of the mailbox.
 
 use std::ops::Range;
 
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{TitleBar, scroll::ScrollableElement as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mail_core::Status;
@@ -12,10 +12,10 @@ use crate::{
     Change, Mail,
     command::Command,
     compose::{self, draft_mark},
-    links,
+    keys,
     mailbox::{Mailbox, Message},
-    motion::Travel,
     places::name_of,
+    settings,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
@@ -23,7 +23,7 @@ use crate::{
 /// A key that works here, and what it does.
 pub type Hint = (&'static str, &'static str, Command);
 
-/// What the line shows when there is no command to type.
+/// What the window is about, apart from what is typed.
 #[derive(Clone, PartialEq)]
 enum Scene {
     Message,
@@ -42,12 +42,10 @@ enum Scene {
     },
 }
 
-/// The parts of the line in every scene but a message.
+/// What stands above the list when there is no message to list, or not yet.
 struct Panel {
     title: SharedString,
     note: SharedString,
-    head: SharedString,
-    head_note: SharedString,
     content: Div,
 }
 
@@ -106,7 +104,7 @@ fn muted(message: &Message, colors: &Colors) -> Option<Div> {
 
 /// As many labels as fit in a row, and how many more there are.
 fn labels(message: &Message, layout: Layout, colors: &Colors) -> Vec<Div> {
-    let most = if layout == Layout::Wide { 3 } else { 1 };
+    let most = if layout == Layout::Narrow { 1 } else { 2 };
     let mut labels: Vec<_> = message
         .labels
         .iter()
@@ -173,6 +171,47 @@ fn sender(message: &Message, colors: &Colors) -> Div {
                     .child(message.parts.len().to_string()),
             )
         })
+}
+
+/// The mark of the row that the keys are about, at its left edge.
+pub fn mark_current(colors: &Colors) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w(px(3.))
+        .bg(colors.gold)
+}
+
+/// A key and what it does, easy to hit with the mouse without taking more room.
+fn hint_box(
+    id: impl Into<ElementId>,
+    key: &'static str,
+    name: &'static str,
+    look: Look,
+) -> Stateful<Div> {
+    let colors = look.colors;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .gap(px(4.))
+        .px(px(6.))
+        .py(px(4.))
+        .mx(px(-6.))
+        .rounded(px(size::RADIUS_BUTTON))
+        .set(text::KEY_NAME)
+        .text_color(colors.muted)
+        .when(!key.is_empty(), |this| {
+            this.child(bold(key).text_color(colors.gold))
+        })
+        .when(!name.is_empty(), |this| this.child(name))
+        .cursor_pointer()
+        .hover(move |style| style.text_color(colors.text).bg(colors.hover))
+        // The title bar would otherwise take the press as the start of a window drag, and a field
+        // would lose the keyboard.
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 fn count(count: usize, colors: &Colors) -> Div {
@@ -245,12 +284,12 @@ impl Mail {
     }
 
     /// What the keys do on this screen. Only what works.
-    fn hints(&self) -> Vec<Hint> {
+    fn hints(&self, cx: &App) -> Vec<Hint> {
         if self.shows_goals() {
             return vec![("Esc", "Cancel", Command::Back)];
         }
         if self.types_search() {
-            return self.search_hints();
+            return self.search_hints(cx);
         }
         let scene = self.scene();
         let mut hints: Vec<Hint> = vec![];
@@ -299,45 +338,37 @@ impl Mail {
             hints.push(("R", name, Command::Write(compose::Act::Reply)));
         }
         let conversation = self.reading && self.in_conversation();
-        if conversation {
-            hints.extend([
-                ("Up Down", "Move", Command::Down),
-                ("Enter", "Fold", Command::TogglePart),
-                ("O", "All", Command::Unfold),
-                if self.can_act() {
-                    ("E", self.done_name(), Command::Done)
-                } else {
-                    ("J", "Next", Command::Next)
-                },
-            ]);
-            return hints;
-        }
         if self.can_act() {
-            let unread = match selecting {
-                true => self.visible.iter().any(|&ix| {
-                    let message = &self.messages[ix];
-                    message.unread && self.selection.has(&message.key)
-                }),
-                false => self.current().is_some_and(|ix| self.messages[ix].unread),
-            };
             hints.extend([
                 ("E", self.done_name(), Command::Done),
                 ("S", "Star", Command::Star),
                 ("L", "Label", Command::Label),
             ]);
-            let name = if unread { "Read" } else { "Unread" };
             if !self.reading {
+                let unread = match selecting {
+                    true => self.visible.iter().any(|&ix| {
+                        let message = &self.messages[ix];
+                        message.unread && self.selection.has(&message.key)
+                    }),
+                    false => self.current().is_some_and(|ix| self.messages[ix].unread),
+                };
+                let name = if unread { "Read" } else { "Unread" };
                 hints.push(("U", name, Command::Unread));
             }
-        } else {
-            hints.push(("J", "Next", Command::Next));
+        }
+        if !selecting && settings::get(cx).suggest.helper().is_some() {
+            hints.push(("B", "Sum up", Command::Brief));
+        }
+        if conversation {
+            hints.push(("Enter", "Fold", Command::TogglePart));
+            hints.push(("O", "All", Command::Unfold));
+        }
+        if self.reading || !self.can_act() {
             hints.push(("K", "Previous", Command::Previous));
-            if self.reading {
-                hints.push(("Space", "Scroll", Command::ScrollDown));
-                hints.push(links::HINT);
-            } else if self.mailbox.signed_out() {
-                hints.push(("⌘I", "Sign in", Command::SignIn));
-            }
+            hints.push(("J", "Next", Command::Next));
+        }
+        if !self.reading && self.mailbox.signed_out() {
+            hints.push(("⌘I", "Sign in", Command::SignIn));
         }
         hints
     }
@@ -354,11 +385,10 @@ impl Mail {
         // macOS draws its buttons in the same size and place whatever the text does.
         let lights = gpui_kit::px(size::TRAFFIC_LIGHTS_W);
         let left = match layout {
-            _ if self.searched() => self.render_search_title(look),
             Layout::Wide => div()
                 .flex_1()
                 .min_w_0()
-                .pl(px(size::RAIL_W + 20.) - lights)
+                .pl(px(size::RAIL_W + 24.) - lights)
                 .children(self.render_notice(look, cx)),
             _ if fresh => div().flex_1(),
             _ => match self.render_place_title(look) {
@@ -433,20 +463,29 @@ impl Mail {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let colors = look.colors;
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .gap(px(4.))
-            .set(text::KEY_NAME)
-            .text_color(colors.muted)
-            .hover(move |style| style.text_color(colors.text))
-            .child(bold(key).text_color(colors.gold))
-            .child(name)
-            // The title bar would otherwise take the press as the start of a window drag.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
+        hint_box(id, key, name, look).on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.run(command, window, cx)
+        }))
+    }
+
+    /// The same for a key that has no command, such as those of a list to choose from. A click
+    /// presses it.
+    fn render_press(
+        &self,
+        (key, name): (&'static str, &'static str),
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let press = keys::pressed(key);
+        hint_box(key, key, name, look).on_click(cx.listener(move |_, _, window, cx| {
+            if let Some(press) = press.clone() {
+                // It comes back here, where this is still at work.
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_keystroke(press, cx);
+                });
+            }
+        }))
     }
 
     fn render_split_tabs(&self, look: Look, cx: &mut Context<Self>) -> Div {
@@ -477,6 +516,8 @@ impl Mail {
                     .flex()
                     .flex_none()
                     .gap(px(4.))
+                    .py(px(8.))
+                    .cursor_pointer()
                     .text_color(if active { colors.text } else { colors.muted })
                     .when(active, |this| this.font_weight(FontWeight::BOLD))
                     .hover(move |style| style.text_color(colors.text))
@@ -599,6 +640,7 @@ impl Mail {
             .text_color(colors.on_gold)
             .set(text::BUTTON)
             .when(height < size::BUTTON_H, |this| this.text_size(px(13.)))
+            .cursor_pointer()
             .hover(move |style| style.bg(colors.gold_hover))
             .child(name)
             .child(bold(key).text_size(px(12.)))
@@ -606,19 +648,12 @@ impl Mail {
             .on_click(cx.listener(|this, _, window, cx| this.run(Command::SignIn, window, cx)))
     }
 
-    // Above the line
+    // Below the list
 
-    pub fn render_above(&mut self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+    /// Where the app speaks, when it has something to say: under everything else, so that nothing
+    /// moves away from under the mouse. `tells` if the title bar has no room for the state.
+    pub fn render_news(&self, tells: bool, look: Look, cx: &mut Context<Self>) -> Vec<Div> {
         let Look { colors, layout } = look;
-        if self.scrolled
-            && self.overlay.is_none()
-            && !self.unsubscribing.is_busy()
-            && !self.is_writing()
-        {
-            // Only what cannot wait.
-            return self.render_outgoing(look, cx);
-        }
-        // The row next to the line is where the app speaks, when it has something to say.
         let slip = self.render_slip(look, cx);
         // A selection can wait here while an open message is changed, so it is always told.
         let slip = slip.map(|row| match self.acts_on_selection() {
@@ -638,64 +673,19 @@ impl Mail {
         let outgoing = outgoing.flatten();
         // There is room for one row only.
         let slip = slip.filter(|_| outgoing.is_none() || layout != Layout::Narrow);
-        let (slip, second) = match slip {
-            Some(slip) => (Some(slip), outgoing),
-            None => (outgoing, None),
-        };
-        let slip = slip.or_else(|| {
-            let notice = self.render_notice(look, cx);
-            notice.filter(|_| layout != Layout::Wide).map(|notice| {
+        let mut rows: Vec<_> = outgoing.into_iter().chain(slip).collect();
+        if rows.is_empty() && tells {
+            rows.extend(self.render_notice(look, cx).map(|notice| {
                 notice
+                    .flex_none()
                     .h(px(size::ROW_H))
                     .pl(px(24.))
                     .pr(layout.margin())
                     .border_t_1()
                     .border_color(colors.line)
-            })
-        });
-        // Mail between what the app says and the top of the window would only distract from it. The
-        // line stays where it is.
-        let shown = match self.scene() {
-            Scene::Message if slip.is_none() => self.selected.min(layout.rows_above()),
-            _ => 0,
-        };
-        let row_height = layout.row_height();
-        let list_size = (row_height * shown, row_height);
-        if std::mem::replace(&mut self.above_size, list_size) != list_size {
-            self.above.scroll_to_item_strict(0, ScrollStrategy::Bottom);
+            }));
         }
-        Some(
-            div()
-                .flex_none()
-                .h(row_height * layout.rows_above())
-                .flex()
-                .flex_col()
-                .justify_end()
-                .when(shown > 0, |this| {
-                    this.child(
-                        uniform_list(
-                            "above",
-                            self.selected,
-                            cx.processor(move |this, range: Range<usize>, _, cx| {
-                                // Counted from the line upwards.
-                                range
-                                    .filter_map(|up| this.selected.checked_sub(up + 1))
-                                    .map(|row| this.render_row(row, look, cx))
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.above)
-                        .y_flipped(true)
-                        .flex_none()
-                        .h(list_size.0)
-                        .when(layout == Layout::Wide, |this| {
-                            this.ml(px(size::RAIL_W - size::MARK_W))
-                        }),
-                    )
-                })
-                .children(second)
-                .children(slip),
-        )
+        rows
     }
 
     /// Confirms the last change, for a while.
@@ -709,10 +699,7 @@ impl Mail {
             let row = div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(px(match layout {
-                    Layout::Wide => size::RAIL_W + 20.,
-                    _ => 24.,
-                }))
+                .pl(px(24.))
                 .pr(layout.margin())
                 .flex()
                 .items_center()
@@ -724,16 +711,11 @@ impl Mail {
         }
         if let Some(news) = &self.desk.news {
             let undo = ("Z", "undo", Command::Undo);
-            let start = if layout == Layout::Wide {
-                size::RAIL_W + 20.
-            } else {
-                24.
-            };
             return Some(
                 div()
                     .flex_none()
                     .h(px(size::ROW_H))
-                    .pl(px(start))
+                    .pl(px(24.))
                     .pr(layout.margin())
                     .flex()
                     .items_center()
@@ -762,16 +744,15 @@ impl Mail {
             .text_color(colors.positive)
             .child(glyph(Glyph::Check, size::ICON, colors.positive))
             .child(bold(summary.clone()));
-        let (start, sender_width) = match layout {
-            Layout::Wide => (px(size::RAIL_W + 20.), px(size::SENDER_W - 20.)),
-            Layout::Medium => (px(24.), px(size::SENDER_W_768 - 12.)),
-            Layout::Narrow => (px(24.), px(0.)),
+        let sender_width = match layout {
+            Layout::Narrow => px(0.),
+            _ => px(size::SENDER_W_768 - 12.),
         };
         Some(
             div()
                 .flex_none()
                 .h(px(size::ROW_H))
-                .pl(start)
+                .pl(px(24.))
                 .pr(layout.margin())
                 .flex()
                 .items_center()
@@ -822,36 +803,21 @@ impl Mail {
             .desk
             .has_draft(&message.key)
             .then(|| draft_mark(&colors));
-        let above = row < self.selected;
-        let height = match layout {
-            Layout::Narrow => size::ROW_H_NARROW,
-            _ => size::ROW_H,
-        };
-        // The row that was on the line until now.
-        let leaving = if row.abs_diff(self.selected) == 1 {
-            self.travel.leaving(above)
-        } else {
-            0.
-        };
+        // While mail still arrives for the first time, there is nothing to choose yet.
+        let current = row == self.selected && !self.first_sync;
         let line = div()
             .id(("row", row))
             .relative()
-            .top(px(self.travel.row_offset(above, height)))
-            .when(leaving > 0., |this| {
-                this.bg(colors.hover.opacity(leaving))
-                    .text_size(px(Travel::text_size(
-                        text::ROW.size,
-                        text::SENDER.size,
-                        leaving,
-                    )))
-            })
             .w_full()
             .h(layout.row_height())
             .pr(layout.margin())
+            .when(current, |this| {
+                this.bg(colors.raised).child(mark_current(&colors))
+            })
             .when(selected, |this| this.bg(colors.gold.opacity(0.14)))
-            // A selected row keeps its colour under the mouse.
-            .when(!selected, |this| {
-                this.hover(move |style| style.bg(colors.hover))
+            // Those keep their colour under the mouse.
+            .when(!selected && !current && self.hovered == Some(row), |this| {
+                this.bg(colors.hover)
             })
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 if *over {
@@ -867,11 +833,15 @@ impl Mail {
                 }
                 this.focus.focus(window, cx);
                 this.close_overlay(window, cx);
-                this.show_results(cx);
+                this.show_results(row, cx);
                 this.move_to(row, cx);
                 this.open_message(cx);
-            }));
-        let indent = self.indent(layout);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.show_menu(row, window, cx)),
+            );
+        let indent = self.indent();
         if layout == Layout::Narrow {
             return line
                 .pt(px(9.))
@@ -894,49 +864,45 @@ impl Mail {
                 .child(div().flex().child(subject_run(message, &colors)))
                 .into_any_element();
         }
-        let (sender_width, start, dot_at, gap, time_width) = match layout {
-            // The gap that follows is part of the column here, and not at the smaller width.
-            Layout::Wide => (
-                size::SENDER_W + size::MARK_W - 16.,
-                row_start(layout),
-                size::MARK_W,
-                16.,
-                size::TIME_W,
-            ),
-            _ => (size::SENDER_W_768, 24. + indent, 8., 12., size::TIME_W_768),
-        };
         // While something is selected, "Done" on one row could mean that row or all of them.
         let hovered = self.hovered == Some(row) && self.can_act() && !self.acts_on_selection();
         let action = |name: &'static str, command: Command| {
             div()
                 .id(name)
+                // As high as the row and without gaps, because next to it a click opens the mail.
+                .h(px(size::ROW_H))
+                .px(px(9.))
+                .flex()
+                .items_center()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors.text)
-                .hover(move |style| style.text_color(colors.gold))
+                .cursor_pointer()
+                .hover(move |style| style.text_color(colors.gold).bg(colors.line))
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.act_on(row, command, window, cx);
                 }))
         };
-        let end = if hovered && layout == Layout::Wide {
-            small(time_width)
-                .gap(px(16.))
+        let end = if hovered {
+            small(0.)
+                .mr(px(-9.))
                 .child(action(self.done_name(), Command::Done))
                 .child(action("Star", Command::Star))
                 .child(action("Label", Command::Label))
+                .child(action("Trash", Command::Trash))
         } else {
-            small(time_width).child(message.time.clone())
+            small(size::TIME_W_768).child(message.time.clone())
         };
         line.flex()
             .items_center()
-            .gap(px(gap))
-            .children(self.render_mark(row, message, (dot_at, 16.), look, cx))
+            .gap(px(12.))
+            .children(self.render_mark(row, message, (8., 16.), look, cx))
             .child(
                 div()
                     .flex_none()
-                    .w(px(sender_width))
-                    .pl(px(start))
+                    .w(px(size::SENDER_W_768))
+                    .pl(px(24. + indent))
                     .child(sender(message, &colors)),
             )
             .child(subject_run(message, &colors))
@@ -948,72 +914,51 @@ impl Mail {
             .into_any_element()
     }
 
-    // The line
+    // Above the list or the message
 
-    pub fn render_line(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Look { colors, layout } = look;
-        let small = self.scrolled
-            && self.overlay.is_none()
-            && !self.unsubscribing.is_busy()
-            && !self.is_writing();
-        let line = div()
+    /// The fields of what is written or searched for, the open message, or why there is no mail.
+    /// The list itself needs nothing above it.
+    pub fn render_header(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Look { colors, .. } = look;
+        let header = div()
+            .id("header")
             .flex_none()
             .w_full()
-            .h(if small {
-                px(size::LINE_H_SCROLLED)
-            } else {
-                self.writing_line_height(layout)
-                    .unwrap_or(layout.line_height())
-            })
-            .overflow_hidden()
             .bg(colors.raised)
-            .border_y_2()
-            .border_color(colors.gold);
+            .border_b_1()
+            .border_color(colors.line);
         if let Some(content) = self.render_writing_line(look, cx) {
-            return line.child(content).into_any_element();
+            return Some(header.child(content).into_any_element());
         }
-        if let Some(content) = self.render_command_line(look, cx) {
-            return line.child(content).into_any_element();
+        if self.shows_settings() || self.shows_goals() {
+            return None;
         }
-        if let Some(content) = self.render_search_line(look, cx) {
-            return line.child(content).into_any_element();
-        }
-        if let Some(content) = self.render_unsubscribe_line(look, cx) {
-            return line.child(content).into_any_element();
+        let typed = self.render_command_line(look, cx);
+        let typed = typed.or_else(|| self.render_search_line(look));
+        if let Some(content) = typed.or_else(|| self.render_unsubscribe_line(look, cx)) {
+            return Some(header.child(content).into_any_element());
         }
         let scene = self.scene();
         let Some(ix) = self.current().filter(|_| scene == Scene::Message) else {
             let panel = self.panel(&scene, look, cx);
-            return line
-                .child(self.render_panel(panel, look, cx))
-                .into_any_element();
+            let content = self.render_panel(panel, look);
+            return Some(header.child(content).into_any_element());
         };
-        let message = &self.messages[ix];
-        let content = if small {
-            self.render_small_line(message, look, cx)
-        } else if layout == Layout::Narrow {
-            self.render_narrow_line(message, look, cx)
-        } else {
-            self.render_message_line(message, look, cx)
-        };
-        // With the mouse the line itself is the way in.
+        if !self.reading && self.overlay.is_none() {
+            return None;
+        }
         let row = self.selected;
-        line.id("line")
-            .when(!self.reading, |this| {
-                this.on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                    this.hovered = over.then_some(row);
-                    cx.notify();
-                }))
-                .on_click(cx.listener(
-                    move |this, event: &ClickEvent, window, cx| {
-                        if !this.select_by_click(row, event.modifiers(), cx) {
-                            this.run(Command::Open, window, cx)
-                        }
-                    },
-                ))
-            })
-            .child(content)
-            .into_any_element()
+        let content = self.render_message_header(&self.messages[ix], look);
+        Some(
+            header
+                .child(content)
+                .on_scroll(cx.listener(|this, event, window, cx| this.wheel(event, window, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| this.show_menu(row, window, cx)),
+                )
+                .into_any_element(),
+        )
     }
 
     /// What the list shows.
@@ -1025,225 +970,80 @@ impl Mail {
         }
     }
 
-    /// The split on the line, with how much is unread in it.
-    fn render_split_cell(&self, look: Look) -> Div {
-        if self.search.is_some() {
-            return rail_cell("Search".into(), self.found(), &look.colors);
-        }
-        if self.elsewhere.is_some() {
-            return rail_cell(self.place(), self.place_note(), &look.colors);
-        }
-        let unread = self.unread()[self.split];
-        rail_cell(
-            self.mailbox.splits()[self.split].into(),
-            match unread {
-                0 => "All read".into(),
-                unread => format!("{unread} unread").into(),
-            },
-            &look.colors,
-        )
-    }
-
-    fn render_message_line(&self, message: &Message, look: Look, cx: &mut Context<Self>) -> Div {
+    /// What the message is about, who wrote it and to whom, and what is attached.
+    fn render_message_header(&self, message: &Message, look: Look) -> Div {
         let Look { colors, layout } = look;
-        let wide = layout == Layout::Wide;
+        let narrow = layout == Layout::Narrow;
         let meta = |content: SharedString| {
             div()
+                .min_w_0()
                 .set(text::META)
                 .truncate()
                 .text_color(colors.muted)
                 .child(content)
         };
-        let shift = px(self.travel.offset(size::ROW_H));
-        let dot_at = if wide { (0., 11.) } else { (8., 8.) };
-        let who = div()
-            .relative()
-            .top(shift)
-            .flex_none()
-            .children(self.render_mark(self.selected, message, dot_at, look, cx))
-            .child(
-                div()
-                    .set(text::SENDER)
-                    .truncate()
-                    .child(message.sender.clone()),
-            )
-            .map(|this| {
-                if message.is_conversation() {
-                    this.child(meta(message.others().into())).child(meta(
-                        format!("{} messages, {}", message.parts.len(), message.time).into(),
-                    ))
-                } else {
-                    this.child(meta(message.address.clone()))
-                        .child(meta(message.full_time.clone()))
-                }
-            });
-        let subject = div()
-            .set(self.travel.growing(
-                if wide {
-                    text::SUBJECT
-                } else {
-                    text::SUBJECT_768
-                },
-                text::ROW,
-            ))
-            .child(message.subject.clone());
-        let labels = div()
-            .h(px(16.))
-            .flex()
-            .gap(px(16.))
-            .overflow_hidden()
-            .children(muted(message, &colors))
-            .children(message.labels.iter().map(|name| label(name, &colors)))
-            .when(message.starred, |this| {
-                this.child(glyph(Glyph::Star, size::ICON_SMALL, colors.text))
-            });
-        if wide {
-            return div()
-                .size_full()
-                .flex()
-                .pt(px(15.))
-                .pr(layout.margin())
-                .child(self.render_split_cell(look))
-                .child(
-                    who.w(px(size::SENDER_W))
-                        .pl(px(20.))
-                        .pr(px(16.))
-                        .pt(px(4.))
-                        .children(None::<Div>),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .top(shift)
-                        .flex_1()
-                        .min_w_0()
-                        .pr(px(24.))
-                        .child(subject.truncate())
-                        .child(
-                            div()
-                                .mt(px(6.))
-                                .h(px(40.))
-                                .child(self.render_preview(message, 2, look)),
-                        )
-                        .child(labels.mt(px(9.))),
-                )
-                .child(self.render_keys(look, cx));
-        }
-        div()
-            .size_full()
-            .flex()
-            .pt(px(13.))
-            .pr(layout.margin())
-            .child(
-                who.w(px(184.))
-                    .pl(px(24. + self.indent(layout)))
-                    .pr(px(12.))
-                    .pt(px(1.)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .top(shift)
-                    .flex_1()
-                    .min_w_0()
-                    .pr(px(16.))
-                    .child(subject.line_clamp(2).text_ellipsis().max_h(px(48.)))
-                    .child(
-                        div()
-                            .mt(px(4.))
-                            .h(px(20.))
-                            .child(self.render_preview(message, 1, look)),
-                    )
-                    .child(labels.mt(px(7.))),
-            )
-            .child(self.render_keys(look, cx))
-    }
-
-    /// What the message says. Once it is open, who it went to and what is attached.
-    fn render_preview(&self, message: &Message, lines: usize, look: Look) -> Div {
-        let colors = look.colors;
-        let (recipients, files) = &self.details;
-        let known = !recipients.is_empty() || !files.is_empty();
-        if !self.reading || !known {
-            return div()
-                .text_color(colors.text_soft)
-                .line_clamp(lines)
-                .text_ellipsis()
-                .child(message.snippet.clone());
-        }
-        let files = (!files.is_empty()).then(|| {
+        let (about, when) = match message.is_conversation() {
+            true => {
+                let count = format!("{} messages", message.parts.len());
+                let others = message.others();
+                let about = match others.is_empty() {
+                    true => count,
+                    false => format!("{others}, {count}"),
+                };
+                (about.into(), message.time.clone())
+            }
+            false if narrow => (message.address.clone(), message.time.clone()),
+            false => (message.address.clone(), message.full_time.clone()),
+        };
+        // Once it is open, who it went to and what is attached.
+        let (recipients, files) = match self.reading {
+            true => self.details.clone(),
+            false => Default::default(),
+        };
+        let clip = !files.is_empty() && !message.is_conversation();
+        let details = !recipients.is_empty()
+            || !files.is_empty()
+            || !message.labels.is_empty()
+            || message.starred
+            || message.muted;
+        let details = details.then(|| {
             div()
+                .mt(px(4.))
+                .h(px(20.))
                 .flex()
-                .min_w_0()
                 .items_center()
-                .gap(px(6.))
-                .when(!message.is_conversation(), |this| {
-                    this.child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
+                .gap(px(16.))
+                .overflow_hidden()
+                .children((!recipients.is_empty()).then(|| meta(recipients)))
+                .children((!files.is_empty()).then(|| {
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(clip, |this| {
+                            this.child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
+                        })
+                        .child(meta(files))
+                }))
+                .children(muted(message, &colors))
+                .children(message.labels.iter().map(|name| label(name, &colors)))
+                .when(message.starred, |this| {
+                    this.child(glyph(Glyph::Star, size::ICON_SMALL, colors.text))
                 })
-                .child(div().min_w_0().truncate().child(files.clone()))
         });
         div()
-            .flex()
-            .when(lines > 1, |this| this.flex_col())
-            .when(lines == 1, |this| this.gap(px(16.)))
-            .text_color(colors.text_soft)
-            .child(div().min_w_0().truncate().child(recipients.clone()))
-            .children(files)
-    }
-
-    fn render_narrow_line(&self, message: &Message, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = look.colors;
-        div()
-            .relative()
-            .top(px(self.travel.offset(size::ROW_H_NARROW)))
-            .size_full()
-            .pt(px(12.))
-            .pr(px(16.))
-            .pl(px(24. + self.indent(look.layout)))
-            .children(self.render_mark(self.selected, message, (8., 19.), look, cx))
+            .w_full()
+            .py(px(14.))
+            .pl(px(24.))
+            .pr(px(if narrow { 16. } else { 24. }))
             .child(
                 div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .max_w(relative(0.6))
-                            .flex_none()
-                            .truncate()
-                            .set(text::SENDER)
-                            .child(message.sender.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .set(text::META)
-                            .text_color(colors.muted)
-                            .child(if message.is_conversation() {
-                                let count = message.parts.len();
-                                match message.others().as_str() {
-                                    "" => format!("{count} messages").into(),
-                                    others => format!("{others}, {count} messages").into(),
-                                }
-                            } else {
-                                message.address.clone()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(colors.muted)
-                            .child(message.time.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(4.))
-                    .set(self.travel.growing(text::SUBJECT_390, text::ROW))
-                    .max_h(px(48.))
+                    .set(if narrow {
+                        text::SUBJECT_390
+                    } else {
+                        text::SUBJECT
+                    })
                     .line_clamp(2)
                     .text_ellipsis()
                     .child(message.subject.clone()),
@@ -1251,79 +1051,19 @@ impl Mail {
             .child(
                 div()
                     .mt(px(4.))
-                    .max_h(px(40.))
-                    .child(self.render_preview(message, 2, look)),
-            )
-            .child(
-                div()
-                    .mt(px(9.))
                     .flex()
-                    .gap(px(16.))
-                    .children(muted(message, &colors))
-                    .children(
-                        message
-                            .labels
-                            .iter()
-                            .take(3)
-                            .map(|name| label(name, &colors)),
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(
+                        bold(message.sender.clone())
+                            .flex_none()
+                            .max_w(relative(0.6))
+                            .truncate(),
                     )
-                    .when(message.starred, |this| {
-                        this.child(glyph(Glyph::Star, size::ICON_SMALL, colors.text))
-                    }),
+                    .child(meta(about).flex_1())
+                    .child(meta(when).flex_none()),
             )
-    }
-
-    /// Out of the way of a message that is being read.
-    fn render_small_line(&self, message: &Message, look: Look, cx: &mut Context<Self>) -> Div {
-        let Look { colors, layout } = look;
-        let bold = |content: SharedString| div().truncate().set(text::ROW_UNREAD).child(content);
-        let line = div().size_full().flex().items_center().pr(layout.margin());
-        let line = match layout {
-            Layout::Wide => line
-                .child(
-                    bold(self.place())
-                        .flex_none()
-                        .w(px(size::RAIL_W))
-                        .pl(px(20.)),
-                )
-                .child(
-                    bold(message.sender.clone())
-                        .flex_none()
-                        .w(px(size::SENDER_W))
-                        .pl(px(20.))
-                        .pr(px(16.)),
-                ),
-            Layout::Medium => line.child(
-                bold(message.sender.clone())
-                    .flex_none()
-                    .w(px(184.))
-                    .pl(px(24.))
-                    .pr(px(12.)),
-            ),
-            Layout::Narrow => line.pl(px(24.)),
-        };
-        line.child(bold(message.subject.clone()).flex_1().min_w_0())
-            .when(layout != Layout::Narrow, |this| {
-                this.child(div().flex().flex_none().pl(px(24.)).gap(px(16.)).children(
-                    self.hints().into_iter().take(3).map(|hint| {
-                        self.render_hint(hint.0, hint, look, cx)
-                            .text_color(colors.text)
-                    }),
-                ))
-            })
-    }
-
-    /// The keys that work here, at the end of the line.
-    pub fn render_keys(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        key_column(&self.hints(), look, |hint, row| {
-            let command = hint.2;
-            row.id(hint.0)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.run(command, window, cx)
-                }))
-                .into_any_element()
-        })
+            .children(details)
     }
 
     fn panel(&self, scene: &Scene, look: Look, cx: &mut Context<Self>) -> Panel {
@@ -1374,8 +1114,6 @@ impl Mail {
                 Panel {
                     title: "Lens".into(),
                     note: "for Gmail".into(),
-                    head: "Not signed in".into(),
-                    head_note: "Works with one Gmail account".into(),
                     content: div()
                         .child(big(if waiting {
                             "Finish in your browser".into()
@@ -1416,12 +1154,6 @@ impl Mail {
                 Panel {
                     title: "First sync".into(),
                     note: "Newest first".into(),
-                    head: if known {
-                        format!("{:.0}%", part * 100.).into()
-                    } else {
-                        "Starting".into()
-                    },
-                    head_note: "".into(),
                     content: div()
                         .child(
                             div()
@@ -1461,8 +1193,6 @@ impl Mail {
             Scene::Stuck { title, reason } => Panel {
                 title: "Lens".into(),
                 note: "for Gmail".into(),
-                head: "No mail yet".into(),
-                head_note: "".into(),
                 content: div()
                     .child(big((*title).into()))
                     .child(soft(reason.clone()).mt(px(8.)).line_clamp(2)),
@@ -1472,8 +1202,6 @@ impl Mail {
                 Panel {
                     title: self.place(),
                     note: "".into(),
-                    head: "".into(),
-                    head_note: "".into(),
                     content: div()
                         .child(big(title.into()))
                         .child(soft(details.into()).mt(px(8.)).line_clamp(2)),
@@ -1489,8 +1217,6 @@ impl Mail {
                 Panel {
                     title: name.clone(),
                     note: "0 unread".into(),
-                    head: "Clear".into(),
-                    head_note: "".into(),
                     content: div()
                         .child(big(format!("Nothing left in {name}").into()))
                         .child(
@@ -1507,258 +1233,193 @@ impl Mail {
         }
     }
 
-    fn render_panel(&self, panel: Panel, look: Look, cx: &mut Context<Self>) -> Div {
+    fn render_panel(&self, panel: Panel, look: Look) -> Div {
         let Look { colors, layout } = look;
-        let note = |content: SharedString| {
-            div()
-                .set(text::META)
-                .text_color(colors.muted)
-                .child(content)
-        };
-        let clear = panel.head == "Clear";
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .set(text::SENDER)
-            .when(clear, |this| {
-                this.text_color(colors.positive).child(glyph(
-                    Glyph::Check,
-                    size::ICON,
-                    colors.positive,
-                ))
-            })
-            .child(panel.head);
-        match layout {
-            Layout::Wide => div()
-                .size_full()
-                .flex()
-                .pt(px(15.))
-                .pr(layout.margin())
-                .child(rail_cell(panel.title, panel.note, &colors))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::SENDER_W))
-                        .pl(px(20.))
-                        .pr(px(16.))
-                        .pt(px(4.))
-                        .child(head)
-                        .child(note(panel.head_note)),
-                )
-                .child(panel.content.flex_1().min_w_0().pr(px(24.)))
-                .child(self.render_keys(look, cx)),
-            Layout::Medium => div()
-                .size_full()
-                .flex()
-                .pt(px(13.))
-                .pr(layout.margin())
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(184.))
-                        .pl(px(24.))
-                        .pr(px(12.))
-                        .pt(px(1.))
-                        .child(div().set(text::SENDER).child(panel.title))
-                        .child(note(panel.note)),
-                )
-                .child(panel.content.flex_1().min_w_0().pr(px(16.)))
-                .child(self.render_keys(look, cx)),
-            Layout::Narrow => div()
-                .size_full()
-                .pt(px(12.))
+        let title = div().set(text::SENDER).child(panel.title);
+        let note = div()
+            .set(text::META)
+            .text_color(colors.muted)
+            .child(panel.note);
+        let line = div().w_full().py(px(20.)).pr(layout.margin());
+        if layout == Layout::Narrow {
+            let top = div().flex().items_baseline().justify_between();
+            return line
                 .pl(px(24.))
-                .pr(layout.margin())
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .child(div().set(text::SENDER).child(panel.title))
-                        .child(note(panel.note)),
-                )
-                .child(panel.content.mt(px(6.))),
+                .child(top.child(title).child(note))
+                .child(panel.content.mt(px(6.)));
         }
+        line.flex()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(184.))
+                    .pl(px(24.))
+                    .pr(px(12.))
+                    .child(title)
+                    .child(note),
+            )
+            .child(panel.content.flex_1().min_w_0())
     }
 
-    // Below the line
+    // The list, or what takes its place
 
-    pub fn render_below(&self, look: Look, window: Pixels, cx: &mut Context<Self>) -> Div {
-        let layout = look.layout;
-        let scene = self.scene();
-        let below = div().flex_1().min_h_0().flex();
+    pub fn render_body(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         if let Some(editor) = self.render_writing(look, cx) {
-            return below
-                .when(layout == Layout::Wide, |this| {
-                    this.child(self.render_rail(look, cx))
-                })
-                .child(editor);
+            return editor;
         }
         if let Some(goals) = self.render_goals(look, cx) {
-            return below
-                .when(layout == Layout::Wide, |this| {
-                    this.child(self.render_rail(look, cx))
-                })
-                .child(goals);
+            return goals;
         }
         if let Some(results) = self.render_results(look, cx) {
-            return below
-                .when(layout == Layout::Wide, |this| {
-                    this.child(self.render_rail(look, cx))
-                })
-                .child(results);
+            return results;
         }
         if let Some(results) = self.render_search_results(look, cx) {
-            return below
-                .when(layout == Layout::Wide, |this| {
-                    this.child(self.render_rail(look, cx))
-                })
-                .child(results);
+            return results;
         }
-        if matches!(scene, Scene::SignIn | Scene::WaitingForBrowser) {
-            return below.child(self.render_lesson(look));
-        }
-        if matches!(scene, Scene::Stuck { .. }) {
-            return below;
-        }
-        if scene == Scene::Message && self.opening.is_some() {
-            return self.render_parting(look, window, cx);
-        }
-        let open = scene == Scene::Message && self.reading;
-        let below = below.when(open, |this| this.bg(look.colors.well));
-        let content = match scene {
-            Scene::Message if open => self.render_reader(look, cx),
-            Scene::Empty => div().flex_1().into_any_element(),
+        let scene = self.scene();
+        match scene {
+            Scene::SignIn | Scene::WaitingForBrowser => self.render_lesson(look).into_any_element(),
+            Scene::Message if self.reading => self.render_reader(look, cx),
+            Scene::Empty | Scene::Stuck { .. } => div().flex_1().into_any_element(),
             _ => self.render_list(&scene, look, cx),
-        };
-        below
-            .when(layout == Layout::Wide, |this| {
-                this.child(self.render_rail(look, cx))
-            })
-            .child(content)
+        }
     }
 
-    /// The list on its way down, and the message in the space that it leaves. The message has its
-    /// full height all along and is only covered, so that the page needs no new layout.
-    fn render_parting(&self, look: Look, window: Pixels, cx: &mut Context<Self>) -> Div {
-        let layout = look.layout;
-        let around = gpui_kit::px(size::TITLE_BAR_H)
-            + layout.row_height() * layout.rows_above()
-            + layout.line_height();
-        // The next message ends up as the bottom row, except where that has the keys.
-        let foot = px(size::KEY_BAR_H);
-        let space = window - around - foot;
-        let next = if layout == Layout::Narrow {
-            px(0.)
-        } else {
-            foot
-        };
-        let wide = layout == Layout::Wide;
-        let layer = || div().absolute().left_0().w_full();
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(
-                layer()
-                    .top(space * self.parted)
-                    .h_full()
-                    .flex()
-                    .when(wide, |this| this.pl(px(size::RAIL_W)))
-                    .child(self.render_list(&Scene::Message, look, cx)),
-            )
-            .child(
-                layer()
-                    .top_0()
-                    .h(space * self.parted)
-                    .overflow_hidden()
-                    .bg(look.colors.well)
-                    .child(
-                        layer()
-                            .top_0()
-                            .h(space)
-                            .flex()
-                            .when(wide, |this| this.pl(px(size::RAIL_W)))
-                            .child(self.render_reader(look, cx)),
-                    ),
-            )
-            .when(wide, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h(space + next * (1. - self.parted))
-                        .child(self.render_rail(look, cx)),
-                )
-            })
-    }
-
-    /// All of it is below the line, which is still the input.
+    /// What was found so far, while the words are typed.
     pub fn render_result_list(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         self.render_list(&Scene::Message, look, cx)
     }
 
     fn render_list(&self, scene: &Scene, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let (start, missing) = match scene {
-            _ if self.types_search() => (0, 0),
-            Scene::Message => (self.selected + 1, 0),
-            _ => (0, STILL_COMING),
+        let missing = match scene {
+            Scene::Message => 0,
+            _ => STILL_COMING,
         };
-        let rows = self.visible.len().saturating_sub(start);
+        let rows = self.visible.len();
         // The last row says whether that is all.
         let end = usize::from(*scene == Scene::Message && self.end_says().is_some());
-        uniform_list(
-            "below",
+        let list = uniform_list(
+            "list",
             rows + missing + end,
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 if end > 0 {
                     // Also for whoever only scrolls.
-                    this.near_row(start + range.end, false, cx);
+                    this.near_row(range.end, false, cx);
                 }
                 range
-                    .map(|down| {
-                        if down < rows {
-                            this.render_row(start + down, look, cx)
+                    .map(|row| {
+                        if row < rows {
+                            this.render_row(row, look, cx)
                         } else if end > 0 {
                             this.render_end(look)
                         } else {
-                            placeholder_row(down, look)
+                            placeholder_row(row, look)
                         }
                     })
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&self.below)
-        .when(look.layout == Layout::Wide, |this| {
-            this.ml(px(-size::MARK_W))
-        })
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .into_any_element()
+        .track_scroll(&self.list)
+        .size_full();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(list)
+            .vertical_scrollbar(&self.list)
+            .into_any_element()
     }
 
-    fn render_rail(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = if self.reading && self.overlay.is_none() && !self.is_writing() {
-            look.colors.on_well()
-        } else {
-            look.colors
+    /// The splits and the other places, beside the list in a wide window.
+    pub fn render_rail(&self, look: Look, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let scene = self.scene();
+        let fresh = matches!(
+            scene,
+            Scene::SignIn | Scene::WaitingForBrowser | Scene::Stuck { .. }
+        );
+        if look.layout != Layout::Wide || fresh {
+            return None;
+        }
+        let open = self.reading && self.overlay.is_none() && !self.is_writing();
+        let colors = match open {
+            true => look.colors.on_well(),
+            false => look.colors,
         };
         let look = Look { colors, ..look };
         let unread = self.unread();
-        let names = self.mailbox.splits();
-        // The line has the active split, except when it shows progress.
-        let on_line = !matches!(self.scene(), Scene::FirstSync { .. }) && !self.is_away();
-        let splits: Vec<usize> = if on_line {
-            self.next_splits().collect()
-        } else {
-            (0..names.len()).collect()
+        let away = self.is_away();
+        let entry = |id: ElementId, here: bool| {
+            div()
+                .id(id)
+                .relative()
+                .h(px(size::ROW_H))
+                .px(px(20.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .font_weight(if here {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if here { colors.text } else { colors.muted })
+                .when(here, |this| {
+                    this.bg(colors.raised).child(mark_current(&colors))
+                })
+                .when(!here, |this| {
+                    this.hover(move |style| style.text_color(colors.text).bg(colors.hover))
+                })
         };
-        let muted = |content: SharedString| div().child(content);
-        div()
+        let key = |name: &'static str| {
+            let key = bold(name).text_size(px(12.)).text_color(colors.gold);
+            key.flex_none().ml_auto()
+        };
+        let next = self.next_splits().next().filter(|_| !away);
+        let names = self.mailbox.splits();
+        let splits = (0..names.len()).map(|ix| {
+            entry(names[ix].into(), ix == self.split && !away)
+                .child(div().min_w_0().truncate().child(names[ix]))
+                .when(unread[ix] > 0, |this| {
+                    this.child(count(unread[ix], &colors))
+                })
+                .when(Some(ix) == next && !self.is_writing(), |this| {
+                    this.child(key("Tab"))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_overlay(window, cx);
+                    if !this.is_writing() {
+                        this.show_split(ix, cx)
+                    }
+                }))
+        });
+        let splits: Vec<_> = splits.collect();
+        let place = self.elsewhere().map(|_| {
+            entry("place".into(), self.search.is_none())
+                .child(div().min_w_0().truncate().child(name_of_place(self)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_overlay(window, cx);
+                    if this.search.is_some() && !this.is_writing() {
+                        this.leave_search(cx)
+                    }
+                }))
+        });
+        let search = self
+            .search
+            .is_some()
+            .then(|| entry("searching".into(), true).child(div().truncate().child("Search")));
+        let places = self.mailbox.has_mail().then(|| {
+            entry("places".into(), false)
+                .child("Other places")
+                .child(key("G"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_overlay(window, cx);
+                    if !this.is_writing() {
+                        this.run(Command::Go, window, cx)
+                    }
+                }))
+        });
+        let rail = div()
             .flex_none()
             .w(px(size::RAIL_W))
             .h_full()
@@ -1766,57 +1427,17 @@ impl Mail {
             .flex_col()
             .justify_between()
             .overflow_hidden()
+            .id("rail")
+            .on_scroll(cx.listener(|this, event, window, cx| this.wheel(event, window, cx)))
+            .border_r_1()
+            .border_color(colors.line)
+            .when(open, |this| this.bg(colors.well))
             .child(
                 div()
-                    .children(splits.into_iter().enumerate().map(|(at, ix)| {
-                        div()
-                            .id(names[ix])
-                            .h(px(size::ROW_H))
-                            .pl(px(20.))
-                            .pr(px(20.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.muted)
-                            .hover(move |style| style.text_color(colors.text))
-                            .child(div().min_w_0().truncate().child(names[ix]))
-                            .when(unread[ix] > 0, |this| {
-                                this.child(count(unread[ix], &colors))
-                            })
-                            .when(at == 0 && on_line && !self.is_writing(), |this| {
-                                let key = bold("Tab").text_size(px(12.)).text_color(colors.gold);
-                                this.child(key.flex_none().ml_auto())
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_overlay(window, cx);
-                                if !this.is_writing() {
-                                    this.show_split(ix, cx)
-                                }
-                            }))
-                    }))
-                    .when(self.mailbox.has_mail(), |this| {
-                        this.child(
-                            div()
-                                .id("places")
-                                .h(px(size::ROW_H))
-                                .px(px(20.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(colors.muted)
-                                .hover(move |style| style.text_color(colors.text))
-                                .child("Other places")
-                                .child(bold("G").text_size(px(12.)).text_color(colors.gold))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_overlay(window, cx);
-                                    if !this.is_writing() {
-                                        this.run(Command::Go, window, cx)
-                                    }
-                                })),
-                        )
-                    }),
+                    .children(splits)
+                    .children(place)
+                    .children(search)
+                    .children(places),
             )
             .child(
                 div()
@@ -1831,6 +1452,7 @@ impl Mail {
                             div()
                                 .id("notifications")
                                 .pb(px(10.))
+                                .cursor_pointer()
                                 .child("Notifications are off")
                                 .child(bold("Turn on").text_color(colors.gold))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1841,11 +1463,13 @@ impl Mail {
                     .children(self.render_state(look))
                     .when(
                         !self.visible.is_empty()
-                            && (on_line || self.is_away() && !self.types_search())
+                            && !self.first_sync
+                            && !self.types_search()
                             && self.mailbox.status().is_some(),
-                        |this| this.child(muted(self.count_says())),
+                        |this| this.child(self.count_says()),
                     ),
-            )
+            );
+        Some(rail)
     }
 
     /// How this copy compares to Gmail.
@@ -1889,11 +1513,7 @@ impl Mail {
     /// The keys to know, for someone who has yet to sign in.
     fn render_lesson(&self, look: Look) -> Div {
         const KEYS: &[(&str, &str, &str)] = &[
-            (
-                "J  K",
-                "Move",
-                "The mail moves. This line stays where it is.",
-            ),
+            ("J  K", "Move", "Down and up the list."),
             ("Enter", "Open", "Esc takes you back to the same place."),
             ("Space", "Scroll", "⇧ Space goes back up."),
             ("Tab", "Next split", "Primary, Updates, Promotions, Social."),
@@ -1902,25 +1522,12 @@ impl Mail {
         ];
         let Look { colors, layout } = look;
         let (key_width, name_width, start) = match layout {
-            Layout::Wide => (size::SENDER_W, 160., 20.),
-            Layout::Medium => (184., 130., 24.),
+            Layout::Wide | Layout::Medium => (184., 130., 24.),
             Layout::Narrow => (90., 0., 24.),
         };
         div()
             .size_full()
             .flex()
-            .when(layout == Layout::Wide, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .w(px(size::RAIL_W))
-                        .pl(px(20.))
-                        .pr(px(40.))
-                        .pt(px(10.))
-                        .text_color(colors.muted)
-                        .child("The keys that do the work"),
-                )
-            })
             .child(
                 div()
                     .flex_1()
@@ -1956,222 +1563,94 @@ impl Mail {
             )
     }
 
-    /// The bottom row: the keys on a narrow window, or what comes after the open message.
+    /// The bottom row: the keys that work here at its right end, and at the left where a link leads
+    /// or what became of a file.
     pub fn render_foot(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        if self.is_writing() {
+        let Look { colors, layout } = look;
+        let narrow = layout == Layout::Narrow;
+        // The editor has buttons, and needs the room more.
+        if self.is_writing() && narrow {
             return None;
         }
-        let Look { colors, layout } = look;
         let foot = div()
             .flex_none()
             .h(px(size::KEY_BAR_H))
             .overflow_hidden()
+            .bg(colors.ground)
             .border_t_1()
             .border_color(colors.line)
             .flex()
             .items_center()
+            .gap(px(24.))
+            .pl(px(if layout == Layout::Wide { 20. } else { 24. }))
             .pr(layout.margin());
-        let is_open = self.reading && self.opening.is_none() && self.overlay.is_none();
-        if is_open && let Some(says) = self.render_says(look) {
-            let start = if layout == Layout::Wide { 20. } else { 24. };
-            return Some(foot.pl(px(start)).child(says));
+        let is_open = self.reading && self.overlay.is_none() && !self.is_writing();
+        let says = self.render_says(look).filter(|_| is_open);
+        if narrow && let Some(says) = says {
+            return Some(foot.child(says));
         }
-        if layout == Layout::Narrow {
-            // What finds no room, as with large text, goes to a second line that nobody sees.
-            let row = div()
-                .w_full()
-                .h(px(20.))
-                .overflow_hidden()
-                .flex()
-                .flex_wrap()
-                .content_start()
-                .justify_between()
-                .gap_x(px(10.))
-                .gap_y(px(8.));
-            let bar = |hints: Vec<AnyElement>| foot.pl(px(24.)).child(row.children(hints));
-            if let Some(hints) = self.overlay_hints(cx) {
-                return Some(bar(hints
-                    .iter()
-                    .map(|&(key, name)| {
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .set(text::KEY_NAME)
-                            .text_color(colors.muted)
-                            .child(bold(key).text_color(colors.gold))
-                            .child(name.to_lowercase())
-                            .into_any_element()
-                    })
-                    .collect()));
+        let hints: Vec<AnyElement> = if let Some(hints) = self.overlay_hints(cx) {
+            let hints = hints.iter();
+            hints
+                .map(|&hint| self.render_press(hint, look, cx).into_any_element())
+                .collect()
+        } else {
+            let mut hints = self.hints(cx);
+            if narrow {
+                // No room, and there is a button for it.
+                hints.retain(|hint| hint.0 != "⌘I");
+                if (1..5).contains(&hints.len()) && !self.types_search() {
+                    hints.push(("⌘K", "Commands", Command::More));
+                }
             }
-            let mut hints = self.hints();
-            // No room, and there are other ways: a button to sign in, the wheel to scroll, and links
-            // to click.
-            hints.retain(|hint| !matches!(hint.0, "⌘I" | "Space" | "V"));
-            if hints.is_empty() {
-                return None;
-            }
-            if hints.len() < 5 && !self.types_search() && !hints.iter().any(|hint| hint.0 == "⌘K")
-            {
-                hints.push(("⌘K", "Commands", Command::More));
-            }
-            return Some(bar(hints
+            hints
                 .into_iter()
-                .map(|(key, name, command)| {
-                    self.render_hint(key, (key, "", command), look, cx)
-                        .child(name.to_lowercase())
-                        .into_any_element()
-                })
-                .collect()));
-        }
-        if !self.reading
-            || self.opening.is_some()
-            || self.overlay.is_some()
-            || self.shows_goals()
-            || self.scene() != Scene::Message
-        {
+                .map(|hint| self.render_hint(hint.0, hint, look, cx).into_any_element())
+                .collect()
+        };
+        if hints.is_empty() {
             return None;
         }
-        let wide = layout == Layout::Wide;
-        let next = self.visible.get(self.selected + 1);
-        let next = next.map(|&ix| &self.messages[ix]);
-        Some(
-            foot.child(
-                div()
-                    .flex_none()
-                    .w(px(if wide { size::RAIL_W } else { 76. }))
-                    .pl(px(if wide { 20. } else { 24. }))
-                    .when(next.is_some(), |this| {
-                        this.child(self.render_hint("next", ("J", "next", Command::Next), look, cx))
-                    }),
-            )
-            .child(match next {
-                None => div()
-                    .pl(px(if wide { 20. } else { 0. }))
-                    .text_color(colors.muted)
-                    .child(match self.end_says().filter(|_| self.is_partial()) {
-                        Some(says) => says,
-                        None => format!("This is the last message in {}", self.place()),
-                    }),
-                Some(message) => div()
-                    .relative()
-                    .top(px(self.travel.offset(size::KEY_BAR_H)))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(size::SENDER_W))
-                            .when(wide, |this| this.w(px(size::SENDER_W)).pl(px(20.)))
-                            .pr(px(16.))
-                            .child(sender(message, &colors)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(if wide { colors.text } else { colors.muted })
-                            .child(message.subject.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .pl(px(16.))
-                            .set(text::SMALL)
-                            .text_color(colors.muted)
-                            .child(message.time.clone()),
-                    ),
-            }),
-        )
+        // What finds no room, as with large text, goes to a second line that nobody sees.
+        let row = div()
+            .h(px(28.))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .gap_x(px(if narrow { 10. } else { 18. }))
+            .gap_y(px(12.))
+            .px(px(6.))
+            .mx(px(-6.));
+        if narrow {
+            return Some(foot.child(row.flex_1().min_w_0().justify_between().children(hints)));
+        }
+        let count = !self.visible.is_empty()
+            && !self.types_search()
+            && !self.first_sync
+            && !self.is_writing()
+            && self.overlay.is_none()
+            && layout == Layout::Medium;
+        let left = says.unwrap_or_else(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .set(text::META)
+                .text_color(colors.muted)
+                .when(count, |this| this.child(self.count_says()))
+        });
+        let row = row.min_w_0().justify_end().children(hints);
+        Some(foot.child(left).child(row))
     }
 }
 
-fn rail_cell(title: SharedString, note: SharedString, colors: &Colors) -> Div {
-    div()
-        .flex_none()
-        .w(px(size::RAIL_W))
-        .pl(px(20.))
-        .pr(px(8.))
-        .child(div().set(text::SPLIT).truncate().child(title))
-        .child(div().set(text::META).text_color(colors.muted).child(note))
-}
-
-/// Keys and their names under each other, with the keys lined up along their right edge.
-pub fn key_column<T>(hints: &[T], look: Look, mut finish: impl FnMut(&T, Div) -> AnyElement) -> Div
-where
-    T: KeyName,
-{
-    let colors = look.colors;
-    let long = hints
-        .iter()
-        .any(|hint| hint.key().len() > 5 || hint.key().contains(' '));
-    let (width, key_width) = match look.layout {
-        _ if hints.is_empty() => (0., 0.),
-        _ if long => (size::KEY_COLUMN_W_LONG, 64.),
-        Layout::Wide => (size::KEY_COLUMN_W, 40.),
-        _ => (size::KEY_COLUMN_W_768, 40.),
-    };
-    let rows: Vec<_> = hints
-        .iter()
-        .map(|hint| {
-            let row = div()
-                .flex()
-                .gap(px(10.))
-                .whitespace_nowrap()
-                .child(
-                    bold(hint.key())
-                        .flex_none()
-                        .w(px(key_width))
-                        .text_right()
-                        .text_color(colors.gold),
-                )
-                .child(hint.name());
-            finish(hint, row)
-        })
-        .collect();
-    div()
-        .flex_none()
-        .w(px(width))
-        .mt(px(-6.))
-        .set(text::KEY_NAME)
-        .children(rows)
-}
-
-pub trait KeyName {
-    fn key(&self) -> &'static str;
-    fn name(&self) -> &'static str;
-}
-
-impl KeyName for Hint {
-    fn key(&self) -> &'static str {
-        self.0
-    }
-    fn name(&self) -> &'static str {
-        self.1
-    }
-}
-
-impl KeyName for (&'static str, &'static str) {
-    fn key(&self) -> &'static str {
-        self.0
-    }
-    fn name(&self) -> &'static str {
-        self.1
-    }
+/// The place that a search went on top of, or the one in the list.
+fn name_of_place(mail: &Mail) -> SharedString {
+    mail.elsewhere().map(name_of).unwrap_or_default()
 }
 
 /// Stands in for mail that is still on its way.
-/// Where the text of a row begins.
-pub fn row_start(layout: Layout) -> f32 {
-    match layout {
-        Layout::Wide => 20. + size::MARK_W,
-        _ => 24.,
-    }
-}
-
 fn placeholder_row(at: usize, look: Look) -> AnyElement {
     let Look { colors, layout } = look;
     let bar = |width: f32| {
@@ -2195,17 +1674,7 @@ fn placeholder_row(at: usize, look: Look) -> AnyElement {
         _ => row
             .items_center()
             .pr(layout.margin())
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(if layout == Layout::Wide {
-                        size::SENDER_W + size::MARK_W
-                    } else {
-                        184.
-                    }))
-                    .pl(px(row_start(layout)))
-                    .child(bar(short)),
-            )
+            .child(div().flex_none().w(px(184.)).pl(px(24.)).child(bar(short)))
             .child(div().flex_1().child(bar(long))),
     }
     .into_any_element()

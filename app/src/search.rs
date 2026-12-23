@@ -1,4 +1,4 @@
-//! Search: the line as an input, and what it finds as a list like any other.
+//! Search: a field above the list, and what it finds as a list like any other.
 //!
 //! While searching, the list holds the results, and the inbox waits here. Nothing of a search is
 //! left in the list afterwards.
@@ -15,14 +15,14 @@ use std::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mail_core::{Act, Matches, Query, Store, Summary};
+use mail_core::{Act, Helper, Leash, Matches, Query, Store, Summary};
 
 use crate::{
     Change, Mail,
     command::Command,
     lens::{Hint, bold},
     mailbox::{Mailbox, Message},
-    motion::Rows,
+    replies, settings,
     theme::{Colors, Layout, Look, Typeset as _, px},
     tokens::{size, text},
 };
@@ -93,7 +93,7 @@ struct Here {
 
 pub struct Search {
     input: Entity<InputState>,
-    /// The line is the input. Otherwise it has one of the results.
+    /// The keyboard is in the field. Otherwise it is in the results.
     typing: bool,
     text: SharedString,
     query: Query,
@@ -108,7 +108,25 @@ pub struct Search {
     asking: Option<Task<()>>,
     adding: Option<Task<()>>,
     updating: Option<Task<()>>,
+    /// What a helper is making of the words, or made of them.
+    asked: Option<Asked>,
     _typing: Subscription,
+}
+
+struct Asked {
+    /// What the user typed, to have it back.
+    words: SharedString,
+    state: Asking,
+    /// Ends the program when nobody waits for the answer any more.
+    _leash: Leash,
+    _task: Task<()>,
+}
+
+enum Asking {
+    Thinking(Helper),
+    Failed(SharedString),
+    /// This search.
+    Made(Helper, SharedString),
 }
 
 /// Where in a list something else took its place.
@@ -120,7 +138,7 @@ pub struct Spot {
 }
 
 impl Mail {
-    /// The line is the input of a search.
+    /// Words for a search are being typed.
     pub fn types_search(&self) -> bool {
         self.search.as_ref().is_some_and(|search| search.typing)
     }
@@ -134,11 +152,6 @@ impl Mail {
         true
     }
 
-    /// The list shows the results, and the words are out of the way.
-    pub fn searched(&self) -> bool {
-        self.search.is_some() && !self.types_search()
-    }
-
     /// Whether the command means something else in a search, and was run.
     pub fn run_in_search(
         &mut self,
@@ -149,6 +162,7 @@ impl Mail {
         match command {
             Command::Search => self.open_search(window, cx),
             Command::Muted => self.search_muted(window, cx),
+            Command::AskSearch if self.types_search() => self.ask_what_is_meant(window, cx),
             Command::Open if self.types_search() => self.open_first_result(cx),
             Command::Down | Command::Next if self.types_search() => self.enter_results(cx),
             Command::Back if self.search.is_some() && !self.reading && !self.is_going() => {
@@ -162,10 +176,7 @@ impl Mail {
     /// What is muted is not in the inbox, so this is how to find it and take that back.
     fn search_muted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_search(window, cx);
-        let Some(search) = &self.search else { return };
-        let input = search.input.clone();
-        input.update(cx, |input, cx| input.set_value(MUTED, window, cx));
-        self.search_for(MUTED.into(), cx);
+        self.set_search(MUTED.into(), window, cx);
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,8 +187,6 @@ impl Mail {
         let from = self.spot();
         self.selection.clear();
         self.reading = false;
-        self.scrolled = false;
-        self.opening = None;
         self.motion = None;
         self.hovered = None;
         self.first_sync = false;
@@ -186,16 +195,27 @@ impl Mail {
             search.typing = true;
             search.input.update(cx, |input, cx| input.focus(window, cx));
             self.selected = 0;
-            self.below.scroll_to_item_strict(0, ScrollStrategy::Top);
+            self.list.scroll_to_item_strict(0, ScrollStrategy::Top);
             cx.notify();
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));
         input.update(cx, |input, cx| input.focus(window, cx));
         let typing = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = input.read(cx).value();
-                this.search_for(text, cx);
+            match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value();
+                    this.search_for(text, cx);
+                }
+                // By a click.
+                InputEvent::Focus => {
+                    if let Some(search) = &mut this.search {
+                        search.typing = true;
+                    }
+                    this.selection.clear();
+                    cx.notify();
+                }
+                _ => {}
             }
         });
         // They refer to the inbox.
@@ -228,6 +248,7 @@ impl Mail {
             asking: None,
             adding: None,
             updating: None,
+            asked: None,
             _typing: typing,
         });
         self.visible.clear();
@@ -236,7 +257,7 @@ impl Mail {
     }
 
     /// Back to the inbox, or the place that was in the list, and to the same message.
-    fn leave_search(&mut self, cx: &mut Context<Self>) {
+    pub fn leave_search(&mut self, cx: &mut Context<Self>) {
         if let Some(from) = self.end_search(cx) {
             self.return_to(from, cx);
         }
@@ -255,8 +276,6 @@ impl Mail {
         }
         self.visible.clear();
         self.reading = false;
-        self.scrolled = false;
-        self.opening = None;
         self.motion = None;
         self.last = None;
         self.slip = None;
@@ -284,6 +303,9 @@ impl Mail {
             return;
         }
         self.selection.clear();
+        // They are other words now, unless these are the ones that were made.
+        let made = |it: &mut Asked| !matches!(&it.state, Asking::Made(_, query) if *query == text);
+        search.asked.take_if(made);
         search.query = Query::new(&text);
         search.text = text;
         // It refers to the old results.
@@ -369,12 +391,12 @@ impl Mail {
                     mail.refilter();
                     mail.selected = 0;
                     if first {
-                        mail.below.scroll_to_item_strict(0, ScrollStrategy::Top);
+                        mail.list.scroll_to_item_strict(0, ScrollStrategy::Top);
                     }
                 }
                 let search = mail.search.as_mut().expect("it was just there");
                 if std::mem::take(&mut search.open_first) && !mail.visible.is_empty() {
-                    mail.show_results(cx);
+                    mail.show_results(0, cx);
                     mail.open_message(cx);
                 }
                 cx.notify();
@@ -590,15 +612,17 @@ impl Mail {
         }
     }
 
-    /// The results take the place of the input, with the first one on the line.
-    pub fn show_results(&mut self, cx: &mut Context<Self>) {
+    /// The keys are about the results from now on, beginning with this one.
+    pub fn show_results(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(search) = self.search.as_mut().filter(|search| search.typing) else {
             return;
         };
         search.typing = false;
+        search
+            .asked
+            .take_if(|it| matches!(it.state, Asking::Thinking(_)));
         self.take_focus(cx);
-        self.start_motion(true, Rows::Below);
-        self.select(0, cx);
+        self.select(row, cx);
     }
 
     fn enter_results(&mut self, cx: &mut Context<Self>) {
@@ -607,7 +631,8 @@ impl Mail {
             .as_ref()
             .is_some_and(|it| it.here.turn == it.turn);
         if is_current && !self.visible.is_empty() {
-            self.show_results(cx);
+            // The first one is marked already, while the words are typed.
+            self.show_results(1, cx);
         }
     }
 
@@ -619,18 +644,101 @@ impl Mail {
             // The list still shows what matched a letter ago.
             search.open_first = true;
         } else if !self.visible.is_empty() {
-            self.show_results(cx);
+            self.show_results(0, cx);
             self.open_message(cx);
         }
     }
 
+    /// Has the words made into a search, or brings them back.
+    fn ask_what_is_meant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.search.as_mut().filter(|it| !it.text.is_empty()) else {
+            return;
+        };
+        match search
+            .asked
+            .take_if(|it| matches!(it.state, Asking::Made(..)))
+        {
+            Some(asked) => return self.set_search(asked.words, window, cx),
+            None if matches!(&search.asked, Some(it) if matches!(it.state, Asking::Thinking(_))) => {
+                return;
+            }
+            None => {}
+        }
+        let words = search.text.clone();
+        let setup = match replies::setup(settings::get(cx)) {
+            Ok(setup) => setup,
+            Err(lack) => {
+                search.asked = Some(Asked {
+                    words,
+                    state: Asking::Failed(lack.words().into()),
+                    _leash: Leash::default(),
+                    _task: Task::ready(()),
+                });
+                return cx.notify();
+            }
+        };
+        let helper = setup.helper;
+        let leash = Leash::default();
+        let stop = leash.end();
+        let input = words.to_string();
+        let answer = cx.background_spawn(async move { setup.search_for(&input, &stop) });
+        let task = cx.spawn_in(window, async move |mail, cx| {
+            let answer = answer.await;
+            let _ = mail.update_in(cx, |mail, window, cx| {
+                // It is gone if the user typed on, and this task with it.
+                let Some(asked) = mail.search.as_mut().and_then(|it| it.asked.as_mut()) else {
+                    return;
+                };
+                match answer {
+                    Ok(query) => {
+                        let query = SharedString::from(query);
+                        asked.state = Asking::Made(helper, query.clone());
+                        mail.set_search(query, window, cx);
+                    }
+                    Err(trouble) => {
+                        replies::note(trouble);
+                        asked.state = Asking::Failed(replies::words(trouble, helper).into());
+                    }
+                }
+                cx.notify();
+            });
+        });
+        search.asked = Some(Asked {
+            words,
+            state: Asking::Thinking(helper),
+            _leash: leash,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    /// Types this in place of what is there.
+    fn set_search(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = &self.search else { return };
+        let input = search.input.clone();
+        input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        self.search_for(text, cx);
+    }
+
     // What it looks like
 
-    pub fn search_hints(&self) -> Vec<Hint> {
+    pub fn search_hints(&self, cx: &App) -> Vec<Hint> {
         let mut hints = vec![];
         if !self.visible.is_empty() {
             hints.push(("Enter", "Open", Command::Open));
             hints.push(("Down", "Results", Command::Down));
+        }
+        let search = self.search.as_ref().filter(|it| !it.text.is_empty());
+        if let (Some(search), Some(helper)) = (search, settings::get(cx).suggest.helper()) {
+            let state = search.asked.as_ref().map(|it| &it.state);
+            let name = match (state, helper) {
+                (Some(Asking::Made(..)), _) => "My words",
+                (_, Helper::Claude) => "Ask Claude",
+                (_, Helper::Codex) => "Ask Codex",
+            };
+            if !matches!(state, Some(Asking::Thinking(_))) {
+                hints.push(("Tab", name, Command::AskSearch));
+            }
         }
         hints.push(("Esc", "Close", Command::Back));
         hints
@@ -644,6 +752,14 @@ impl Mail {
         if search.query.is_empty() && search.query.unclear.is_empty() {
             return "Go on typing.".into();
         }
+        let made = match search.asked.as_ref().map(|it| &it.state) {
+            Some(Asking::Thinking(helper)) => return format!("{} is thinking…", helper.name()),
+            Some(Asking::Failed(why)) => return format!("{why}."),
+            Some(Asking::Made(helper, _)) => {
+                format!("{} made this from your words. ", helper.name())
+            }
+            None => String::new(),
+        };
         let conversations = |count: usize| match count {
             1 => "1 conversation".to_owned(),
             count => format!("{count} conversations"),
@@ -688,12 +804,13 @@ impl Mail {
         if !search.query.unclear.is_empty() {
             state += &format!(" Left out: {}.", search.query.unclear.join(" "));
         }
-        state
+        made + &state
     }
 
-    /// The line while the words are typed.
-    pub fn render_search_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let search = self.search.as_ref().filter(|search| search.typing)?;
+    /// The words, above what they found.
+    pub fn render_search_line(&self, look: Look) -> Option<Div> {
+        let shown = !self.reading && self.overlay.is_none();
+        let search = self.search.as_ref().filter(|_| shown)?;
         let Look { colors, layout } = look;
         let muted = |content: SharedString| {
             div()
@@ -711,37 +828,9 @@ impl Mail {
             .text_color(colors.muted)
             .line_clamp(if layout == Layout::Narrow { 3 } else { 2 })
             .child(self.search_state(search));
-        let line = div().size_full().flex().pr(layout.margin());
+        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
         Some(match layout {
-            Layout::Wide => line
-                .pt(px(15.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::RAIL_W))
-                        .pl(px(20.))
-                        .child(div().set(text::SPLIT).child("Search")),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::SENDER_W))
-                        .pl(px(20.))
-                        .pr(px(16.))
-                        .pt(px(4.))
-                        .child(bold(self.found()).truncate()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pr(px(24.))
-                        .child(input)
-                        .child(state.mt(px(14.))),
-                )
-                .child(self.render_keys(look, cx)),
-            Layout::Medium => line
-                .pt(px(13.))
+            Layout::Wide | Layout::Medium => line
                 .child(
                     div()
                         .flex_none()
@@ -758,11 +847,9 @@ impl Mail {
                         .pr(px(16.))
                         .child(input)
                         .child(state.mt(px(14.))),
-                )
-                .child(self.render_keys(look, cx)),
+                ),
             Layout::Narrow => line
                 .flex_col()
-                .pt(px(12.))
                 .pl(px(24.))
                 .child(
                     div()
@@ -785,48 +872,21 @@ impl Mail {
         }
     }
 
-    /// The words that led to the list, in the title bar.
-    pub fn render_search_title(&self, look: Look) -> Div {
-        let Look { colors, layout } = look;
-        div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .gap(px(12.))
-            .pl(px(match layout {
-                Layout::Wide => size::RAIL_W + 20. - size::TRAFFIC_LIGHTS_W,
-                Layout::Medium => 20.,
-                Layout::Narrow => 14.,
-            }))
-            .children(self.search.iter().flat_map(|search| {
-                [
-                    bold(search.text.clone())
-                        .flex_none()
-                        .max_w(relative(0.5))
-                        .truncate(),
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(colors.muted)
-                        .child(self.search_state(search)),
-                ]
-            }))
-    }
-
-    /// Below the line while the words are typed: what they found, or what they can be.
+    /// Below the field while the words are typed: what they found, or what they can be.
     pub fn render_search_results(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let search = self.search.as_ref().filter(|search| search.typing)?;
         if search.text.is_empty() {
-            return Some(render_help(look));
+            return Some(render_help(
+                look,
+                settings::get(cx).suggest.helper().is_some(),
+            ));
         }
         Some(self.render_result_list(look, cx))
     }
 }
 
 /// Gmail's operators that also work here.
-fn render_help(look: Look) -> AnyElement {
+fn render_help(look: Look, asks: bool) -> AnyElement {
     const HELP: &[(&str, &str)] = &[
         ("from:priya", "Also to: and subject:"),
         ("\"two words\"", "Exactly these words"),
@@ -838,10 +898,10 @@ fn render_help(look: Look) -> AnyElement {
         ("after:2026/11/30", "Since that day. Also before:"),
         ("newer_than:7d", "Or 2m, 1y. Also older_than:"),
     ];
+    const ASKS: (&str, &str) = ("last week's invoices", "Or your own words, then Tab");
     let Look { colors, layout } = look;
     let (width, start) = match layout {
-        Layout::Wide => (size::SENDER_W, 20.),
-        Layout::Medium => (184., 24.),
+        Layout::Wide | Layout::Medium => (184., 24.),
         Layout::Narrow => (156., 24.),
     };
     let row = |&(words, does): &(&'static str, &'static str), colors: &Colors| {
@@ -871,6 +931,7 @@ fn render_help(look: Look) -> AnyElement {
         .min_w_0()
         .h_full()
         .overflow_y_scroll()
+        .children(asks.then(|| row(&ASKS, &colors)))
         .children(HELP.iter().map(|help| row(help, &colors)))
         .when(layout == Layout::Narrow, |this| this.set(text::META))
         .into_any_element()

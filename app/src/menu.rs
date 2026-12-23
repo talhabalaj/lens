@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::{
     AlwaysImages, Back, Done, Forward, Hide, Label, LetterLinks, Mute, NewMail, NextSplit, Open,
     PreviousSplit, Quit, Reply, ReplyAll, Search, SelectNext, SelectPrevious, ShowCommands,
-    ShowFiles, ShowImages, ShowKeys, ShowSettings, Spam, Star, Sync, Trash, Undo, Unread,
+    ShowFiles, ShowImages, ShowKeys, ShowSettings, Spam, Star, SumUp, Sync, Trash, Undo, Unread,
     Unsubscribe, log, mac,
 };
 
@@ -118,6 +118,7 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Unsubscribe…", Unsubscribe),
             MenuItem::action("Undo the Last Change", Undo),
             line(),
+            MenuItem::action("Sum Up", SumUp),
             MenuItem::action("Open a Link", LetterLinks),
             MenuItem::action("Attached Files…", ShowFiles),
             MenuItem::action("Download Images", ShowImages),

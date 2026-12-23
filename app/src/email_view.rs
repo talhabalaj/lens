@@ -600,14 +600,12 @@ pub fn dim_letters(typed: &str) -> String {
     )
 }
 
-/// Where the page is, how far it can go, and whether some of it is selected.
-pub fn position() -> String {
+/// Whether some of the page is selected.
+pub fn selected() -> String {
     format!(
         "(() => {{ {OURS}
-            const end = get(document, 'documentElement').scrollHeight - innerHeight;
-            const selected = [self, ...all(document, 'iframe').map(it => it.contentWindow)]
+            return [self, ...all(document, 'iframe').map(it => it.contentWindow)]
                 .some(it => String(it?.getSelection() ?? ''));
-            return scrollY + ' ' + end + ' ' + selected;
         }})()"
     )
 }

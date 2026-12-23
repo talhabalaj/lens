@@ -109,7 +109,7 @@ pub enum Layout {
     Wide,
     /// Splits are in the title bar.
     Medium,
-    /// Rows take two lines, and the keys move to the bottom.
+    /// Rows take two lines.
     Narrow,
 }
 
@@ -131,21 +131,6 @@ impl Layout {
         })
     }
 
-    pub fn line_height(self) -> Pixels {
-        px(match self {
-            Self::Narrow => size::LINE_H_NARROW,
-            _ => size::LINE_H,
-        })
-    }
-
-    /// How many rows are kept above the line.
-    pub fn rows_above(self) -> usize {
-        match self {
-            Self::Narrow => 1,
-            _ => 2,
-        }
-    }
-
     /// The space between the content and the window's right edge.
     pub fn margin(self) -> Pixels {
         px(match self {
@@ -160,6 +145,17 @@ impl Layout {
 pub struct Look {
     pub colors: Colors,
     pub layout: Layout,
+}
+
+impl Look {
+    /// Beside the rail everything is as in a smaller window, which has none.
+    pub fn beside_rail(self) -> Self {
+        let layout = match self.layout {
+            Layout::Wide => Layout::Medium,
+            other => other,
+        };
+        Self { layout, ..self }
+    }
 }
 
 pub trait Typeset: Styled + Sized {

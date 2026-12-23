@@ -2,11 +2,14 @@
 //! user's own login on this Mac, and only if the user turned that on. Nothing is asked before the
 //! user answers a message, and nothing is written into the mail before the user takes it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use mail_core::{Helper, Leash, Setup, Standing, Trouble, describe_conversation};
+use mail_core::{Helper, Leash, Setup, Standing, Store, Trouble, describe_conversation};
 
 use crate::{
     Mail,
@@ -19,7 +22,7 @@ use crate::{
     tokens::text,
 };
 
-/// Of the newest ones, so that they fit on the line.
+/// Of the newest ones, so that they fit in the row.
 const MOST_MODELS: usize = 5;
 const USUAL_MODEL: &str = "sonnet";
 const MOST_BELOW: usize = 20_000;
@@ -108,7 +111,7 @@ fn login(helper: Helper, choice: &HelperChoice, found: &[PathBuf]) -> Result<Pat
 }
 
 /// How to ask with these settings.
-fn setup(settings: &Settings) -> Result<Setup, Lack> {
+pub fn setup(settings: &Settings) -> Result<Setup, Lack> {
     let helper = settings.suggest.helper().ok_or(Lack::Off)?;
     let choice = settings.helper(helper);
     let program = match &choice.program {
@@ -125,7 +128,7 @@ fn setup(settings: &Settings) -> Result<Setup, Lack> {
     })
 }
 
-fn words(trouble: Trouble, helper: Helper) -> String {
+pub fn words(trouble: Trouble, helper: Helper) -> String {
     let name = helper.name();
     match trouble {
         Trouble::NotFound => format!("{name} could not be started"),
@@ -138,16 +141,40 @@ fn words(trouble: Trouble, helper: Helper) -> String {
 }
 
 /// For the log, which only takes fixed words.
-fn note(trouble: Trouble) {
+pub fn note(trouble: Trouble) {
     log::note(match trouble {
-        Trouble::NotFound => "No reply suggested: the program could not be started",
-        Trouble::SignedOut => "No reply suggested: the program is signed out",
-        Trouble::UsedUp => "No reply suggested: the plan is used up",
-        Trouble::TooSlow => "No reply suggested: it took too long",
-        Trouble::TooOld => "No reply suggested: the program is too old",
-        Trouble::Failed => "No reply suggested: the program gave no answer",
+        Trouble::NotFound => "No help from AI: the program could not be started",
+        Trouble::SignedOut => "No help from AI: the program is signed out",
+        Trouble::UsedUp => "No help from AI: the plan is used up",
+        Trouble::TooSlow => "No help from AI: it took too long",
+        Trouble::TooOld => "No help from AI: the program is too old",
+        Trouble::Failed => "No help from AI: the program gave no answer",
         Trouble::Stopped => return,
     });
+}
+
+impl Lack {
+    pub fn words(self) -> String {
+        match self {
+            Lack::Off => "Turn on Claude or Codex in the settings first".into(),
+            Lack::Program(helper) => format!("{} was not found", helper.name()),
+            Lack::Choice(helper) => format!("Choose a login for {}", helper.name()),
+            Lack::Login(helper) => format!("Nobody is signed in to {}", helper.name()),
+        }
+    }
+}
+
+/// The messages with these keys, as a helper gets them.
+pub fn conversation(store: &Mutex<Store>, keys: &[SharedString]) -> String {
+    let store = store.lock().unwrap();
+    let read = |key: &SharedString| store.original(key).ok().flatten();
+    let messages: Vec<_> = keys.iter().filter_map(read).collect();
+    let me = store.account().ok().flatten();
+    let me = me.unwrap_or_else(|| crate::fixtures::ME.into());
+    let senders = store.senders().unwrap_or_default();
+    let name = senders.iter().find(|it| it.usual).map(|it| it.name.clone());
+    let addresses: Vec<_> = senders.into_iter().map(|it| it.address).collect();
+    describe_conversation(&messages, &me, &addresses, &name.unwrap_or_default())
 }
 
 impl Assistant {
@@ -293,13 +320,8 @@ impl Mail {
             Ok(setup) => setup,
             Err(Lack::Off) => return,
             Err(lack) => {
-                let why = match lack {
-                    Lack::Program(helper) => format!("{} was not found", helper.name()),
-                    Lack::Choice(helper) => format!("Choose a login for {}", helper.name()),
-                    Lack::Off | Lack::Login(_) => "Nobody is signed in".into(),
-                };
                 return self.offer(
-                    State::Nothing(why.into()),
+                    State::Nothing(lack.words().into()),
                     Leash::default(),
                     Task::ready(()),
                 );
@@ -310,17 +332,7 @@ impl Mail {
         let leash = Leash::default();
         let stop = leash.end();
         let asking = cx.background_executor().spawn(async move {
-            let conversation = {
-                let store = store.lock().unwrap();
-                let read = |key: &SharedString| store.original(key).ok().flatten();
-                let messages: Vec<_> = keys.iter().filter_map(read).collect();
-                let me = store.account().ok().flatten();
-                let me = me.unwrap_or_else(|| crate::fixtures::ME.into());
-                let senders = store.senders().unwrap_or_default();
-                let name = senders.iter().find(|it| it.usual).map(|it| it.name.clone());
-                let addresses: Vec<_> = senders.into_iter().map(|it| it.address).collect();
-                describe_conversation(&messages, &me, &addresses, &name.unwrap_or_default())
-            };
+            let conversation = conversation(&store, &keys);
             setup.replies(&conversation, &stop)
         });
         let task = cx.spawn(async move |mail, cx| {

@@ -714,11 +714,18 @@ fn asks_only_for_the_headers_that_say_how_to_unsubscribe() {
         unsubscriber.ways(id.into(), move |ways| send.send(ways).unwrap());
         answer.recv_timeout(Duration::from_secs(10)).unwrap()
     };
-    let calls = fake.state().calls.values().sum::<usize>();
+    // The first sync may still be asking for the rest.
+    let count = || fake.state().calls.values().sum::<usize>();
+    eventually("the first sync is quiet", || {
+        let before = count();
+        std::thread::sleep(Duration::from_millis(200));
+        before == count()
+    });
+    let calls = count();
     let found = ways("m4").unwrap();
     assert_eq!(found.one_click.as_deref(), Some(https));
     assert_eq!(found.mail.as_deref(), Some("mailto:stop@list.example"));
-    assert_eq!(fake.state().calls.values().sum::<usize>(), calls + 1);
+    assert_eq!(count(), calls + 1);
     let found = ways("m5").unwrap();
     assert_eq!(
         (found.one_click, found.page.as_deref()),

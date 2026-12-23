@@ -105,7 +105,7 @@ pub struct Lists {
     older: HashMap<Place, Older>,
     /// Answers in a row that did not make the list longer.
     alone: usize,
-    /// The list is being replaced, so whatever is on the line did not come there by a key.
+    /// The list is being replaced, so the current row was not reached by a key.
     replacing: bool,
     /// G was pressed, and the next key says where to go.
     going: Option<Going>,
@@ -336,8 +336,6 @@ impl Mail {
         self.selection.clear();
         self.visible.clear();
         self.reading = false;
-        self.scrolled = false;
-        self.opening = None;
         self.motion = None;
         self.hovered = None;
         self.first_sync = false;
@@ -633,7 +631,7 @@ impl Mail {
         div()
             .h(layout.row_height())
             .w_full()
-            .pl(px(crate::lens::row_start(layout)))
+            .pl(px(24.))
             .pr(layout.margin())
             .flex()
             .items_center()
@@ -684,16 +682,7 @@ impl Mail {
 
     // What it looks like
 
-    /// Beside the name of the place.
-    pub fn place_note(&self) -> SharedString {
-        let unread = self.visible.iter();
-        match unread.filter(|&&ix| self.messages[ix].unread).count() {
-            0 => "".into(),
-            unread => format!("{unread} unread").into(),
-        }
-    }
-
-    /// The name of the place in the title bar, where the line has no room for it.
+    /// The name of the place in the title bar, where there is no rail.
     pub fn render_place_title(&self, look: Look) -> Option<Div> {
         let Look { colors, layout } = look;
         self.elsewhere()?;
@@ -722,7 +711,7 @@ impl Mail {
         )
     }
 
-    /// What the line says when a place has no mail.
+    /// What to say when a place has no mail.
     pub fn empty_place(&self) -> Option<(String, String)> {
         let name = name_of(self.elsewhere()?);
         let reason = match self.older() {
@@ -746,15 +735,14 @@ impl Mail {
         ))
     }
 
-    /// The letters after G, below the line.
+    /// The letters after G, in place of the list.
     pub fn render_goals(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.shows_goals() {
             return None;
         }
         let Look { colors, layout } = look;
         let (width, start) = match layout {
-            Layout::Wide => (size::SENDER_W, 20.),
-            Layout::Medium => (184., 24.),
+            Layout::Wide | Layout::Medium => (184., 24.),
             Layout::Narrow => (72., 24.),
         };
         let here = self.elsewhere().map(name_of).unwrap_or("Inbox".into());

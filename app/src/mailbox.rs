@@ -193,7 +193,7 @@ pub struct ListAsk {
     pub most: usize,
     /// Also what may have gaps.
     pub loose: bool,
-    /// The conversation on the line, which must not go just because it is below a gap.
+    /// The current conversation, which must not go just because it is below a gap.
     pub keep: Option<SharedString>,
 }
 
@@ -582,12 +582,9 @@ impl Mailbox {
     }
 
     /// Two things to know about an open message, in words. Empty if not known. For a single
-    /// message these are who it went to and what is attached, and else who wrote and when.
+    /// message these are who it went to and what is attached, and else since when it goes on.
     pub fn details(&self, message: &Message) -> (String, String) {
         if message.is_conversation() {
-            let names = message.writers().into_iter();
-            let mut names: Vec<_> = names.map(|(name, _)| name.to_string()).collect();
-            names.sort_by_key(|name| name == YOU);
             let since = match self {
                 Self::Live(live) => {
                     let store = live.store.lock().unwrap();
@@ -599,10 +596,7 @@ impl Mailbox {
                 _ => Some("18 Dec".into()),
             };
             let since = since.map(|time| format!("Since {}", time.replace("Today", "today")));
-            return (
-                join_names(names).unwrap_or_default(),
-                since.unwrap_or_default(),
-            );
+            return (String::new(), since.unwrap_or_default());
         }
         let Self::Live(live) = self else {
             let files = fixtures::files(&message.key);

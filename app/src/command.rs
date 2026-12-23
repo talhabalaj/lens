@@ -1,4 +1,4 @@
-//! The line as an input: every command with ⌘K, every key with ?, and labels with L.
+//! What is chosen by typing: every command with ⌘K, every key with ?, and labels with L.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +11,7 @@ use crate::{
     Mail, compose,
     files::{self, Act as FileAct},
     keys,
-    lens::{bold, checkbox, key_column},
+    lens::{bold, checkbox, mark_current},
     mailbox::{Attached, Message},
     places::{GOALS, Goal},
     selection::conversations,
@@ -42,6 +42,10 @@ pub enum Command {
     Links,
     /// The attached files.
     Files,
+    /// What it is about and what is in it, from the helper that the user chose.
+    Brief,
+    /// What the words in the search mean, from the same.
+    AskSearch,
     Done,
     Trash,
     Spam,
@@ -54,7 +58,7 @@ pub enum Command {
     Muted,
     /// Tells the sender to stop.
     Unsubscribe,
-    /// The conversation on the line, or no longer.
+    /// The current conversation, or no longer.
     Select,
     /// Moves, and selects on the way.
     SelectDown,
@@ -108,7 +112,8 @@ pub enum Kind {
     /// The labels again, to see their mail.
     Places,
     Files,
-    /// Has no words to type. The line shows the setting instead.
+    /// Has no words to type, and neither have the settings.
+    Brief,
     Settings,
 }
 
@@ -138,6 +143,8 @@ pub enum Choice {
     ToggleLabel(SharedString),
     CreateLabel(SharedString),
     ShowLabel(SharedString),
+    /// Uses something that a summary found.
+    Fact(usize),
     /// Looks at a file, by its place among those of the conversation.
     File(usize),
 }
@@ -180,6 +187,7 @@ impl Mail {
             Kind::Keys => keys::all(self.command_entries(true), &cx.key_bindings().borrow()),
             Kind::Places => overlay.labels.iter().map(place_entry).collect(),
             Kind::Files => self.file_entries(),
+            Kind::Brief => self.fact_entries(),
             Kind::Settings => self.setting_entries(cx),
         };
         let count = entries.len();
@@ -338,6 +346,7 @@ impl Mail {
             if all || !self.files.list().is_empty() {
                 add(this, "Attached files", "D", Command::Files);
             }
+            add(this, "Sum up, and find dates", "B", Command::Brief);
             for (group, name, key, act) in &answers {
                 add(group, name, key, Command::Write(*act));
             }
@@ -473,7 +482,7 @@ impl Mail {
         let placeholder = match kind {
             Kind::Commands => "Type a command",
             Kind::Keys => "Find a key",
-            Kind::Settings => "",
+            Kind::Settings | Kind::Brief => "",
             Kind::Labels => "Type to find or create",
             Kind::Places => "Type to find a label",
             Kind::Files => "Type to filter",
@@ -483,7 +492,7 @@ impl Mail {
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         match kind {
-            Kind::Settings => self.focus.focus(window, cx),
+            Kind::Settings | Kind::Brief => self.focus.focus(window, cx),
             _ => input.update(cx, |input, cx| input.focus(window, cx)),
         }
         let typing = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -512,6 +521,7 @@ impl Mail {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.stop_asking();
+        self.stop_brief();
         self.close_compose(window, cx);
         if let Some(overlay) = self.overlay.take() {
             // Several labels can go on, but after that the selection ends like with any change.
@@ -532,7 +542,9 @@ impl Mail {
             let step = if forward { 1 } else { count - 1 };
             overlay.asked = false;
             overlay.highlighted = (overlay.highlighted + step) % count;
-            overlay.scroll.scroll_to_item(overlay.highlighted);
+            // Above the facts there is the summary, which should show again at the top.
+            let above = usize::from(overlay.kind == Kind::Brief && overlay.highlighted > 0);
+            overlay.scroll.scroll_to_item(overlay.highlighted + above);
         }
         cx.notify();
     }
@@ -552,6 +564,7 @@ impl Mail {
             Choice::Nothing => {}
             Choice::Setting(item) => self.next_value(item, true, window, cx),
             Choice::File(ix) => self.act_on_file(ix, FileAct::Look, window, cx),
+            Choice::Fact(ix) => self.use_fact(ix, cx),
             Choice::ShowLabel(name) => {
                 self.close_overlay(window, cx);
                 self.go_to(Place::Label(name.to_string()), cx)
@@ -616,6 +629,9 @@ impl Mail {
         if self.unsubscribing.is_asking() {
             return Some(&[("Y", "Yes"), ("Esc", "No")]);
         }
+        if let Some(keys) = self.writing_keys() {
+            return Some(keys);
+        }
         Some(match self.overlay.as_ref()?.kind {
             Kind::Commands | Kind::Keys => COMMAND_KEYS,
             Kind::Settings => self.setting_keys(cx),
@@ -623,15 +639,13 @@ impl Mail {
             Kind::Places => PLACE_KEYS,
             Kind::Files if self.files.is_asking() => &[("Y", "Open"), ("Esc", "Don't")],
             Kind::Files => files::KEYS,
+            Kind::Brief => self.brief_keys(),
         })
     }
 
-    /// The line while a command is typed. Choosing labels leaves the message on it.
+    /// The field while a command is typed. Choosing labels leaves the message there.
     pub fn render_command_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let overlay = self.overlay.as_ref()?;
-        if overlay.kind == Kind::Settings {
-            return self.render_setting(look, cx);
-        }
         let (title, key, what, tip) = match overlay.kind {
             Kind::Commands => (
                 "Command",
@@ -666,43 +680,9 @@ impl Mail {
             .p_0()
             .set(text::COMMAND);
         let found = format!("{} of {count} {what}.", entries.len());
-        let line = div().size_full().flex().pr(layout.margin());
+        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
         Some(match layout {
-            Layout::Wide => line
-                .pt(px(15.))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::RAIL_W))
-                        .pl(px(20.))
-                        .child(div().set(text::SPLIT).child(title))
-                        .child(muted(key.into())),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::SENDER_W))
-                        .pl(px(20.))
-                        .pr(px(16.))
-                        .pt(px(4.))
-                        .when_some(about, |this, (who, what)| {
-                            this.child(muted("Acting on".into()))
-                                .child(bold(who).truncate())
-                                .child(muted(what))
-                        }),
-                )
-                .child(
-                    div().flex_1().min_w_0().pr(px(24.)).child(input).child(
-                        div()
-                            .mt(px(14.))
-                            .text_color(colors.muted)
-                            .truncate()
-                            .child(format!("{found}{tip}")),
-                    ),
-                )
-                .child(command_keys(look)),
-            Layout::Medium => line
-                .pt(px(13.))
+            Layout::Wide | Layout::Medium => line
                 .child(
                     div()
                         .flex_none()
@@ -715,17 +695,16 @@ impl Mail {
                         }),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pr(px(16.))
-                        .child(input)
-                        .child(div().mt(px(14.)).text_color(colors.muted).child(found)),
-                )
-                .child(command_keys(look)),
+                    div().flex_1().min_w_0().pr(px(16.)).child(input).child(
+                        div()
+                            .mt(px(6.))
+                            .truncate()
+                            .text_color(colors.muted)
+                            .child(format!("{found}{tip}")),
+                    ),
+                ),
             Layout::Narrow => line
                 .flex_col()
-                .pt(px(12.))
                 .pl(px(24.))
                 .child(
                     div()
@@ -748,11 +727,14 @@ impl Mail {
         })
     }
 
-    /// What can be chosen, in place of the rows below the line.
+    /// What can be chosen, in place of the list.
     pub fn render_results(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
         if overlay.kind == Kind::Files {
             return self.render_files(look, cx);
+        }
+        if overlay.kind == Kind::Brief {
+            return self.render_brief(look, cx);
         }
         if overlay.kind == Kind::Settings {
             return Some(self.render_settings(look, cx));
@@ -774,12 +756,10 @@ impl Mail {
                     .pr(layout.margin())
                     .flex()
                     .items_center()
-                    // Always there, so that nothing shifts when the highlight moves.
-                    .border_2()
-                    .border_color(transparent_black())
+                    .relative()
                     .hover(move |style| style.bg(colors.hover))
                     .when(ix == overlay.highlighted, |this| {
-                        this.bg(colors.raised).border_color(colors.gold)
+                        this.bg(colors.raised).child(mark_current(&colors))
                     })
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.choose(Some(ix), window, cx)),
@@ -813,8 +793,7 @@ impl Mail {
                 .items_center()
                 .pl(px(match (overlay.kind, layout) {
                     (Kind::Labels | Kind::Places, _) => 20.,
-                    (_, Layout::Wide) => size::SENDER_W,
-                    (_, Layout::Medium) => 184.,
+                    (_, Layout::Wide | Layout::Medium) => 184.,
                     (_, Layout::Narrow) => 24.,
                 }))
                 .text_color(colors.muted)
@@ -867,12 +846,11 @@ impl Mail {
                 .h_full()
                 .flex()
                 .when(layout != Layout::Narrow, |this| {
-                    let wide = layout == Layout::Wide;
                     this.child(
                         div()
                             .flex_none()
-                            .w(px(if wide { size::SENDER_W - 20. } else { 164. }))
-                            .pl(px(if wide { 20. } else { 24. }))
+                            .w(px(164.))
+                            .pl(px(24.))
                             .pr(px(12.))
                             .pt(px(10.))
                             .child(
@@ -920,10 +898,6 @@ impl Overlay {
     }
 }
 
-fn command_keys(look: Look) -> Div {
-    key_column(COMMAND_KEYS, look, |_, row| row.into_any_element())
-}
-
 /// For VoiceOver, which reads the row that the arrows are on.
 fn named(row: Stateful<Div>, entry: &Entry, highlighted: bool) -> Stateful<Div> {
     let row = row
@@ -951,7 +925,7 @@ fn command_row(
         .text_color(colors.gold);
     if layout == Layout::Narrow {
         return row
-            .pl(px(22.))
+            .pl(px(24.))
             .gap(px(8.))
             // With large text the group gives way, and not the name.
             .child(
@@ -973,17 +947,11 @@ fn command_row(
             )
             .child(shortcut.min_w(px(76.)).text_right());
     }
-    let (width, start) = if layout == Layout::Wide {
-        (size::SENDER_W, 20.)
-    } else {
-        (184., 24.)
-    };
     row.child(
         div()
             .flex_none()
-            // Less the row's own border.
-            .w(px(width - 2.))
-            .pl(px(start - 2.))
+            .w(px(184.))
+            .pl(px(24.))
             .text_color(colors.muted)
             .when(first, |this| this.child(entry.group)),
     )
@@ -1015,7 +983,7 @@ fn label_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) ->
         (_, false) => colors.border,
     };
     let checkbox = checkbox(entry.checked, border, colors);
-    row.pl(px(18.))
+    row.pl(px(20.))
         .gap(px(14.))
         .when(!matches!(entry.choice, Choice::ShowLabel(_)), |this| {
             this.child(checkbox)

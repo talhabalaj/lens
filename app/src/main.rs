@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+mod brief;
 mod command;
 mod compose;
 mod email_view;
@@ -18,6 +19,7 @@ mod notify;
 mod places;
 mod reader;
 mod replies;
+mod right_click;
 mod search;
 mod selection;
 mod selftest;
@@ -36,6 +38,7 @@ use std::{
 };
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_webview::WebView;
 
@@ -47,10 +50,10 @@ use links::Links;
 use mac::Pointer;
 use mail_core::{Act, Place};
 use mailbox::{Mailbox, Message};
-use motion::{Motion, Opening, Rows, Travel};
+use motion::Motion;
 use selection::{Selection, conversations};
 use theme::{Layout, Look, Typeset as _, colors};
-use tokens::{size, text, time};
+use tokens::{text, time};
 use unsubscribe::Unsubscribing;
 
 actions!(
@@ -123,7 +126,10 @@ actions!(
         AcceptSuggestion,
         TakeOffer,
         NextOffer,
-        PreviousOffer
+        PreviousOffer,
+        SumUp,
+        CopyFact,
+        AskSearch
     ]
 );
 
@@ -150,25 +156,16 @@ struct Mail {
     /// Indexes into `messages` for the current split, without the ones marked done.
     visible: Vec<usize>,
     split: usize,
-    /// Index into `visible`. This message is on the line.
+    /// Index into `visible`. What the keys are about.
     selected: usize,
     selection: Selection,
-    /// Rows count from the message above the line upwards, and from the one below it down.
-    above: UniformListScrollHandle,
-    below: UniformListScrollHandle,
-    /// What the list above the line was last measured for.
-    above_size: (Pixels, Pixels),
+    list: UniformListScrollHandle,
     hovered: Option<usize>,
     motion: Option<Motion>,
-    /// Where that motion is in this frame.
-    travel: Travel,
-    opening: Option<Opening>,
-    /// How far the list is parted for the open message in this frame, from 0 to 1.
-    parted: f32,
+    /// How much of that motion is left in this frame, see `Motion::left`.
+    travel: f32,
     reading: bool,
-    /// The open message is scrolled, so the line made room for it.
-    scrolled: bool,
-    /// The line shows the progress of the first download instead of a message.
+    /// The first download goes on, and nobody has begun to read yet.
     first_sync: bool,
     overlay: Option<Overlay>,
     /// The list shows what this found, and not the inbox.
@@ -185,7 +182,7 @@ struct Mail {
     desk: Desk,
     /// Who suggests replies, for the settings.
     assistant: replies::Assistant,
-    /// Runs while the row above the line tells what the last change did.
+    /// Runs while the row below the list tells what the last change did.
     slip: Option<Task<()>>,
     /// Shown there instead, when a change did not work out.
     failure: Option<SharedString>,
@@ -203,6 +200,8 @@ struct Mail {
     gate: Gate,
     links: Links,
     files: Files,
+    /// What a helper made of a conversation.
+    brief: Option<brief::Briefing>,
     page_shown: bool,
     /// The conversations whose images the user asked for.
     with_images: HashSet<SharedString>,
@@ -300,15 +299,10 @@ impl Mail {
                 selected: 0,
                 selection: Selection::default(),
                 reading: false,
-                above: UniformListScrollHandle::new(),
-                above_size: Default::default(),
-                below: UniformListScrollHandle::new(),
+                list: UniformListScrollHandle::new(),
                 hovered: None,
                 motion: None,
-                travel: Travel::default(),
-                opening: None,
-                parted: 0.,
-                scrolled: false,
+                travel: 0.,
                 first_sync: false,
                 overlay: None,
                 search: None,
@@ -331,6 +325,7 @@ impl Mail {
                 gate,
                 links: Links::default(),
                 files,
+                brief: None,
                 page_shown: false,
                 loaded: None,
                 details: Default::default(),
@@ -387,11 +382,11 @@ impl Mail {
         let ask = cx.spawn(async move |mail, cx| {
             while moves.recv().await.is_ok() {
                 for _ in 0..2 {
-                    if mail.update(cx, |mail, cx| mail.ask_position(cx)).is_err() {
+                    if mail.update(cx, |mail, cx| mail.ask_selected(cx)).is_err() {
                         return;
                     }
                     cx.background_executor()
-                        .timer(Duration::from_millis(60))
+                        .timer(Duration::from_millis(120))
                         .await;
                 }
             }
@@ -401,7 +396,7 @@ impl Mail {
             while let Ok(answer) = answers.recv().await {
                 if mail
                     .update_in(cx, |mail, window, cx| {
-                        mail.receive_position(&answer, window, cx)
+                        mail.receive_selected(&answer, window, cx)
                     })
                     .is_err()
                 {
@@ -412,20 +407,20 @@ impl Mail {
         (send, [ask, receive])
     }
 
-    fn ask_position(&self, cx: &App) {
+    fn ask_selected(&self, cx: &App) {
         if !self.page_shown {
             return;
         }
         let send = self.positions.clone();
         let _ = self.webview.read(cx).raw().evaluate_script_with_callback(
-            &email_view::position(),
+            &email_view::selected(),
             move |answer| {
                 let _ = send.try_send(answer);
             },
         );
     }
 
-    fn receive_position(&mut self, answer: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn receive_selected(&mut self, answer: &str, window: &mut Window, cx: &mut Context<Self>) {
         let answer = answer.trim_matches('"');
         // A click in the page takes the keyboard there. It is only of use to copy something.
         if answer.ends_with("false") {
@@ -434,25 +429,6 @@ impl Mail {
             if page.focus_handle(cx).is_focused(window) {
                 self.focus.focus(window, cx);
             }
-        }
-        let mut numbers = answer.split(' ').map(|number| number.parse::<f32>().ok());
-        let (Some(Some(top)), Some(Some(room))) = (numbers.next(), numbers.next()) else {
-            return;
-        };
-        // A shorter line gives the page this much more height. If that left nothing to scroll,
-        // the page would return to its top and bring the tall line back, over and over.
-        let gained = size::LINE_H_NARROW + size::ABOVE_ROWS_H - size::LINE_H_SCROLLED;
-        // The window may be drawn larger, and the page counts in its own points.
-        let settings = settings::get(cx);
-        let gained = gained * settings.text.of_interface() / settings.message_text.of_messages();
-        let scrolled = if self.scrolled {
-            top > 0.
-        } else {
-            top > 24. && room > gained + 24.
-        };
-        if self.reading && scrolled != self.scrolled {
-            self.scrolled = scrolled;
-            cx.notify();
         }
     }
 
@@ -479,7 +455,7 @@ impl Mail {
             let _ = page
                 .raw()
                 .evaluate_script(&email_view::in_conversation(script));
-            self.ask_position(cx);
+            self.ask_selected(cx);
         }
     }
 
@@ -517,7 +493,7 @@ impl Mail {
     fn scroll(&self, script: &str, cx: &App) {
         if self.page_shown {
             let _ = self.webview.read(cx).raw().evaluate_script(script);
-            self.ask_position(cx);
+            self.ask_selected(cx);
         }
     }
 
@@ -589,7 +565,7 @@ impl Mail {
         }
     }
 
-    /// Moves the mail through the line by one.
+    /// To the next or the previous conversation.
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let row = match (self.first_sync, forward) {
             (true, _) => 0,
@@ -602,31 +578,26 @@ impl Mail {
     /// Selects a row of the same list, showing which way the mail went.
     fn move_to(&mut self, row: usize, cx: &mut Context<Self>) {
         let row = row.min(self.visible.len().saturating_sub(1));
-        if row != self.selected {
-            self.start_motion(row > self.selected, Rows::Both);
+        if row != self.selected && self.reading {
+            self.start_motion(row > self.selected);
         }
         self.select(row, cx);
     }
 
-    fn start_motion(&mut self, forward: bool, rows: Rows) {
-        self.motion = Some(Motion::start(forward, rows, self.motion.as_ref()));
+    fn start_motion(&mut self, forward: bool) {
+        self.motion = Some(Motion::start(forward, self.motion.as_ref()));
     }
 
     /// Selects a row and loads its body right away, so opening it needs no wait.
     fn select(&mut self, row: usize, cx: &mut Context<Self>) {
         self.selected = row.min(self.visible.len().saturating_sub(1));
         self.first_sync = false;
-        self.scrolled = false;
         self.hovered = None;
         self.selection.end_range();
         let key = self.current().map(|ix| &self.messages[ix].key);
         self.unsubscribing.leave_unless(key);
-        if !self.reading {
-            // The page is about to show something else, so it cannot stay to fold away.
-            self.opening = None;
-        }
-        self.above.scroll_to_item_strict(0, ScrollStrategy::Bottom);
-        self.below.scroll_to_item_strict(0, ScrollStrategy::Top);
+        self.list
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
         // Also if nothing is left here, because Gmail may have older mail.
         self.near_row(self.selected, true, cx);
@@ -874,28 +845,23 @@ impl Mail {
             return;
         };
         if !self.reading {
-            self.opening = Some(Opening::start(true, self.parted));
+            self.start_motion(true);
         }
         self.reading = true;
         self.first_sync = false;
-        self.scrolled = false;
         self.want_current_bodies();
         self.mark_read(message);
         cx.notify();
     }
 
     fn close_message(&mut self, cx: &mut Context<Self>) {
-        if self.reading {
-            self.opening = Some(Opening::start(false, self.parted));
-        }
         self.reading = false;
-        self.scrolled = false;
         cx.notify();
     }
 
     /// The page shows only with something to show and nothing else in its place.
     fn show_page(&mut self, cx: &mut Context<Self>) {
-        let show = (self.reading || self.parted > 0.)
+        let show = self.reading
             && self.overlay.is_none()
             && !self.shows_goals()
             && !self.is_writing()
@@ -978,7 +944,7 @@ impl Mail {
             self.close_message(cx);
         }
         if places.iter().any(|&ix| self.messages[ix].done) {
-            // Whatever is on the line stays there. When that is a message that left, the
+            // The current message stays current. When that is a message that left, the
             // next one takes its place, so triage can carry on.
             let is_done = |&ix: &usize| self.messages[ix].done;
             let left = self.current().as_ref().is_some_and(is_done);
@@ -987,16 +953,13 @@ impl Mail {
             self.refilter();
             self.selected = row;
             if left {
-                // After the last one, the message above comes down instead.
-                let forward = row < self.visible.len();
-                self.start_motion(forward, if forward { Rows::Below } else { Rows::Above });
                 self.select(row, cx);
             }
         }
         cx.notify();
     }
 
-    /// Keeps the row above the line for a message from the app, for a while.
+    /// Keeps the row below the list for a message from the app, for a while.
     fn show_slip(&mut self, cx: &mut Context<Self>) {
         self.slip = Some(cx.spawn(async move |mail, cx| {
             cx.background_executor()
@@ -1060,7 +1023,7 @@ impl Mail {
         self.change(keys, act, summary.into(), cx);
     }
 
-    /// Runs a command on a row that may not be the one on the line.
+    /// Runs a command on a row that may not be the current one.
     fn act_on(
         &mut self,
         row: usize,
@@ -1142,21 +1105,17 @@ impl Mail {
         if !same_split {
             self.motion = None;
             self.select(row, cx);
-        } else if was_done && row == self.selected {
-            // It pushes the message that took its place back down.
-            self.start_motion(false, Rows::Below);
-            self.select(row, cx);
         } else {
             self.move_to(row, cx);
         }
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        // During the first sync the line shows progress, and not the message it would act on.
+        // During the first sync progress is shown, and not the message it would act on.
         if command.changes_mail() && (!self.mailbox.can_change() || self.first_sync) {
             return;
         }
-        // A question on the line is about what was there until now.
+        // A question is about what was there until now.
         if !matches!(command, Command::Unsubscribe) {
             self.unsubscribing.leave();
         }
@@ -1170,6 +1129,7 @@ impl Mail {
             // Handled above.
             Command::Search
             | Command::Muted
+            | Command::AskSearch
             | Command::Go
             | Command::To(_)
             | Command::Select
@@ -1191,6 +1151,7 @@ impl Mail {
             Command::AlwaysImages => self.switch_images(cx),
             Command::Links => self.letter_links(cx),
             Command::Files => self.open_overlay(command::Kind::Files, window, cx),
+            Command::Brief => self.sum_up(window, cx),
             Command::Down => self.arrow(true, cx),
             Command::Up => self.arrow(false, cx),
             Command::TogglePart => self.in_page(email_view::TOGGLE_PART, cx),
@@ -1213,6 +1174,7 @@ impl Mail {
                 self.last = None;
                 self.slip = None;
                 self.files.sign_out();
+                self.brief = None;
                 self.mailbox.sign_out()
             }
             Command::Sync => self.mailbox.sync(),
@@ -1281,21 +1243,51 @@ impl Mail {
     }
 }
 
+impl Mail {
+    /// Everything beside the rail.
+    fn render_pane(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
+        // The title bar has room for the state only in a wide window.
+        let tells = look.layout != Layout::Wide;
+        let look = look.beside_rail();
+        let open = self.reading && self.overlay.is_none() && !self.is_writing();
+        let body = div().flex_1().min_h_0().w_full().flex();
+        let body = body.when(open, |this| this.bg(look.colors.well));
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .children(self.render_header(look, cx))
+            .child(body.child(self.render_body(look, cx)))
+            .children(self.render_news(tells, look, cx))
+    }
+
+    /// Over a part that does not scroll itself, the wheel scrolls what is beside it.
+    pub fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let by = event.delta.pixel_delta(window.line_height()).y;
+        if self.reading {
+            let by = f32::from(by) / settings::Settings::page_scale(cx);
+            self.scroll(&format!("scrollBy(0, {})", -by), cx);
+        } else if self.overlay.is_none() && !self.is_writing() {
+            let list = &self.list.0.borrow().base_handle;
+            let at = list.offset();
+            let y = (at.y + by).clamp(-list.max_offset().y, gpui_kit::px(0.));
+            list.set_offset(point(at.x, y));
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Mail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let still = cx.reduce_motion();
-        let part = self.opening.as_ref().filter(|_| !still);
-        let part = part.and_then(Opening::part);
-        if part.is_none() {
-            self.opening = None;
-        }
-        self.parted = part.unwrap_or(if self.reading { 1. } else { 0. });
+        self.leave_old_brief(window, cx);
         self.show_page(cx);
-        self.travel = match &self.motion {
-            Some(motion) if !still => motion.travel(),
-            _ => Travel::default(),
-        };
-        if self.travel.left > 0. || self.opening.is_some() {
+        let left = self.motion.as_ref().filter(|_| !still);
+        let left = left.and_then(Motion::left);
+        self.travel = left.unwrap_or_default();
+        if left.is_some() {
             window.request_animation_frame();
         }
         let look = Look {
@@ -1330,6 +1322,8 @@ impl Render for Mail {
                     "MailKeys"
                 } else if self.shows_settings() {
                     "MailSettings"
+                } else if self.shows_brief() {
+                    "MailBrief"
                 } else if self.is_suggesting() {
                     "MailSuggest"
                 } else if let Some(several) = self.offers(window, cx) {
@@ -1428,6 +1422,17 @@ impl Render for Mail {
                 cx.listener(|this, _, window, cx| this.following_value(window, cx)),
             )
             .on_action::<Search>(command!(Command::Search))
+            .on_action::<AskSearch>(command!(Command::AskSearch))
+            .on_action::<SumUp>(command!(Command::Brief))
+            .on_action::<CopyFact>(cx.listener(|this, _, _, cx| this.copy_highlighted(cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                command!(Command::Back),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                command!(Command::Open),
+            )
             .on_action::<Go>(command!(Command::Go))
             .on_action::<Reply>(command!(Command::Write(WriteAct::Reply)))
             .on_action::<ReplyAll>(command!(Command::Write(WriteAct::ReplyAll)))
@@ -1460,9 +1465,15 @@ impl Render for Mail {
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             )
             .child(self.render_title_bar(look, cx))
-            .children(self.render_above(look, cx))
-            .child(self.render_line(look, cx))
-            .child(self.render_below(look, window.viewport_size().height, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .children(self.render_rail(look, cx))
+                    .child(self.render_pane(look, cx)),
+            )
             .children(self.render_foot(look, cx))
     }
 }
@@ -1478,6 +1489,7 @@ fn main() {
             theme::set_scale(cx);
             let clicks = notify::listen(cx);
             let settings = Some("MailSettings");
+            let brief = Some("MailBrief");
             let mail = Some("Mail");
             // Same depth as the input's own context, and bound later, so these win.
             let overlay = Some("MailOverlay > Input");
@@ -1541,6 +1553,7 @@ fn main() {
                 KeyBinding::new("enter", Open, search),
                 KeyBinding::new("down", Down, search),
                 KeyBinding::new("escape", Back, search),
+                KeyBinding::new("tab", AskSearch, search),
                 KeyBinding::new("down", OverlayNext, overlay),
                 KeyBinding::new("up", OverlayPrevious, overlay),
                 KeyBinding::new("enter", OverlayConfirm, overlay),
@@ -1554,6 +1567,18 @@ fn main() {
                 KeyBinding::new("a", ReplyAll, mail),
                 KeyBinding::new("f", Forward, mail),
                 KeyBinding::new("c", NewMail, mail),
+                KeyBinding::new("b", SumUp, mail),
+                KeyBinding::new("down", OverlayNext, brief),
+                KeyBinding::new("j", OverlayNext, brief),
+                KeyBinding::new("up", OverlayPrevious, brief),
+                KeyBinding::new("k", OverlayPrevious, brief),
+                KeyBinding::new("enter", OverlayConfirm, brief),
+                KeyBinding::new("cmd-c", CopyFact, brief),
+                KeyBinding::new("escape", OverlayClose, brief),
+                KeyBinding::new("b", OverlayClose, brief),
+                KeyBinding::new("r", Reply, brief),
+                KeyBinding::new("a", ReplyAll, brief),
+                KeyBinding::new("cmd-k", ShowCommands, brief),
                 KeyBinding::new("down", NextSuggestion, suggest),
                 KeyBinding::new("up", PreviousSuggestion, suggest),
             ]);

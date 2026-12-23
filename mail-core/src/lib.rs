@@ -5,6 +5,7 @@
 //! Only drafts are ever deleted for good.
 
 mod attachments;
+mod brief;
 mod changes;
 mod compose;
 mod drafts;
@@ -26,6 +27,7 @@ mod sync;
 mod unsubscribe;
 
 pub use attachments::Attachments;
+pub use brief::{Brief, Fact, FactKind};
 pub use changes::{Act, Undo};
 pub use compose::{
     Draft, DraftFile, Headers, Kind, MOST_BYTES, Original, Sender, TOO_LARGE, forward, from_mailto,

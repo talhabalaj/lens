@@ -79,10 +79,6 @@ pub const DARK: Palette = Palette {
 
 pub mod size {
     pub const TITLE_BAR_H: f32 = 44.0;
-    pub const ABOVE_ROWS_H: f32 = 80.0;
-    pub const LINE_H: f32 = 140.0;
-    pub const LINE_H_SCROLLED: f32 = 44.0;
-    pub const LINE_H_NARROW: f32 = 182.0;
     pub const ROW_H: f32 = 40.0;
     pub const ROW_H_NARROW: f32 = 60.0;
     pub const KEY_BAR_H: f32 = 40.0;
@@ -90,20 +86,10 @@ pub mod size {
     pub const BUTTON_H_TITLE_BAR: f32 = 28.0;
     pub const EDITOR_FOOTER_H: f32 = 58.0;
     pub const RAIL_W: f32 = 184.0;
-    /// How far the rows of the list reach into the rail, to have room for a mark before the sender.
-    pub const MARK_W: f32 = 16.0;
-    pub const SENDER_W: f32 = 208.0;
     pub const SENDER_W_768: f32 = 172.0;
-    pub const KEY_COLUMN_W: f32 = 112.0;
-    pub const KEY_COLUMN_W_LONG: f32 = 144.0;
-    pub const KEY_COLUMN_W_768: f32 = 100.0;
-    pub const TIME_W: f32 = 48.0;
     pub const TIME_W_768: f32 = 44.0;
     pub const MESSAGE_MAX_W: f32 = 640.0;
     pub const TRAFFIC_LIGHTS_W: f32 = 80.0;
-    pub const GOLD_RULE: f32 = 2.0;
-    pub const FOCUS_RING: f32 = 2.0;
-    pub const HAIRLINE: f32 = 1.0;
     pub const RADIUS_BUTTON: f32 = 4.0;
     pub const RADIUS_CHECKBOX: f32 = 3.0;
     pub const RADIUS_BAR: f32 = 2.0;
@@ -145,12 +131,6 @@ pub mod text {
         weight: 700,
         tracking: -0.3,
     };
-    pub const SUBJECT_768: TextStyle = TextStyle {
-        size: 19.0,
-        line_height: 24.0,
-        weight: 700,
-        tracking: -0.2,
-    };
     pub const SUBJECT_390: TextStyle = TextStyle {
         size: 18.0,
         line_height: 24.0,
@@ -173,12 +153,6 @@ pub mod text {
         size: 14.0,
         line_height: 20.0,
         weight: 400,
-        tracking: 0.0,
-    };
-    pub const ROW_UNREAD: TextStyle = TextStyle {
-        size: 14.0,
-        line_height: 20.0,
-        weight: 700,
         tracking: 0.0,
     };
     pub const BUTTON: TextStyle = TextStyle {
@@ -221,14 +195,8 @@ pub mod text {
 
 /// Milliseconds.
 pub mod time {
-    /// Another message takes the line. The handoff had no motion here; it was asked for later.
+    /// The page moves a little when another message comes.
     pub const MOVE: u64 = 120;
-    /// The list parts to show a message, and joins again.
-    pub const OPEN: u64 = 180;
-    pub const CLOSE: u64 = 140;
-    pub const SLIP: u64 = 80;
-    pub const LINE_SHRINK: u64 = 100;
-    pub const PROGRESS: u64 = 120;
     pub const SLIP_VISIBLE: u64 = 8_000;
     /// How long G waits for its letter before it shows them all.
     pub const GOALS: u64 = 250;
