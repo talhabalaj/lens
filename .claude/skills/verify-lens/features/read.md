@@ -34,7 +34,7 @@ Preconditions: a fresh `lens start`. `files` is the third row.
   plan” with 4 messages.
 - **Three columns.** From the list, `lens do 'key cmd-,' 'wait 300' 'key down' 'key right' 'key escape' 'key home' 'key down' 'wait 1500'` and
   `lens shot read-columns 1240 768`: at 1240 the list with the message beside it, at 768 only the list. Down moves in the list, and a
-  message counts as read after a second on it or a click. Enter gives the keys to the message, which then has the gold mark; Esc gives them back.
+  message counts as read after a second on it or a click. Enter gives the keys to the message, which then has the mark at its edge; Esc gives them back.
 
 ## Gotchas
 

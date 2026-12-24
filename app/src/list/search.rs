@@ -822,7 +822,7 @@ fn render_help(look: Look, asks: bool) -> AnyElement {
                     .flex_none()
                     .w(px(width))
                     .pl(px(start))
-                    .text_color(colors.gold),
+                    .text_color(colors.accent),
             )
             .child(
                 div()

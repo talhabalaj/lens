@@ -272,7 +272,7 @@ impl Mail {
                     .id("to-settings")
                     .mt(px(12.))
                     .cursor_pointer()
-                    .child(bold("Open the settings").text_color(colors.gold))
+                    .child(bold("Open the settings").text_color(colors.accent))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.press(Command::Settings, window, cx);
                     }));
@@ -285,7 +285,7 @@ impl Mail {
                         .mt(px(12.))
                         .pl(px(12.))
                         .border_l_2()
-                        .border_color(colors.gold)
+                        .border_color(colors.accent)
                         .child(bold("What they want from you").set(text::META))
                         .child(answer.wants.clone())
                 });
@@ -378,7 +378,7 @@ impl Mail {
                 .py(px(6.))
                 .rounded(px(size::RADIUS_BUTTON))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors.gold)
+                .text_color(colors.accent)
                 .cursor_pointer()
                 .hover(move |style| style.text_color(colors.text).bg(colors.line))
                 .child(name)

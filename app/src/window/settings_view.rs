@@ -16,8 +16,8 @@ use crate::{
     mac, menu,
     replies::short,
     settings::{
-        self, Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings, Suggest,
-        TextSize,
+        self, Accent, Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings,
+        Suggest, TextSize,
     },
     theme::{self, Layout, Look, Typeset as _, px},
     tokens::{size, text},
@@ -26,6 +26,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     Appearance,
+    Accent,
     Columns,
     Text,
     MessageText,
@@ -115,6 +116,13 @@ impl Mail {
             "Appearance",
             values(settings.appearance),
             "System follows your Mac. Mail that senders designed stays as they made it.",
+        );
+        add(
+            look,
+            Item::Accent,
+            "Accent",
+            values(settings.accent),
+            "For what is current and what you can press. The whole window takes a little of it.",
         );
         add(
             look,
@@ -447,6 +455,13 @@ impl Mail {
                 let _ = page.set_theme(theme::webview_theme(cx));
                 self.match_page_background(cx);
             }
+            Item::Accent => {
+                settings::change(cx, |it| it.accent = picked::<Accent>(place));
+                theme::follow(window.appearance(), cx);
+                self.match_page_background(cx);
+                // Its colors are written into it.
+                self.load_page(cx);
+            }
             Item::Columns => {
                 settings::change(cx, |it| it.columns = picked::<Columns>(place));
             }
@@ -554,11 +569,22 @@ impl Mail {
                 .py(px(3.))
                 .rounded(px(size::RADIUS_BUTTON))
                 .border_1()
-                .border_color(if on { colors.gold } else { colors.border })
-                .when(on, |this| this.bg(colors.gold).text_color(colors.on_gold))
+                .border_color(if on { colors.accent } else { colors.border })
+                .when(on, |this| {
+                    this.bg(colors.accent).text_color(colors.on_accent)
+                })
                 .when(!on, |this| this.hover(move |style| style.bg(colors.line)))
                 .cursor_pointer()
                 .set(text::BUTTON)
+                .when(item == Item::Accent, |this| {
+                    let own = theme::accent_of(picked(ix), cx);
+                    let dot = div().size(px(10.)).rounded_full();
+                    this.flex().items_center().gap(px(6.)).child(dot.bg(if on {
+                        colors.on_accent
+                    } else {
+                        own
+                    }))
+                })
                 .child(name.clone())
                 .aria_label(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -588,7 +614,9 @@ impl Mail {
                 })
                 .child(button(0, SharedString::from(*name), false).role(Role::Button)),
         };
-        div().child(controls.flex().flex_wrap().gap(px(8.)))
+        let wide = look.layout != Layout::Narrow;
+        let controls = controls.flex().flex_wrap().gap(px(8.));
+        div().child(controls.when(wide, Styled::justify_end))
     }
 
     fn highlight_setting(&mut self, item: Item, cx: &App) {

@@ -10,7 +10,8 @@
                           lost, unanswered, vanish, reject, phone, 'labels ID INBOX STARRED', 'draft TEXT'
   lens db 'SELECT …'      reads the mail database, never writes
   lens wait 'SELECT …' VALUE [SECONDS]   until the first value is VALUE
-  lens shot NAME [WIDTH …]               a picture of the window at each width, 1240 if none
+  lens shot NAME [WIDTH …]               a picture of the window at each width, 1240 if none. `now` instead
+                          of a width leaves the size alone, which a picture with the mouse on something needs
   lens crash              ends Lens at once, like a power cut. `start --keep` goes on from there
   lens stop               ends what `start` started and deletes its mail. The evidence stays
 
@@ -291,16 +292,22 @@ def doctor(run):
 
 
 def shot(run, args):
-    name, widths = args[0], [int(width) for width in args[1:]] or [1240]
+    name, widths = args[0], args[1:] or ["1240"]
     number = run.window()
     if not number:
         stop_with("There is no window to take a picture of")
     run.evidence.mkdir(parents=True, exist_ok=True)
     for width in widths:
         # Twice, so that it is drawn again.
-        for command in (f"resize {width + 1} 780", f"resize {width} 780", "wait 500"):
-            run.drive(command, quiet=True)
         file = run.evidence / f"{name}-{width}.png"
+        if width == "now":
+            # macOS does not draw a window in the background again, so Lens takes this one itself.
+            run.drive(f"screenshot '{file}'", quiet=True)
+            run.note(f"lens shot {name} now", file.name)
+            print(file)
+            continue
+        for command in (f"resize {int(width) + 1} 780", f"resize {width} 780", "wait 500"):
+            run.drive(command, quiet=True)
         done = subprocess.run(["screencapture", "-x", "-o", f"-l{number}", file])
         if done.returncode or not file.exists():
             stop_with("No picture. Allow Screen Recording for the program that runs this, in System Settings")

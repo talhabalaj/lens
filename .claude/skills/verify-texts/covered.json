@@ -1,0 +1,84 @@
+{
+  "functions": {
+    "mail-core/src/session.rs": {
+      "download": "PrefetchSaves then PrefetchTells, WantedSaves then WantedTells; an error is PrefetchFails, WantedFails",
+      "prefetch_bodies": "PrefetchAsks",
+      "fetch_wanted": "WantedLooks"
+    },
+    "app/src/list/mail_list.rs": {
+      "keep_bodies": "Keeps",
+      "MailList::replace": "ListIsShown, in the inbox or a place",
+      "MailList::refresh": "ResultsAreShown",
+      "MailList::replace_aside": "ListIsShown, behind a search",
+      "MailList::start": "SearchIsShown, while the words are typed",
+      "MailList::add": "SearchIsShown, later",
+      "MailList::set_aside": "SearchOpens",
+      "MailList::bring_back": "SearchCloses",
+      "MailList::fill": "HearsBody: only the list that is shown, not the one aside",
+      "MailList::touch": "UserChangesMail"
+    },
+    "app/src/list/places.rs": {
+      "Mail::read": "ReadAgain, ListIsRead, ListIsShown; `version` is `stale`",
+      "Mail::take_lists": "ListIsShown",
+      "Mail::read_place": "left out: reads and shows in one turn, so no event can come between"
+    },
+    "app/src/list/search.rs": {
+      "Mail::open_search": "SearchOpens",
+      "Mail::end_search": "SearchCloses",
+      "Mail::look_here": "SearchLooks, SearchIsRead, SearchIsShown",
+      "Mail::receive_found": "SearchLooks, SearchIsRead, SearchIsShown",
+      "Mail::refresh_results": "HearsChanged in a search, ResultsAreRead",
+      "Mail::replace_results": "ResultsAreShown"
+    },
+    "app/src/main.rs": {
+      "Mail::reload": "HearsChanged",
+      "Mail::stay": "LoadCurrent, after ListIsShown and ResultsAreShown",
+      "Mail::arrive": "UserArrives",
+      "Mail::load_current": "LoadCurrent, UserArrives",
+      "Mail::load_page": "page' = OnDisk",
+      "Mail::want_bodies_soon": "UserArrives sets the timer, TimerEnds",
+      "Mail::want_current_bodies": "TimerEnds, UserOpens",
+      "Mail::receive_bodies": "HearsBody",
+      "Mail::open_message": "UserOpens"
+    },
+    "app/src/mailbox.rs": {
+      "read_lists": "ListIsRead: one look at the disk"
+    }
+  },
+  "digests": {
+    "mail-core/src/session.rs download": "799fcc13d502bd29",
+    "mail-core/src/session.rs prefetch_bodies": "814622d96c56d758",
+    "mail-core/src/session.rs fetch_wanted": "25258f1f2b35c85b",
+    "app/src/list/mail_list.rs keep_bodies": "a048f565ff618e01",
+    "app/src/list/mail_list.rs MailList::replace": "74b8c2b6547f35bf",
+    "app/src/list/mail_list.rs MailList::refresh": "1c42fca8887608ee",
+    "app/src/list/mail_list.rs MailList::replace_aside": "fd1340f9529e6de2",
+    "app/src/list/mail_list.rs MailList::start": "0124c614ac7b7294",
+    "app/src/list/mail_list.rs MailList::add": "486d20f644688b5c",
+    "app/src/list/mail_list.rs MailList::set_aside": "a46ec952cb8a7649",
+    "app/src/list/mail_list.rs MailList::bring_back": "cdb3b72fc8009fb5",
+    "app/src/list/mail_list.rs MailList::fill": "5d554f70b5f56ffe",
+    "app/src/list/mail_list.rs MailList::touch": "c3c868573b220f41",
+    "app/src/list/places.rs Mail::read": "8b8408e3a9b3bdf6",
+    "app/src/list/places.rs Mail::take_lists": "2f91373e62bb5b44",
+    "app/src/list/places.rs Mail::read_place": "7bf7c2e9c4e74f1b",
+    "app/src/list/search.rs Mail::open_search": "3ef0e552950d334f",
+    "app/src/list/search.rs Mail::end_search": "3328a4031e35f978",
+    "app/src/list/search.rs Mail::look_here": "10ae75c6257ec5f3",
+    "app/src/list/search.rs Mail::receive_found": "950f0f6b97b56475",
+    "app/src/list/search.rs Mail::refresh_results": "2ba900f5625aeb10",
+    "app/src/list/search.rs Mail::replace_results": "490f054800b0c879",
+    "app/src/main.rs Mail::reload": "46065678119e3878",
+    "app/src/main.rs Mail::stay": "6a607d36099ede58",
+    "app/src/main.rs Mail::arrive": "65a3d00e4342ac18",
+    "app/src/main.rs Mail::load_current": "1550ecc398f738b6",
+    "app/src/main.rs Mail::load_page": "802fabe91218ccd5",
+    "app/src/main.rs Mail::want_bodies_soon": "c3a6ae7d3d484cf5",
+    "app/src/main.rs Mail::want_current_bodies": "67a9f2bba06f818d",
+    "app/src/main.rs Mail::receive_bodies": "e9982409c84814bb",
+    "app/src/main.rs Mail::open_message": "d8fac44dd23be6b9",
+    "app/src/mailbox.rs read_lists": "346eadfe18b50c32"
+  },
+  "sync_commit": "b1a86266dcfad04d2f3f9e0f955bda6bdd2e3f73",
+  "sync_has_uncommitted_changes": true
+}

@@ -383,6 +383,27 @@ fn an_opened_message_comes_before_the_others() {
 }
 
 #[test]
+fn whoever_asks_for_a_text_hears_that_it_is_here_already() {
+    let fake = mailbox(3);
+    let run = run(&fake, &database("here"), Some(REFRESH));
+    run.wait_until(|| run.ids().len() == 3);
+    let newest = run.ids().remove(0);
+    let has_body = |id: &String| run.store.body(id).unwrap().is_some();
+    run.wait_until(|| run.ids().iter().all(has_body));
+    // The download tells of the last one a moment after it is on the disk.
+    std::thread::sleep(Duration::from_millis(200));
+    while run.events.try_recv().is_ok() {}
+    fake.state().calls.clear();
+    run.engine.want_bodies(vec![newest.clone()]);
+    let told = run.wait_for(|event| match event {
+        Event::BodiesArrived(bodies) => Some(bodies),
+        _ => None,
+    });
+    assert_eq!(told, [(newest, false)]);
+    assert!(!fake.state().calls.contains_key("/batch"));
+}
+
+#[test]
 fn picks_up_an_interrupted_first_sync() {
     let fake = mailbox(190);
     let path = database("resume");

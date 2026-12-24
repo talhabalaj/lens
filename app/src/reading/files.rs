@@ -347,7 +347,7 @@ impl Mail {
                     .gap(px(8.))
                     .py(px(8.))
                     .cursor_pointer()
-                    .hover(move |style| style.text_color(colors.gold))
+                    .hover(move |style| style.text_color(colors.accent))
                     .child(bold(attached.file.name.clone()).min_w_0().truncate())
                     .child(
                         div()
@@ -447,7 +447,7 @@ impl Mail {
             .pl(px(24.))
             .pr(px(12.))
             .pt(px(10.))
-            .child(bold("Attached files").text_color(colors.gold))
+            .child(bold("Attached files").text_color(colors.accent))
             .when(!self.files.is_asking(), |this| {
                 this.children(
                     [
@@ -505,7 +505,7 @@ impl Mail {
                 .mx(px(-8.))
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors.gold)
+                .text_color(colors.accent)
                 .hover(move |style| style.text_color(colors.text))
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -577,10 +577,10 @@ impl Mail {
                 .px(px(14.))
                 .rounded(px(size::RADIUS_BUTTON))
                 .border_1()
-                .border_color(if yes { colors.border } else { colors.gold })
+                .border_color(if yes { colors.border } else { colors.accent })
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
-                .child(bold(key).text_color(colors.gold))
+                .child(bold(key).text_color(colors.accent))
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| this.answer_with(yes, window, cx)))
         };

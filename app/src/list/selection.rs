@@ -138,7 +138,11 @@ impl Mail {
             return Some(dot.top(px(middle - half)).into_any_element());
         }
         let selected = selecting && self.list.is_selected(&message.key);
-        let border = if selected { colors.gold } else { colors.border };
+        let border = if selected {
+            colors.accent
+        } else {
+            colors.border
+        };
         let id = SharedString::from(format!("select-{row}"));
         // All of the room before the sender, because next to it a click opens the message.
         Some(
@@ -156,7 +160,7 @@ impl Mail {
                 .cursor_pointer()
                 .child(
                     checkbox(selected, border, &colors)
-                        .group_hover(id, move |style| style.border_color(colors.gold)),
+                        .group_hover(id, move |style| style.border_color(colors.accent)),
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
@@ -181,8 +185,8 @@ impl Mail {
             .flex_none()
             .items_center()
             .gap(px(10.))
-            .text_color(colors.gold)
-            .child(checkbox(true, colors.gold, &colors))
+            .text_color(colors.accent)
+            .child(checkbox(true, colors.accent, &colors))
             .child(bold(format!("{} selected", self.list.selected())));
         Some(
             div()
@@ -204,14 +208,10 @@ impl Mail {
                         .text_color(colors.text_soft)
                         .child(self.selected_senders()),
                 )
-                // Over a list to choose from, the keys mean something else.
-                .when(self.overlay.is_none(), |this| {
+                // Over a list to choose from, the key means something else.
+                .when(self.overlay.is_none() && layout != Layout::Narrow, |this| {
                     let all = ("⌘A", "all", Command::SelectAll);
-                    let all =
-                        (layout != Layout::Narrow).then(|| self.render_hint("all", all, look, cx));
-                    let clear = ("Esc", "clear", Command::Back);
-                    this.children(all)
-                        .child(self.render_hint("clear", clear, look, cx))
+                    this.child(self.render_hint("all", all, look, cx))
                 }),
         )
     }

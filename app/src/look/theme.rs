@@ -9,8 +9,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    settings::{self, Appearance},
-    tokens::{self, DARK, LIGHT, TextStyle, size, text},
+    accent,
+    settings::{self, Accent, Appearance},
+    tokens::{TextStyle, size, text},
 };
 
 /// How much larger than designed everything is drawn, as the bits of a number.
@@ -41,9 +42,9 @@ pub struct Colors {
     pub text: Hsla,
     pub text_soft: Hsla,
     pub muted: Hsla,
-    pub gold: Hsla,
-    pub gold_hover: Hsla,
-    pub on_gold: Hsla,
+    pub accent: Hsla,
+    pub accent_hover: Hsla,
+    pub on_accent: Hsla,
     pub positive: Hsla,
     pub negative: Hsla,
     pub paper: Hsla,
@@ -58,7 +59,7 @@ impl Colors {
         }
         Self {
             muted: self.text_soft,
-            gold: self.gold_hover,
+            accent: self.accent_hover,
             ..self
         }
     }
@@ -73,7 +74,7 @@ impl Colors {
 }
 
 pub fn colors(cx: &App) -> Colors {
-    let palette = if cx.theme().is_dark() { DARK } else { LIGHT };
+    let palette = accent::palette(cx.theme().is_dark());
     let color = |value: u32| Hsla::from(rgb(value));
     Colors {
         ground: color(palette.ground),
@@ -85,9 +86,9 @@ pub fn colors(cx: &App) -> Colors {
         text: color(palette.text),
         text_soft: color(palette.text_soft),
         muted: color(palette.muted),
-        gold: color(palette.gold),
-        gold_hover: color(palette.gold_hover),
-        on_gold: color(palette.on_gold),
+        accent: color(palette.accent),
+        accent_hover: color(palette.accent_hover),
+        on_accent: color(palette.on_accent),
         positive: color(palette.positive),
         negative: color(palette.negative),
         paper: color(palette.paper),
@@ -100,6 +101,11 @@ pub fn colors(cx: &App) -> Colors {
         ]
         .map(color),
     }
+}
+
+/// To show what choosing it would do.
+pub fn accent_of(accent: Accent, cx: &App) -> Hsla {
+    rgb(accent::palette_of(accent, cx.theme().is_dark()).accent).into()
 }
 
 /// How the window is divided, which depends on its width.
@@ -246,13 +252,14 @@ pub fn follow(appearance: WindowAppearance, cx: &mut App) {
         cx,
     );
     // The text input is the only part that takes its looks from the component library.
-    let palette: &tokens::Palette = if dark { &DARK } else { &LIGHT };
+    accent::choose(settings::get(cx).accent);
+    let palette = accent::palette(dark);
     let theme = Theme::global_mut(cx);
     theme.font_family = text::FAMILY.into();
     theme.foreground = rgb(palette.text).into();
     theme.background = rgb(palette.ground).into();
-    theme.caret = rgb(palette.gold).into();
-    theme.selection = Hsla::from(rgb(palette.gold)).opacity(0.35);
+    theme.caret = rgb(palette.accent).into();
+    theme.selection = Hsla::from(rgb(palette.accent)).opacity(0.35);
 }
 
 /// What the page sees in `prefers-color-scheme`.

@@ -87,6 +87,28 @@ impl TextSize {
     }
 }
 
+/// The color of what is current or can be pressed, see the module `accent`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Accent {
+    Gold,
+    Rose,
+    Purple,
+    Blue,
+    Green,
+    Graphite,
+}
+
+impl Choice for Accent {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Gold, "gold", "Gold"),
+        (Self::Rose, "rose", "Rose"),
+        (Self::Purple, "purple", "Purple"),
+        (Self::Blue, "blue", "Blue"),
+        (Self::Green, "green", "Green"),
+        (Self::Graphite, "graphite", "Graphite"),
+    ];
+}
+
 /// Where an open message goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Columns {
@@ -208,6 +230,7 @@ impl HelperChoice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub accent: Accent,
     pub columns: Columns,
     pub text: TextSize,
     pub message_text: TextSize,
@@ -227,6 +250,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
+            accent: Accent::Gold,
             columns: Columns::One,
             text: TextSize::Standard,
             message_text: TextSize::Standard,
@@ -255,6 +279,7 @@ impl Settings {
         let usual = Self::default();
         Self {
             appearance: choice(&mut found, "appearance", usual.appearance),
+            accent: choice(&mut found, "accent", usual.accent),
             columns: choice(&mut found, "columns", usual.columns),
             text: choice(&mut found, "text_size", usual.text),
             message_text: choice(&mut found, "message_text_size", usual.message_text),
@@ -274,6 +299,7 @@ impl Settings {
     fn write(&self) -> String {
         let mut all = self.others.clone();
         all.insert("appearance".into(), self.appearance.id().into());
+        all.insert("accent".into(), self.accent.id().into());
         all.insert("columns".into(), self.columns.id().into());
         all.insert("text_size".into(), self.text.id().into());
         all.insert("message_text_size".into(), self.message_text.id().into());
@@ -373,7 +399,8 @@ pub fn folder() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings, Suggest, TextSize,
+        Accent, Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings, Suggest,
+        TextSize,
     };
 
     #[test]
@@ -383,6 +410,7 @@ mod tests {
         assert_eq!(Settings::load(&file), Settings::default());
         let chosen = Settings {
             appearance: Appearance::Dark,
+            accent: Accent::Blue,
             columns: Columns::Three,
             text: TextSize::Largest,
             message_text: TextSize::Small,
@@ -436,6 +464,7 @@ mod tests {
             }
         }
         check::<Appearance>();
+        check::<Accent>();
         check::<Columns>();
         check::<TextSize>();
         check::<Notices>();

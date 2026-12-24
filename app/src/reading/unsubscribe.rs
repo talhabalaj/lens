@@ -346,10 +346,10 @@ impl Mail {
                 .px(px(14.))
                 .rounded(px(size::RADIUS_BUTTON))
                 .border_1()
-                .border_color(if yes { colors.border } else { colors.gold })
+                .border_color(if yes { colors.border } else { colors.accent })
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
-                .child(bold(key).text_color(colors.gold))
+                .child(bold(key).text_color(colors.accent))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.decide(yes, cx)))
         };

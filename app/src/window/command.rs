@@ -969,7 +969,7 @@ impl Mail {
                                     false if overlay.kind == Kind::Places => "Go to a label".into(),
                                     false => "Label this message".into(),
                                 })
-                                .text_color(colors.gold),
+                                .text_color(colors.accent),
                             )
                             .child(
                                 div()
@@ -1037,7 +1037,7 @@ fn command_row(
     let shortcut = bold(entry.shortcut.clone())
         .set(text::KEY)
         .flex_none()
-        .text_color(colors.gold);
+        .text_color(colors.accent);
     if layout == Layout::Narrow {
         return row
             .pl(px(24.))
@@ -1094,7 +1094,7 @@ fn label_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) ->
     let is_new = matches!(entry.choice, Choice::CreateLabel(_));
     let border = match (is_new, entry.checked) {
         (true, _) => transparent_black(),
-        (_, true) => colors.gold,
+        (_, true) => colors.accent,
         (_, false) => colors.border,
     };
     let checkbox = checkbox(entry.checked, border, colors);
@@ -1134,7 +1134,7 @@ fn matched(name: &str, query: &str, colors: &Colors) -> StyledText {
         font_weight: Some(FontWeight::BOLD),
         underline: Some(UnderlineStyle {
             thickness: px(2.),
-            color: Some(colors.gold),
+            color: Some(colors.accent),
             wavy: false,
         }),
         ..Default::default()

@@ -29,7 +29,7 @@ use gpui_webview::WebView;
 
 // So that a file is `crate::files` everywhere, whatever folder it is in.
 use list::{mail_list, places, search, selection};
-use look::{motion, theme, tokens};
+use look::{accent, motion, theme, tokens};
 use macos::{mac, notify};
 use reading::{brief, email_view, files, links, unsubscribe};
 use samples::{fixtures, selftest};
@@ -205,6 +205,8 @@ struct Mail {
     has_images: bool,
     /// The key of the conversation in the webview, and how many messages it had.
     loaded: Option<(SharedString, usize)>,
+    /// How many of these had their text by then.
+    loaded_texts: usize,
     /// Who the open message went to and what is attached, or who wrote and when.
     details: (SharedString, SharedString),
     loads: Rc<RefCell<LoadLog>>,
@@ -321,6 +323,7 @@ impl Mail {
                 brief: None,
                 page_shown: false,
                 loaded: None,
+                loaded_texts: 0,
                 details: Default::default(),
                 loads,
                 positions,
@@ -624,6 +627,9 @@ impl Mail {
         }
         // First, because it unfolds what is unread.
         self.load_current(cx);
+        // Also if its page is there from before. The text may be late, or here without this list
+        // knowing it.
+        self.want_bodies_soon(cx);
         if self.reading {
             self.mark_read();
         }
@@ -636,12 +642,15 @@ impl Mail {
         };
         let page: SharedString = message.page_key().into();
         let wanted = Some((page.clone(), message.parts.len()));
-        if self.loaded != wanted {
+        // The page has no way to tell that a text came later.
+        let texts = message.parts.iter().filter(|it| it.has_body).count();
+        if self.loaded != wanted || self.loaded_texts != texts {
             let same = self.loaded.as_ref().map(|(key, _)| key) == Some(&page);
             if !same {
                 self.files.forget();
             }
             self.loaded = wanted;
+            self.loaded_texts = texts;
             self.load_page(cx);
             self.load_details();
             self.want_bodies_soon(cx);
@@ -764,7 +773,7 @@ impl Mail {
     /// Notes which messages can be read now, and shows the current one if it is among them.
     fn receive_bodies(&mut self, bodies: &[(String, bool)], cx: &mut Context<Self>) {
         let loaded = self.loaded.as_ref().map(|(key, _)| key);
-        let (mut shown, mut described) = (false, false);
+        let mut described = false;
         self.list.fill(|message| {
             let is_loaded = loaded
                 .is_some_and(|page| page.starts_with(&*message.key) && *page == message.page_key());
@@ -772,7 +781,6 @@ impl Mail {
                 let Some((_, html)) = bodies.iter().find(|(id, _)| *part.key == **id) else {
                     continue;
                 };
-                shown |= is_loaded && !part.has_body;
                 // Also when only the attachments were missing.
                 described |= is_loaded;
                 part.has_body = true;
@@ -781,9 +789,7 @@ impl Mail {
         });
         if described {
             self.load_details();
-        }
-        if shown {
-            self.load_page(cx);
+            self.load_current(cx);
         }
         cx.notify();
     }

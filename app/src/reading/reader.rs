@@ -158,18 +158,18 @@ impl Mail {
                     .px(px(12.))
                     .rounded(px(size::RADIUS_BUTTON))
                     .border_1()
-                    .border_color(colors.gold)
-                    .text_color(colors.gold)
+                    .border_color(colors.accent)
+                    .text_color(colors.accent)
                     .cursor_pointer()
                     .hover(move |style| style.bg(colors.hover))
-                    .child(glyph(Glyph::Download, size::ICON_SMALL, colors.gold))
+                    .child(glyph(Glyph::Download, size::ICON_SMALL, colors.accent))
                     .child(bold("Download images"))
                     .child(
                         bold("I")
                             .w(px(16.))
                             .text_center()
                             .rounded(px(size::RADIUS_CHECKBOX))
-                            .bg(colors.gold)
+                            .bg(colors.accent)
                             .text_color(colors.raised),
                     )
                     .on_click(

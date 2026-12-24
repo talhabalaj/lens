@@ -3,11 +3,14 @@
 //! Lens design tokens. Colours are 0xRRGGBB; pass them to `gpui::rgb`.
 //! Sizes are logical pixels; pass them to `gpui::px`.
 
+/// Before the chosen accent is mixed in, see `accent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub ground: u32,
     /// Behind an open message, and the bars at the top and bottom. Not in the handoff; asked for later.
     pub well: u32,
+    /// Between things that are on it.
+    pub well_line: u32,
     pub raised: u32,
     pub hover: u32,
     pub line: u32,
@@ -15,10 +18,9 @@ pub struct Palette {
     pub text: u32,
     pub text_soft: u32,
     pub muted: u32,
-    pub gold: u32,
-    pub gold_hover: u32,
-    pub gold_pressed: u32,
-    pub on_gold: u32,
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub on_accent: u32,
     pub positive: u32,
     pub negative: u32,
     pub paper: u32,
@@ -32,6 +34,7 @@ pub struct Palette {
 pub const LIGHT: Palette = Palette {
     ground: 0xeeeeec,
     well: 0xcfcec9,
+    well_line: 0xb9b7b1,
     raised: 0xffffff,
     hover: 0xe1e0dd,
     line: 0xd8d7d3,
@@ -39,10 +42,9 @@ pub const LIGHT: Palette = Palette {
     text: 0x1c1b19,
     text_soft: 0x45423d,
     muted: 0x5f5c56,
-    gold: 0x83590a,
-    gold_hover: 0x6b4806,
-    gold_pressed: 0x543803,
-    on_gold: 0xffffff,
+    accent: 0x83590a,
+    accent_hover: 0x6b4806,
+    on_accent: 0xffffff,
     positive: 0x23654a,
     negative: 0xa03a1f,
     paper: 0xffffff,
@@ -56,6 +58,7 @@ pub const LIGHT: Palette = Palette {
 pub const DARK: Palette = Palette {
     ground: 0x151514,
     well: 0x090908,
+    well_line: 0x30302d,
     raised: 0x1e1e1c,
     hover: 0x272724,
     line: 0x30302d,
@@ -63,10 +66,9 @@ pub const DARK: Palette = Palette {
     text: 0xebe8e2,
     text_soft: 0xc4c0b8,
     muted: 0x9f9b93,
-    gold: 0xd6b26a,
-    gold_hover: 0xe3c587,
-    gold_pressed: 0xbf9a50,
-    on_gold: 0x151514,
+    accent: 0xd6b26a,
+    accent_hover: 0xe3c587,
+    on_accent: 0x151514,
     positive: 0x8fc9b0,
     negative: 0xe0927a,
     paper: 0xffffff,
@@ -84,11 +86,13 @@ pub mod size {
     pub const KEY_BAR_H: f32 = 40.0;
     pub const BUTTON_H: f32 = 34.0;
     pub const BUTTON_H_TITLE_BAR: f32 = 28.0;
+    /// A key with its name, which is a button too.
+    pub const HINT_H: f32 = 26.0;
     pub const EDITOR_FOOTER_H: f32 = 58.0;
     pub const RAIL_W: f32 = 184.0;
     /// The list, when the open message is beside it.
     pub const LIST_W: f32 = 340.0;
-    /// Where the box and the unread dot of a row are, with room on both sides, also from the gold mark.
+    /// Where the box and the unread dot of a row are, with room on both sides, also from the mark.
     pub const BOX_LEFT: f32 = 14.0;
     /// Where the sender begins, after them.
     pub const SENDER_LEFT: f32 = 40.0;

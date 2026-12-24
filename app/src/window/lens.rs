@@ -86,8 +86,8 @@ pub fn checkbox(checked: bool, border: Hsla, colors: &Colors) -> Div {
         .border_1()
         .border_color(border)
         .when(checked, |this| {
-            this.bg(colors.gold)
-                .child(glyph(Glyph::Check, 12., colors.on_gold))
+            this.bg(colors.accent)
+                .child(glyph(Glyph::Check, 12., colors.on_accent))
         })
 }
 
@@ -130,7 +130,7 @@ pub fn unread_dot(message: &Message, colors: &Colors) -> Option<Div> {
             .absolute()
             .size(px(size::UNREAD_DOT))
             .rounded_full()
-            .bg(colors.gold)
+            .bg(colors.accent)
     })
 }
 
@@ -181,7 +181,7 @@ pub fn mark_current(colors: &Colors) -> Div {
         .top_0()
         .h_full()
         .w(px(3.))
-        .bg(colors.gold)
+        .bg(colors.accent)
 }
 
 /// A click that presses a key.
@@ -197,7 +197,22 @@ fn press(key: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     }
 }
 
-/// A key and what it does, easy to hit with the mouse without taking more room.
+fn key_and_name(key: &'static str, name: &'static str, look: Look) -> Div {
+    let colors = look.colors;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(5.))
+        .set(text::KEY_NAME)
+        .text_color(colors.muted)
+        .when(!key.is_empty(), |this| {
+            this.child(bold(key).text_color(colors.accent))
+        })
+        .when(!name.is_empty(), |this| this.child(name))
+}
+
+/// A key and what it does. It looks like a button, because it is one.
 fn hint_box(
     id: impl Into<ElementId>,
     key: &'static str,
@@ -205,23 +220,27 @@ fn hint_box(
     look: Look,
 ) -> Stateful<Div> {
     let colors = look.colors;
-    div()
+    key_and_name(key, name, look)
         .id(id)
-        .flex()
-        .flex_none()
-        .gap(px(4.))
-        .px(px(6.))
-        .py(px(4.))
-        .mx(px(-6.))
+        .h(px(size::HINT_H))
+        .px(px(if look.layout == Layout::Narrow {
+            6.
+        } else {
+            8.
+        }))
         .rounded(px(size::RADIUS_BUTTON))
-        .set(text::KEY_NAME)
-        .text_color(colors.muted)
-        .when(!key.is_empty(), |this| {
-            this.child(bold(key).text_color(colors.gold))
-        })
-        .when(!name.is_empty(), |this| this.child(name))
+        .border_1()
+        .border_color(colors.text.opacity(0.16))
+        .bg(colors.raised)
+        .text_color(colors.text_soft)
+        .role(Role::Button)
+        .aria_label(if name.is_empty() { key } else { name })
         .cursor_pointer()
-        .hover(move |style| style.text_color(colors.text).bg(colors.hover))
+        .hover(move |style| {
+            let style = style.text_color(colors.text).bg(colors.hover);
+            style.border_color(colors.accent)
+        })
+        .active(move |style| style.bg(colors.line))
         // The title bar would otherwise take the press as the start of a window drag, and a field
         // would lose the keyboard.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -439,6 +458,12 @@ impl Mail {
                 None => self.render_split_tabs(look, cx),
             },
         };
+        // The names of the splits need the room more.
+        let all = if layout == Layout::Wide {
+            "commands"
+        } else {
+            ""
+        };
         TitleBar::new()
             .h(gpui_kit::px(size::TITLE_BAR_H))
             .flex_none()
@@ -454,7 +479,7 @@ impl Mail {
                     .size_full()
                     .flex()
                     .items_center()
-                    .gap(px(20.))
+                    .gap(px(8.))
                     .set(text::KEY_NAME)
                     .children(goes_back.then(|| Self::render_back(look)))
                     .child(left)
@@ -479,7 +504,7 @@ impl Mail {
                             ))
                             .child(self.render_hint(
                                 "commands",
-                                ("⌘K", "commands", Command::More),
+                                ("⌘K", all, Command::More),
                                 look,
                                 cx,
                             ))
@@ -572,7 +597,7 @@ impl Mail {
                                 bold("Tab")
                                     .pl(px(8.))
                                     .text_size(px(12.))
-                                    .text_color(colors.gold),
+                                    .text_color(colors.accent),
                             )
                         },
                     )
@@ -657,7 +682,7 @@ impl Mail {
         )
     }
 
-    /// The gold button. All it is needed for is signing in.
+    /// The accent button. All it is needed for is signing in.
     fn render_button(
         &self,
         name: &'static str,
@@ -676,12 +701,12 @@ impl Mail {
             .h(px(height))
             .px(px(14.))
             .rounded(px(size::RADIUS_BUTTON))
-            .bg(colors.gold)
-            .text_color(colors.on_gold)
+            .bg(colors.accent)
+            .text_color(colors.on_accent)
             .set(text::BUTTON)
             .when(height < size::BUTTON_H, |this| this.text_size(px(13.)))
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.gold_hover))
+            .hover(move |style| style.bg(colors.accent_hover))
             .child(name)
             .child(bold(key).text_size(px(12.)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -701,7 +726,7 @@ impl Mail {
                 bold(format!("{} selected", self.list.selected()))
                     .flex_none()
                     .pl(px(16.))
-                    .text_color(colors.gold),
+                    .text_color(colors.accent),
             ),
             false => row,
         });
@@ -855,7 +880,7 @@ impl Mail {
             .when(current && !self.reading, |this| {
                 this.child(mark_current(&colors))
             })
-            .when(selected, |this| this.bg(colors.gold.opacity(0.14)))
+            .when(selected, |this| this.bg(colors.accent.opacity(0.14)))
             // Those keep their colour under the mouse.
             .when(!selected && !current && self.hovered == Some(row), |this| {
                 this.bg(colors.hover)
@@ -924,7 +949,7 @@ impl Mail {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors.text)
                 .cursor_pointer()
-                .hover(move |style| style.text_color(colors.gold).bg(colors.line))
+                .hover(move |style| style.text_color(colors.accent).bg(colors.line))
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -1214,7 +1239,7 @@ impl Mail {
                     .p(px(2.))
                     .m(px(-4.))
                     .border_2()
-                    .border_color(colors.gold)
+                    .border_color(colors.accent)
                     .rounded(px(size::RADIUS_BUTTON + 4.))
                     .child(button);
                 Panel {
@@ -1283,7 +1308,7 @@ impl Mail {
                                         .h_full()
                                         .w(relative(part))
                                         .rounded(px(size::RADIUS_BAR))
-                                        .bg(colors.gold),
+                                        .bg(colors.accent),
                                 ),
                         )
                         .child(
@@ -1478,7 +1503,7 @@ impl Mail {
                 })
         };
         let key = |name: &'static str| {
-            let key = bold(name).text_size(px(12.)).text_color(colors.gold);
+            let key = bold(name).text_size(px(12.)).text_color(colors.accent);
             key.flex_none().ml_auto()
         };
         let next = self.next_splits().next().filter(|_| !away);
@@ -1560,7 +1585,7 @@ impl Mail {
                                 .pb(px(10.))
                                 .cursor_pointer()
                                 .child("Notifications are off")
-                                .child(bold("Turn on").text_color(colors.gold))
+                                .child(bold("Turn on").text_color(colors.accent))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.run(Command::Notifications, window, cx);
                                 })),
@@ -1651,7 +1676,7 @@ impl Mail {
                                     .flex_none()
                                     .w(px(key_width))
                                     .pl(px(start))
-                                    .text_color(colors.gold),
+                                    .text_color(colors.accent),
                             );
                         if layout == Layout::Narrow {
                             row.child(
@@ -1689,7 +1714,11 @@ impl Mail {
             .flex()
             .items_center()
             .gap(px(24.))
-            .pl(px(if layout == Layout::Wide { 20. } else { 24. }))
+            .pl(px(match layout {
+                Layout::Wide => 20.,
+                Layout::Medium => 24.,
+                Layout::Narrow => 16.,
+            }))
             .pr(layout.margin());
         let is_open = self.shows_message() && self.overlay.is_none() && !self.is_writing();
         let says = self.render_says(look).filter(|_| is_open);
@@ -1700,7 +1729,10 @@ impl Mail {
             let hints = hints.iter();
             hints
                 .map(|&(key, name)| {
-                    // These have no command.
+                    // Two keys at once are nothing to click on, so they must not look like it.
+                    if keys::pressed(key).is_none() {
+                        return key_and_name(key, name, look).px(px(4.)).into_any_element();
+                    }
                     let hint = hint_box(key, key, name, look);
                     hint.on_click(press(key)).into_any_element()
                 })
@@ -1729,10 +1761,8 @@ impl Mail {
             .flex()
             .flex_wrap()
             .content_start()
-            .gap_x(px(if narrow { 10. } else { 18. }))
-            .gap_y(px(12.))
-            .px(px(6.))
-            .mx(px(-6.));
+            .gap_x(px(6.))
+            .gap_y(px(12.));
         if narrow {
             return Some(foot.child(row.flex_1().min_w_0().justify_between().children(hints)));
         }

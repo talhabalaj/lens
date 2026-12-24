@@ -1176,7 +1176,7 @@ impl Mail {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let colors = look.colors;
-        let gold = act == Act::Send;
+        let accent = act == Act::Send;
         div()
             .id(id)
             .flex()
@@ -1187,23 +1187,23 @@ impl Mail {
             .px(px(14.))
             .rounded(px(size::RADIUS_BUTTON))
             .border_1()
-            .border_color(if gold { colors.gold } else { colors.border })
+            .border_color(if accent { colors.accent } else { colors.border })
             .set(text::BUTTON)
             .cursor_pointer()
-            .when(gold, |this| {
-                this.bg(colors.gold)
-                    .text_color(colors.on_gold)
-                    .hover(move |style| style.bg(colors.gold_hover))
+            .when(accent, |this| {
+                this.bg(colors.accent)
+                    .text_color(colors.on_accent)
+                    .hover(move |style| style.bg(colors.accent_hover))
             })
-            .when(!gold, |this| {
+            .when(!accent, |this| {
                 this.hover(move |style| style.bg(colors.hover))
             })
             .child(name)
             .when(!key.is_empty(), |this| {
-                this.child(bold(key).text_size(px(12.)).text_color(if gold {
-                    colors.on_gold
+                this.child(bold(key).text_size(px(12.)).text_color(if accent {
+                    colors.on_accent
                 } else {
-                    colors.gold
+                    colors.accent
                 }))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.write(act, window, cx)))
@@ -1304,6 +1304,7 @@ impl Mail {
                         div()
                             .mt(px(6.))
                             .flex()
+                            .items_center()
                             .gap(px(12.))
                             .child(muted(format!("From {address}").into()).min_w_0())
                             .children(switch),
@@ -1319,7 +1320,7 @@ impl Mail {
             .child(muted(compose.state()))
             .child(muted("From".into()))
             .child(muted(address.into()))
-            .children(switch);
+            .children(switch.map(|it| div().flex().pt(px(6.)).child(it)));
         let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
         Some(
             line.child(who).child(
@@ -1408,7 +1409,7 @@ impl Mail {
                         .text_color(colors.muted)
                         .child(describe_size(file.bytes)),
                 )
-                .child(bold("Remove").flex_none().text_color(colors.gold))
+                .child(bold("Remove").flex_none().text_color(colors.accent))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.write(Act::Detach(ix), window, cx)),
                 )
@@ -1731,7 +1732,7 @@ pub fn draft_mark(colors: &Colors) -> Div {
     bold("Draft")
         .flex_none()
         .set(text::LABEL)
-        .text_color(colors.gold)
+        .text_color(colors.accent)
 }
 
 fn titled(subject: &str) -> String {

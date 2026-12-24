@@ -72,6 +72,9 @@ lens shot after-send 1240 768 390 375      # one picture for each width
 Everything goes to `target/verify-lens/evidence/NAME/`: the pictures, and `transcript.txt` with each command and its
 answer. `lens stop` leaves it alone, `cargo clean` does not: copy what has to last.
 
+A new size makes Lens ask where the real mouse is, and what `move` pointed at is no longer under it. To show a hover,
+take `lens shot NAME now` right after two `move`s.
+
 What counts as proof:
 
 - The way of the user: keys and clicks in the window. Never write to the database, and call no function instead.
@@ -104,4 +107,5 @@ signs in again, because the login of the made-up Gmail is only in memory.
   (System Settings, Privacy & Security).
 - `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window.
 
-For what cannot be seen by driving, such as each order of crashes while sending, use the skill `verify-sending`.
+For what cannot be seen by driving, use the skills `verify-sending` (each order of crashes while sending) and
+`verify-texts` (each order in which a text can arrive).

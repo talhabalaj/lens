@@ -743,7 +743,7 @@ impl Mail {
                         .flex_none()
                         .w(px(width))
                         .pl(px(start))
-                        .text_color(colors.gold),
+                        .text_color(colors.accent),
                 )
                 .child(name)
                 .when(*name == *here && self.search.is_none(), |this| {

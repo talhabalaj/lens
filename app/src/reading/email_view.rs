@@ -35,11 +35,7 @@ use wry::{
     WebViewBuilder, http::Response,
 };
 
-use crate::{
-    links::Link,
-    mailbox::Sources,
-    tokens::{DARK, LIGHT, Palette},
-};
+use crate::{accent, links::Link, mailbox::Sources, tokens::Palette};
 
 /// For what a sender wrote. It may load nothing, so not another message either.
 const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
@@ -135,17 +131,20 @@ impl Page {
     }
 }
 
-const TEXT_STYLE: &str = "<!doctype html><meta charset=utf-8><style>
+const TEXT_STYLE: &str = "
 :root{color-scheme:light dark}
-body{margin:0;padding:28px 40px 48px;max-width:640px;font:15px/24px ui-rounded,-apple-system,sans-serif;color:#1c1b19;background:#fff;overflow-wrap:anywhere}
+body{margin:0;padding:28px 40px 48px;max-width:640px;font:15px/24px ui-rounded,-apple-system,sans-serif;color:var(--text);background:var(--raised);overflow-wrap:anywhere}
 p{margin:0 0 16px}a{color:inherit}
 @media(max-width:560px){body{padding:20px 24px 40px}}
-@media(prefers-color-scheme:dark){body{color:#ebe8e2;background:#1e1e1c}}
-</style>";
+";
 
 /// Plain text, styled to match the app.
 pub fn text_page(text: &str) -> String {
-    format!("{TEXT_STYLE}{}", paragraphs(text))
+    format!(
+        "<!doctype html><meta charset=utf-8><style>{}{TEXT_STYLE}</style>{}",
+        page_colors(),
+        paragraphs(text)
+    )
 }
 
 fn escape(text: &str) -> String {
@@ -226,8 +225,8 @@ body{margin:0;font:14px/20px ui-rounded,-apple-system,sans-serif;color:var(--tex
 summary{list-style:none;display:flex;align-items:baseline;gap:16px;padding:10px 16px 9px 24px;border-bottom:1px solid var(--edge);cursor:default;-webkit-user-select:none}
 summary::-webkit-details-marker{display:none}
 summary:hover{background:var(--hover)}
-summary:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
-.at{box-shadow:inset 3px 0 var(--gold)}
+summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.at{box-shadow:inset 3px 0 var(--accent)}
 .who{flex:none;width:128px}
 .who,.about,.peek{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .about,.peek{flex:1;min-width:0;color:var(--muted)}
@@ -239,7 +238,7 @@ time{flex:none;font-size:12px;color:var(--muted)}
 [open]>summary>.about{font-size:13px}
 [open]{border-bottom:1px solid var(--edge)}
 [open]:last-child{border:0;min-height:100vh;background:var(--raised)}
-.more>summary{color:var(--gold);font-weight:700;font-size:13px}
+.more>summary{color:var(--accent);font-weight:700;font-size:13px}
 .more[open]{border:0}
 .more[open]>summary{display:none}
 .files,.text,.missing{background:var(--raised);padding:0 40px 0 24px}
@@ -251,26 +250,26 @@ iframe{display:block;width:100%;height:160px;border:0;background:#fff;color-sche
 @media(max-width:560px){.who{width:96px}[open]>summary{flex-wrap:wrap;gap:2px 10px}[open]>summary>.who{flex:1;max-width:none}[open]>summary>.about{order:3;flex-basis:100%}.files,.text,.missing{padding-right:24px}}
 ";
 
-fn conversation_colors() -> String {
-    let colors = |palette: &Palette, muted: u32, gold: u32| {
+/// Those of the window, so that a page of ours looks like a part of it.
+fn page_colors() -> String {
+    let colors = |palette: &Palette, muted: u32, accent: u32| {
         format!(
             "--well:#{:06x};--raised:#{:06x};--hover:#{:06x};--edge:#{:06x};--text:#{:06x};\
-             --soft:#{:06x};--muted:#{muted:06x};--gold:#{gold:06x}",
+             --soft:#{:06x};--muted:#{muted:06x};--accent:#{accent:06x}",
             palette.well,
             palette.raised,
             palette.hover,
-            palette.line,
+            palette.well_line,
             palette.text,
             palette.text_soft,
         )
     };
     // The same choice as `Colors::on_well`.
-    let mut light = LIGHT;
-    light.line = 0xb9b7b1;
+    let (light, dark) = (accent::palette(false), accent::palette(true));
     format!(
         ":root{{{}}}@media(prefers-color-scheme:dark){{:root{{{}}}}}",
-        colors(&light, LIGHT.text_soft, LIGHT.gold_hover),
-        colors(&DARK, DARK.muted, DARK.gold),
+        colors(&light, light.text_soft, light.accent_hover),
+        colors(&dark, dark.muted, dark.accent),
     )
 }
 
@@ -322,7 +321,7 @@ pub fn conversation_page(parts: &[Shown], unfold_from: usize, images: bool) -> S
     }
     format!(
         "<!doctype html><meta charset=utf-8><style>{}{CONVERSATION_STYLE}</style>{}",
-        conversation_colors(),
+        page_colors(),
         rows.concat()
     )
 }
@@ -495,7 +494,8 @@ pub fn letter_links(letters: &[(&str, usize)]) -> String {
         .iter()
         .map(|(code, ix)| format!("['{code}',{ix}],"))
         .collect();
-    let (gold, text) = (LIGHT.gold, LIGHT.on_gold);
+    let palette = accent::palette(false);
+    let (accent, text) = (palette.accent, palette.on_accent);
     format!(
         "(() => {{ {OURS} {PLACE}
             const kept = Symbol.for('lens letters');
@@ -512,7 +512,7 @@ pub fn letter_links(letters: &[(&str, usize)]) -> String {
             for (const name in style) host.style.setProperty(name, style[name], 'important');
             const inside = host.attachShadow({{ mode: 'closed' }});
             const look = make('style');
-            look.textContent = `b{{position:absolute;padding:0 5px;border-radius:3px;background:#{gold:06x};
+            look.textContent = `b{{position:absolute;padding:0 5px;border-radius:3px;background:#{accent:06x};
                 color:#{text:06x};font:700 12px/17px ui-rounded,-apple-system,sans-serif;text-transform:uppercase;
                 white-space:nowrap;box-shadow:0 0 0 1px #fff,0 1px 4px #0006}}b.off{{display:none}}`;
             inside.append(look);

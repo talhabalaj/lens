@@ -25,7 +25,8 @@ code, `model/Sending.tla`. TLC, a model checker, walks through all of its states
 ```
 
 About ten seconds. Needs Java 11 or later (`brew install openjdk`) and Python 3. The first run downloads TLC
-1.7.4 and checks its checksum. Everything it writes is in `target/verify-sending`.
+1.7.4 to `target/model-check` and checks its checksum. All else it writes is in `target/verify-sending`. What it
+shares with `verify-texts` is in `../model_check.py`.
 
 It says first whether the covered functions are still the ones the model describes, and then runs a table:
 

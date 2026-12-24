@@ -260,7 +260,19 @@ fn fetch_wanted(gmail: &Gmail, database: &Path, on_event: &OnEvent, wants: &Rece
     while let Ok(ids) = wants.recv() {
         // Someone skimming the list only wants the conversation they stopped at.
         let mut ids = wants.try_iter().last().unwrap_or(ids);
-        ids.retain(|id| matches!(store.body(id), Ok(None)));
+        let mut here = vec![];
+        ids.retain(|id| match store.body(id) {
+            Ok(Some((html, _))) => {
+                here.push((id.clone(), html.is_some()));
+                false
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        });
+        // Whoever asks does not know about these: their list was read before the text came.
+        if !here.is_empty() {
+            on_event(Event::BodiesArrived(here));
+        }
         if !ids.is_empty() {
             let _ = download(gmail, &mut store, on_event, &ids);
         }
