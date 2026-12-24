@@ -18,7 +18,7 @@ use crate::{
     Error, Event, Result, Store, gmail::Gmail, message::Message, quota, store::Summary, sync,
 };
 
-/// `listed` marks mail that belongs in the inbox list although nothing downloads it ahead of time.
+/// `listed` marks mail that belongs in the inbox list although only its text is downloaded, and after all else.
 /// `since` is the date in milliseconds down to which a list is complete.
 pub(crate) const ADD_PLACES: &str = "
 ALTER TABLE found ADD COLUMN listed INTEGER NOT NULL DEFAULT 0;
@@ -285,8 +285,9 @@ impl Store {
             && !self
                 .db
                 .prepare_cached(
+                    // `CROSS`, or SQLite begins with the whole inbox.
                     "SELECT 1 FROM messages m
-                     JOIN message_labels i ON i.message_id = m.id AND i.label_id = 'INBOX'
+                     CROSS JOIN message_labels i ON i.message_id = m.id AND i.label_id = 'INBOX'
                      WHERE m.thread_id = ?1 AND m.id NOT IN (SELECT message_id FROM found)",
                 )?
                 .exists([thread_id])?)

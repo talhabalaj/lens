@@ -3,6 +3,9 @@
 //!   and prints frame and load timings;
 //! - `blocking` opens the hostile fixture and prints what the page managed to do. Run it with
 //!   `MAIL_PROBE_ORIGIN` pointing at a logging server to see what got out.
+//!
+//! `MAIL_SPEED` measures how long the window is busy with what a user does most, in whichever mailbox is
+//! open. It draws each frame itself, so it also works in the background. See `app/speed.sh`.
 
 use std::{
     cell::RefCell,
@@ -12,7 +15,7 @@ use std::{
 
 use gpui_kit::*;
 
-use crate::{Mail, email_view, fixtures};
+use crate::{Mail, bar::Did, command::Command, email_view, fixtures};
 
 type Frames = Rc<RefCell<Option<Vec<Instant>>>>;
 
@@ -61,6 +64,9 @@ fn intervals(frames: &Frames) -> Vec<Duration> {
 }
 
 pub fn start_if_requested(window: AnyWindowHandle, mail: Entity<Mail>, cx: &mut App) {
+    if std::env::var_os("MAIL_SPEED").is_some() {
+        return speed(window, mail, cx);
+    }
     match std::env::var("MAIL_SELFTEST").as_deref() {
         Ok("timing") => timing(window, mail, cx),
         Ok("blocking") => blocking(mail, cx),
@@ -242,4 +248,133 @@ fn timing(window: AnyWindowHandle, mail: Entity<Mail>, cx: &mut App) {
         println!("selftest done");
     })
     .detach();
+}
+
+/// Runs it, draws the window as it is then, and tells how long each of these kept the window busy.
+fn busy(
+    window: AnyWindowHandle,
+    mail: &Entity<Mail>,
+    cx: &mut AsyncApp,
+    act: impl FnOnce(&mut Mail, &mut Window, &mut Context<Mail>),
+) -> [Duration; 2] {
+    let times = window.update(cx, |_, window, cx| {
+        let start = Instant::now();
+        mail.update(cx, |mail, cx| act(mail, window, cx));
+        start.elapsed()
+    });
+    let draw = window.update(cx, |_, window, cx| {
+        let start = Instant::now();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        start.elapsed()
+    });
+    [times.unwrap_or_default(), draw.unwrap_or_default()]
+}
+
+fn speed(window: AnyWindowHandle, mail: Entity<Mail>, cx: &mut App) {
+    type Act = Box<dyn Fn(&mut Mail, usize, &mut Window, &mut Context<Mail>)>;
+    let started = began().elapsed();
+    cx.spawn(async move |cx| {
+        let timers = cx.background_executor().clone();
+        let pause = |ms| timers.timer(Duration::from_millis(ms));
+        let [_, first] = busy(window, &mail, cx, |_, _, _| {});
+        println!("window made: {:.1}ms", started.as_secs_f64() * 1e3);
+        println!("first frame: {:.1}ms", first.as_secs_f64() * 1e3);
+        pause(2000).await;
+        let press = |command: Command| -> Act {
+            Box::new(move |mail, _, window, cx| mail.press(command, window, cx))
+        };
+        let nothing: Act = Box::new(|_, _, _, _| {});
+        let acts: [(&str, usize, u64, Act); 9] = [
+            ("draw again", 60, 5, nothing),
+            ("next mail", 150, 60, press(Command::Next)),
+            ("next mail, held", 150, 15, press(Command::Next)),
+            ("star", 40, 60, press(Command::Star)),
+            ("done", 40, 60, press(Command::Done)),
+            ("undo", 1, 200, press(Command::Undo)),
+            ("open and close", 40, 60, {
+                Box::new(|mail, ix, window, cx| {
+                    let command = if ix % 2 == 0 {
+                        Command::Open
+                    } else {
+                        Command::Back
+                    };
+                    mail.press(command, window, cx);
+                })
+            }),
+            ("commands", 40, 40, {
+                Box::new(|mail, ix, window, cx| {
+                    let command = if ix % 2 == 0 {
+                        Command::More
+                    } else {
+                        Command::Back
+                    };
+                    mail.press(command, window, cx);
+                })
+            }),
+            ("split", 40, 60, press(Command::NextSplit)),
+        ];
+        for (name, count, gap, act) in acts {
+            mail.update(cx, |mail, _| mail.loads.borrow_mut().finished.clear());
+            let (mut acts, mut draws, mut late) = (vec![], vec![], vec![]);
+            for ix in 0..count {
+                let [took, draw] = busy(window, &mail, cx, |mail, window, cx| {
+                    act(mail, ix, window, cx);
+                });
+                acts.push(took);
+                draws.push(draw);
+                // What is left for the window to do afterwards is what makes a short pause longer.
+                let start = Instant::now();
+                pause(gap).await;
+                late.push(start.elapsed().saturating_sub(Duration::from_millis(gap)));
+            }
+            report(name, acts);
+            report("    draw", draws);
+            report("    after", late);
+            let loads = mail.update(cx, |mail, _| {
+                std::mem::take(&mut mail.loads.borrow_mut().finished)
+            });
+            report("    page there", loads);
+        }
+        // As fast as someone types, and then until the results are drawn.
+        let _ = busy(window, &mail, cx, |mail, window, cx| {
+            mail.hear_bar(Did::Search, window, cx);
+        });
+        for words in [
+            "n",
+            "na",
+            "the",
+            "subject",
+            "from:va",
+            "is:unread",
+            "zeka tuva",
+        ] {
+            let mut waits = vec![];
+            for _ in 0..8 {
+                for text in ["", words] {
+                    let start = Instant::now();
+                    let text = text.to_owned();
+                    let _ = busy(window, &mail, cx, |mail, window, cx| {
+                        mail.hear_bar(Did::Type(text), window, cx);
+                    });
+                    while !mail.read_with(cx, |mail, _| mail.has_looked()) {
+                        pause(1).await;
+                    }
+                    let _ = busy(window, &mail, cx, |_, _, _| {});
+                    waits.push(start.elapsed());
+                }
+            }
+            let waits = waits.into_iter().skip(1).step_by(2).collect();
+            report(&format!("search {words:?}"), waits);
+        }
+        println!("speed done");
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// When the app began.
+pub fn began() -> Instant {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BEGAN.get_or_init(Instant::now)
 }

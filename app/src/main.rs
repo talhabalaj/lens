@@ -1504,6 +1504,7 @@ impl Render for Mail {
 }
 
 fn main() {
+    selftest::began();
     let (opened, addresses) = async_channel::unbounded();
     mailto::application(opened)
         .with_assets(assets::Assets)

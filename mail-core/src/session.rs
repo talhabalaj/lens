@@ -79,9 +79,14 @@ impl Session {
         }
         {
             let (gmail, database) = (gmail.impatient(), database.clone());
-            let on_event = on_event.clone();
+            let (on_event, prefetch) = (on_event.clone(), prefetch.clone());
+            // The texts of what is new in a list follow by themselves.
+            let on_event = move |event| {
+                on_event(event);
+                let _ = prefetch.send(());
+            };
             spawn("mail-places", move || {
-                places::fill(&gmail, &database, &*on_event, &parts);
+                places::fill(&gmail, &database, &on_event, &parts);
             });
         }
         {
@@ -212,7 +217,12 @@ fn prefetch_bodies(
         }
         interrupted = true;
         loop {
-            let Ok(ids) = store.without_body(size) else {
+            let first = store.without_body(size);
+            let next = |ids: Vec<String>| match ids.is_empty() {
+                true => store.older_without_body(size),
+                false => Ok(ids),
+            };
+            let Ok(ids) = first.and_then(next) else {
                 break;
             };
             if !ids.is_empty() {

@@ -123,6 +123,7 @@ mail-core/src/  no UI. engine.rs runs everything else on threads of its own
   ai/        asking Claude or Codex
 mail-core/examples/  fake_gmail.rs is a stand-in server, search_speed.rs times a search in 50,000
              made-up messages, list_speed.rs the lists
+app/speed.sh  times the whole app with 20,000 made-up messages, or as many as you say
 site/        lens.apps.balaj.me (Cloudflare Worker)
 ```
 

@@ -267,9 +267,10 @@ fn older_inbox_mail_follows_in_the_tab_where_gmail_has_it() {
     assert_eq!(count(false, updates).len(), 350);
     run.load_all(&Place::Tab(3));
     assert_eq!(count(false, "CATEGORY_SOCIAL").len(), 230);
-    // Its text comes when someone stops at it, not before.
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(run.store.body("m0").unwrap().is_none());
+    // Its text comes by itself, and the rest of the conversation when someone stops at it.
+    run.eventually("the older text is here", |run| {
+        run.store.body("m0").unwrap().is_some()
+    });
     assert!(run.store.is_left_alone("m0").unwrap());
     assert!(!run.store.is_left_alone("m2000").unwrap() || run.store.is_whole("m2000").unwrap());
     run.engine.complete_thread("m0");

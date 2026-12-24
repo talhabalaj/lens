@@ -1,6 +1,8 @@
 //! Measures search in a made-up mailbox of 50,000 messages, and deletes it again:
 //!
 //!     cargo run --release -p mail-core --example search_speed
+//!
+//! `search_speed 20000 FOLDER` only makes FOLDER/mail.db, to open it with the app.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -113,7 +115,10 @@ fn fill(path: &Path, count: u64) {
             .unwrap();
     }
     change
-        .execute("INSERT INTO labels VALUES ('Label_1', 'Receipts')", [])
+        .execute_batch(
+            "INSERT INTO labels VALUES ('Label_1', 'Receipts');
+             INSERT INTO meta VALUES ('account', 'me@x.example');",
+        )
         .unwrap();
     change.commit().unwrap();
 }
@@ -122,7 +127,11 @@ fn main() {
     let count = std::env::args().nth(1).map_or(50_000, |count| {
         count.parse().expect("the argument is how many messages")
     });
-    let folder = std::env::temp_dir().join(format!("lens-search-{}", std::process::id()));
+    let keep = std::env::args().nth(2);
+    let folder = match &keep {
+        Some(folder) => folder.into(),
+        None => std::env::temp_dir().join(format!("lens-search-{}", std::process::id())),
+    };
     let path = folder.join("mail.db");
     let mut store = Store::open(&path).unwrap();
     fill(&path, count);
@@ -155,6 +164,9 @@ fn main() {
         waits.last().unwrap().as_secs_f64() * 1e3,
     );
     drop(engine);
+    if keep.is_some() {
+        return;
+    }
 
     let db = Connection::open(&path).unwrap();
     let size = |what: &str| -> f64 {

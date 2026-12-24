@@ -86,6 +86,13 @@ UPDATE bodies SET files = NULL WHERE files != '[]' OR html LIKE '%cid:%';
 PRAGMA user_version = 9;
 ";
 
+/// Tells which texts are here without going through the texts themselves, which are most of the
+/// database.
+const ADD_KINDS: &str = "
+CREATE INDEX bodies_kind ON bodies (message_id, html IS NOT NULL, files IS NOT NULL);
+PRAGMA user_version = 14;
+";
+
 /// The messages of the conversations in the inbox. Drafts are not messages yet.
 const IN_CONVERSATIONS: &str = "
     m.thread_id IN (
@@ -99,7 +106,8 @@ const IN_CONVERSATIONS: &str = "
         SELECT 1 FROM message_labels h
         WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))";
 /// Conversations to download completely, ahead of time: the newest in the inbox. Of mail that the
-/// user went looking for, further down or elsewhere, only what they stop at is downloaded.
+/// user went looking for, further down, the text follows after all that. Elsewhere only what they
+/// stop at is downloaded.
 const AHEAD: &str = "
     m.thread_id IN (
         SELECT t.thread_id FROM messages t
@@ -206,6 +214,10 @@ impl Store {
         if version < 13 {
             create.execute_batch(outbox::ADD_SEND_AT)?;
         }
+        if version < 14 {
+            create.execute_batch(ADD_KINDS)?;
+            create.execute_batch(search::ADD_PREFIXES)?;
+        }
         create.commit()?;
         Ok(Self { db })
     }
@@ -253,11 +265,24 @@ impl Store {
 
     /// Whether the list of the inbox has this conversation.
     pub fn in_inbox(&self, thread_id: &str) -> Result<bool> {
+        // The same as `IN_CONVERSATIONS`, without going through the whole inbox. `CROSS` has it
+        // begin with the conversation, which is small.
         Ok(self
             .db
-            .prepare_cached(&format!(
-                "SELECT 1 FROM messages m WHERE m.thread_id = ?1 AND {IN_CONVERSATIONS}"
-            ))?
+            .prepare_cached(
+                "SELECT 1 FROM messages t
+                 CROSS JOIN message_labels i ON i.message_id = t.id AND i.label_id = 'INBOX'
+                 WHERE t.thread_id = ?1
+                 AND t.id NOT IN (SELECT message_id FROM found WHERE listed = 0)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM message_labels g
+                     WHERE g.message_id = t.id AND g.label_id IN ('SPAM', 'TRASH'))
+                 AND EXISTS (
+                     SELECT 1 FROM messages m WHERE m.thread_id = ?1
+                     AND NOT EXISTS (
+                         SELECT 1 FROM message_labels h
+                         WHERE h.message_id = m.id AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH')))",
+            )?
             .exists([thread_id])?)
     }
 
@@ -267,24 +292,26 @@ impl Store {
         params: impl rusqlite::Params,
     ) -> Result<Vec<Summary>> {
         let mut query = self.db.prepare_cached(&format!(
+            // Each of the others is looked up for its message. Joining them had SQLite sort the texts
+            // along, which took nearly all of the time.
             "SELECT m.id, m.date, m.sender, m.address, m.subject, m.snippet,
-                    group_concat(l.label_id, char(31)), group_concat(n.name, char(31)),
-                    b.message_id IS NOT NULL, b.html IS NOT NULL,
-                    p.message_id IS NOT NULL, m.thread_id,
-                    m.thread_id IN (SELECT thread_id FROM muted)
+                    (SELECT group_concat(l.label_id, char(31)) FROM message_labels l
+                     WHERE l.message_id = m.id),
+                    (SELECT group_concat(n.name, char(31)) FROM message_labels l
+                     CROSS JOIN labels n ON n.id = l.label_id WHERE l.message_id = m.id),
+                    (SELECT b.html IS NOT NULL FROM bodies b INDEXED BY bodies_kind
+                     WHERE b.message_id = m.id),
+                    EXISTS (SELECT 1 FROM primary_tab p WHERE p.message_id = m.id),
+                    m.thread_id, m.thread_id IN (SELECT thread_id FROM muted)
              FROM messages m
-             LEFT JOIN bodies b ON b.message_id = m.id
-             LEFT JOIN primary_tab p ON p.message_id = m.id
-             LEFT JOIN message_labels l ON l.message_id = m.id
-             LEFT JOIN labels n ON n.id = l.label_id
              WHERE {which}
-             GROUP BY m.id
              ORDER BY m.date DESC, m.id DESC",
         ))?;
         let split = |joined: Option<String>| -> Vec<String> {
             joined.map_or_default(|joined| joined.split('\u{1f}').map(Into::into).collect())
         };
         let rows = query.query_map(params, |row| {
+            let has_html: Option<bool> = row.get(8)?;
             Ok(Summary {
                 id: row.get(0)?,
                 date: row.get(1)?,
@@ -294,11 +321,11 @@ impl Store {
                 snippet: row.get(5)?,
                 label_ids: split(row.get(6)?),
                 labels: split(row.get(7)?),
-                has_body: row.get(8)?,
-                has_html: row.get(9)?,
-                primary: row.get(10)?,
-                thread_id: row.get(11)?,
-                muted: row.get(12)?,
+                has_body: has_html.is_some(),
+                has_html: has_html.unwrap_or_default(),
+                primary: row.get(9)?,
+                thread_id: row.get(10)?,
+                muted: row.get(11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -590,11 +617,22 @@ impl Store {
 
     /// Messages to show whose text or attachments are not here yet, newest first.
     pub(crate) fn without_body(&self, limit: usize) -> Result<Vec<String>> {
+        self.without_body_in(AHEAD, limit)
+    }
+
+    /// The same for the rest of the inbox list. Without its text a message opens only as fast as
+    /// Gmail answers.
+    pub(crate) fn older_without_body(&self, limit: usize) -> Result<Vec<String>> {
+        self.without_body_in("1", limit)
+    }
+
+    fn without_body_in(&self, which: &str, limit: usize) -> Result<Vec<String>> {
         let mut query = self.db.prepare_cached(&format!(
             "SELECT m.id FROM messages m
              WHERE NOT EXISTS (
-                 SELECT 1 FROM bodies b WHERE b.message_id = m.id AND b.files IS NOT NULL)
-             AND {IN_CONVERSATIONS} AND {AHEAD}
+                 SELECT 1 FROM bodies b INDEXED BY bodies_kind
+                 WHERE b.message_id = m.id AND b.files IS NOT NULL)
+             AND {IN_CONVERSATIONS} AND {which}
              ORDER BY m.date DESC, m.id DESC LIMIT ?1",
         ))?;
         let ids = query.query_map([limit as i64], |row| row.get(0))?;
@@ -945,5 +983,49 @@ mod tests {
         assert!(!store.set_primary(&ids(&["mid"]), false).unwrap());
         assert!(store.set_primary(&[], true).unwrap());
         assert!(primary(&store).is_empty());
+    }
+
+    /// `in_inbox` asks about one conversation in another way than the list is made, only to be faster.
+    #[test]
+    fn a_conversation_is_in_the_inbox_exactly_if_the_list_has_it() {
+        let store = Store::in_memory().unwrap();
+        let labels = ["INBOX", "DRAFT", "SPAM", "TRASH"];
+        let mut threads = vec![];
+        for combination in 0..256 * 3 {
+            let thread = format!("t{combination}");
+            for message in 0..2 {
+                let id = format!("{thread}-{message}");
+                let insert =
+                    "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet)
+                              VALUES (?1, ?2, ?3, '', '', '', '')";
+                store
+                    .db
+                    .execute(insert, params![id, thread, message as i64])
+                    .unwrap();
+                let has = |(ix, _): &(usize, &&str)| combination >> (message * 4 + ix) & 1 == 1;
+                let has = labels.iter().enumerate().filter(has);
+                let has: Vec<String> = has.map(|(_, label)| (*label).to_owned()).collect();
+                insert_labels(&store.db, &id, &has).unwrap();
+            }
+            // As it is, brought by a search, or brought by a search and listed since.
+            if let listed @ 0..=1 = combination / 256 {
+                let found = "INSERT INTO found (message_id, listed) VALUES (?1, ?2)";
+                store
+                    .db
+                    .execute(found, params![format!("{thread}-0"), listed])
+                    .unwrap();
+            }
+            threads.push(thread);
+        }
+        let list = store.conversations().unwrap();
+        let list: std::collections::HashSet<_> = list
+            .iter()
+            .map(|parts| parts[0].thread_id.as_str())
+            .collect();
+        assert!(list.len() > 50 && list.len() < threads.len());
+        for thread in &threads {
+            let is_in = store.in_inbox(thread).unwrap();
+            assert_eq!(is_in, list.contains(thread.as_str()), "{thread}");
+        }
     }
 }

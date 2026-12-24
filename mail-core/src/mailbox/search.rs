@@ -68,6 +68,19 @@ END;
 INSERT INTO search_queue SELECT id FROM messages;
 ";
 
+/// The first letters of a word are in most mail, so the index also keeps what begins with them. It is
+/// made again, as mail comes in, and search says what is missing until then.
+pub(crate) const ADD_PREFIXES: &str = "
+DROP TABLE search_index;
+CREATE VIRTUAL TABLE search_index USING fts5 (
+    sender, recipients, subject, body,
+    content = '', contentless_delete = 1, prefix = '1 2',
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+DELETE FROM search_docs;
+INSERT OR IGNORE INTO search_queue SELECT id FROM messages;
+";
+
 /// Empties the index at once. Row by row would leave the words in it for a while.
 pub(crate) const CLEAR: &str = "
 INSERT INTO search_index (search_index) VALUES ('delete-all');
@@ -1530,7 +1543,7 @@ mod tests {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         drop(Store::open(&path).unwrap());
         std::fs::remove_dir_all(folder).unwrap();
     }

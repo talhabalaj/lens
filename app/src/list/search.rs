@@ -143,6 +143,12 @@ impl Mail {
         self.search.as_ref().is_some_and(|search| search.typing)
     }
 
+    /// The results are those of the words as they are now.
+    pub fn has_looked(&self) -> bool {
+        let search = self.search.as_ref();
+        search.is_none_or(|it| it.query.is_empty() || it.here.turn == it.turn)
+    }
+
     /// In place of what was found, because nothing is typed yet.
     pub fn shows_examples(&self) -> bool {
         let search = self.search.as_ref();
