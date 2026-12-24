@@ -884,13 +884,8 @@ impl Mail {
             return Some(header.child(content).into_any_element());
         }
         let scene = self.scene();
-        if scene == Scene::Getting {
-            // The title and the rows to come say it all.
-            return None;
-        }
         let Some(message) = self.current().filter(|_| scene == Scene::Message) else {
-            let panel = self.panel(&scene, look, cx);
-            let content = self.render_panel(panel, look);
+            let content = self.render_panel(self.panel(&scene, look, cx)?, look);
             return Some(header.child(content).into_any_element());
         };
         if !self.reading || self.columns() {
@@ -1107,7 +1102,7 @@ impl Mail {
             )
     }
 
-    fn panel(&self, scene: &Scene, look: Look, cx: &mut Context<Self>) -> Panel {
+    fn panel(&self, scene: &Scene, look: Look, cx: &mut Context<Self>) -> Option<Panel> {
         let Look { colors, layout } = look;
         let narrow = layout == Layout::Narrow;
         let big = |title: SharedString| {
@@ -1126,7 +1121,7 @@ impl Mail {
                 .child(title)
         };
         let soft = |content: SharedString| div().text_color(colors.text_soft).child(content);
-        match scene {
+        Some(match scene {
             Scene::SignIn | Scene::WaitingForBrowser => {
                 let waiting = *scene == Scene::WaitingForBrowser;
                 let note = match self.mailbox.status() {
@@ -1246,40 +1241,9 @@ impl Mail {
                     .child(big((*title).into()))
                     .child(soft(reason.clone()).mt(px(8.)).line_clamp(2)),
             },
-            Scene::Empty | Scene::Getting | Scene::Message if self.elsewhere().is_some() => {
-                let (title, details) = self.empty_place().unwrap_or_default();
-                Panel {
-                    title: self.place(),
-                    note: "".into(),
-                    content: div()
-                        .child(big(title.into()))
-                        .child(soft(details.into()).mt(px(8.)).line_clamp(2)),
-                }
-            }
-            Scene::Empty | Scene::Getting | Scene::Message => {
-                let unread = self.unread();
-                let name = self.place();
-                let next = self
-                    .next_splits()
-                    .find(|&ix| unread[ix] > 0)
-                    .map(|ix| (self.mailbox.splits()[ix], unread[ix]));
-                Panel {
-                    title: name.clone(),
-                    note: "0 unread".into(),
-                    content: div()
-                        .child(big(format!("Nothing left in {name}").into()))
-                        .child(
-                            soft(match next {
-                                Some((next, unread)) => {
-                                    format!("{next} has {unread} unread.").into()
-                                }
-                                None => "The other splits have nothing unread.".into(),
-                            })
-                            .mt(px(8.)),
-                        ),
-                }
-            }
-        }
+            // The title of the window already says which place it is.
+            Scene::Empty | Scene::Getting | Scene::Message => return None,
+        })
     }
 
     fn render_panel(&self, panel: Panel, look: Look) -> Div {
@@ -1320,30 +1284,64 @@ impl Mail {
         match scene {
             Scene::SignIn | Scene::WaitingForBrowser => self.render_lesson(look).into_any_element(),
             Scene::Message if self.reading => self.render_reader(look, cx),
-            Scene::Empty | Scene::Stuck { .. } => div().flex_1().into_any_element(),
-            // Where the list will be when it is here.
+            Scene::Stuck { .. } => div().flex_1().into_any_element(),
+            Scene::Empty => self.in_list_column(self.render_nothing(look), look),
             Scene::Getting if self.beside.is_some() => {
                 let rows = Look {
                     layout: Layout::Narrow,
                     ..look
                 };
-                let list = div()
-                    .flex_none()
-                    .w(px(size::LIST_W))
-                    .h_full()
-                    .flex()
-                    .border_r_1()
-                    .border_color(look.colors.line)
-                    .child(self.render_list(&scene, rows, cx));
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .child(list)
-                    .into_any_element()
+                self.in_list_column(self.render_list(&scene, rows, cx), look)
             }
             _ => self.render_list(&scene, look, cx),
         }
+    }
+
+    /// Puts `content` where the list is, also while no message is beside it.
+    fn in_list_column(&self, content: AnyElement, look: Look) -> AnyElement {
+        if self.beside.is_none() {
+            return content;
+        }
+        let list = div()
+            .flex_none()
+            .w(px(size::LIST_W))
+            .h_full()
+            .flex()
+            .border_r_1()
+            .border_color(look.colors.line)
+            .child(content);
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .child(list)
+            .into_any_element()
+    }
+
+    /// In the middle of a list without mail. A search says it in its own line.
+    fn render_nothing(&self, look: Look) -> AnyElement {
+        let (title, details) = self.nothing_here();
+        let details = details.map(|details| div().set(text::META).child(details));
+        let words = div()
+            .max_w(px(300.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .text_center()
+            .text_color(look.colors.muted)
+            .child(div().set(text::SUBJECT_390).child(title))
+            .children(details);
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(20.))
+            .pb(px(size::TITLE_BAR_H))
+            .when(self.search.is_none(), |this| this.child(words))
+            .into_any_element()
     }
 
     /// What was found so far, while the words are typed.

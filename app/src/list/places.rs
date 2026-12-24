@@ -715,19 +715,16 @@ impl Mail {
         !matches!(self.older(), None | Some(Older::None | Older::Failed(_)))
     }
 
-    /// What to say when a place has no mail.
-    pub fn empty_place(&self) -> Option<(String, String)> {
-        let name = name_of(self.elsewhere()?);
-        Some(match self.older() {
-            Some(Older::Failed(reason)) => (
-                format!("Nothing of {name} is on this Mac"),
-                format!("{reason}. Gmail may have some."),
+    /// What to say in a list without mail, and why it may have none.
+    pub fn nothing_here(&self) -> (&'static str, Option<String>) {
+        match self.older() {
+            Some(Older::Failed(reason)) if self.elsewhere().is_some() => (
+                "No Mail on This Mac",
+                Some(format!("{reason}. Gmail may have some.")),
             ),
-            _ => (
-                format!("Nothing in {name}"),
-                "Esc goes back to the inbox.".into(),
-            ),
-        })
+            _ if self.lists_drafts() => ("No Drafts", None),
+            _ => ("No Mail", None),
+        }
     }
 
     /// The letters after G, in place of the list.
