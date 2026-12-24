@@ -16,7 +16,8 @@ use crate::{
     mac, menu,
     replies::short,
     settings::{
-        self, Appearance, Choice, Effort, HelperChoice, Notices, Settings, Suggest, TextSize,
+        self, Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings, Suggest,
+        TextSize,
     },
     theme::{self, Layout, Look, Typeset as _, px},
     tokens::{size, text},
@@ -25,6 +26,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     Appearance,
+    Columns,
     Text,
     MessageText,
     Images,
@@ -113,6 +115,13 @@ impl Mail {
             "Appearance",
             values(settings.appearance),
             "System follows your Mac. Mail that senders designed stays as they made it.",
+        );
+        add(
+            look,
+            Item::Columns,
+            "Layout",
+            values(settings.columns),
+            "Three columns show the message beside the list. In a small window there is one at a time.",
         );
         add(
             look,
@@ -437,6 +446,9 @@ impl Mail {
                 let page = self.webview.read(cx);
                 let _ = page.set_theme(theme::webview_theme(cx));
                 self.match_page_background(cx);
+            }
+            Item::Columns => {
+                settings::change(cx, |it| it.columns = picked::<Columns>(place));
             }
             Item::Text => {
                 settings::change(cx, |it| it.text = picked::<TextSize>(place));

@@ -716,7 +716,7 @@ impl Mail {
 
     /// The words, above what they found.
     pub fn render_search_line(&self, look: Look) -> Option<Div> {
-        let shown = !self.reading && self.overlay.is_none();
+        let shown = (!self.reading || self.columns()) && self.overlay.is_none();
         let search = self.search.as_ref().filter(|_| shown)?;
         let Look { colors, layout } = look;
         let muted = |content: SharedString| {

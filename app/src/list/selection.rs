@@ -124,7 +124,8 @@ impl Mail {
     ) -> Option<AnyElement> {
         let colors = look.colors;
         let selecting = self.acts_on_selection();
-        let hovered = self.hovered == Some(row) && !self.reading && !self.types_search();
+        let free = !self.reading || self.columns();
+        let hovered = self.hovered == Some(row) && free && !self.types_search();
         // In the middle of the first line of text.
         let middle = match look.layout {
             Layout::Narrow => 19.,
@@ -159,6 +160,7 @@ impl Mail {
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
+                    this.back_to_list_beside();
                     if !event.modifiers().shift || !this.select_by_click(row, event.modifiers(), cx)
                     {
                         this.toggle_row(row, cx);

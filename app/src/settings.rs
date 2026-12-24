@@ -87,6 +87,22 @@ impl TextSize {
     }
 }
 
+/// Where an open message goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Columns {
+    /// In the place of the list.
+    One,
+    /// Beside it, if the window is wide enough.
+    Three,
+}
+
+impl Choice for Columns {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::One, "one", "One at a time"),
+        (Self::Three, "three", "Three columns"),
+    ];
+}
+
 /// Which new mail to announce.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Notices {
@@ -192,6 +208,7 @@ impl HelperChoice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
+    pub columns: Columns,
     pub text: TextSize,
     pub message_text: TextSize,
     /// Whether images from the web show without asking. `None` if nobody chose since this file
@@ -210,6 +227,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
+            columns: Columns::One,
             text: TextSize::Standard,
             message_text: TextSize::Standard,
             images: None,
@@ -237,6 +255,7 @@ impl Settings {
         let usual = Self::default();
         Self {
             appearance: choice(&mut found, "appearance", usual.appearance),
+            columns: choice(&mut found, "columns", usual.columns),
             text: choice(&mut found, "text_size", usual.text),
             message_text: choice(&mut found, "message_text_size", usual.message_text),
             images: found.remove("web_images").and_then(|it| it.as_bool()),
@@ -255,6 +274,7 @@ impl Settings {
     fn write(&self) -> String {
         let mut all = self.others.clone();
         all.insert("appearance".into(), self.appearance.id().into());
+        all.insert("columns".into(), self.columns.id().into());
         all.insert("text_size".into(), self.text.id().into());
         all.insert("message_text_size".into(), self.message_text.id().into());
         if let Some(images) = self.images {
@@ -352,7 +372,9 @@ pub fn folder() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Choice, Effort, HelperChoice, Notices, Settings, Suggest, TextSize};
+    use super::{
+        Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings, Suggest, TextSize,
+    };
 
     #[test]
     fn come_back_as_they_were() {
@@ -361,6 +383,7 @@ mod tests {
         assert_eq!(Settings::load(&file), Settings::default());
         let chosen = Settings {
             appearance: Appearance::Dark,
+            columns: Columns::Three,
             text: TextSize::Largest,
             message_text: TextSize::Small,
             images: Some(false),
@@ -413,6 +436,7 @@ mod tests {
             }
         }
         check::<Appearance>();
+        check::<Columns>();
         check::<TextSize>();
         check::<Notices>();
         check::<Suggest>();

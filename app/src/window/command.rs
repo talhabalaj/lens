@@ -421,19 +421,21 @@ impl Mail {
                 add(this, "Back to the list", "Esc", Command::Back);
                 add(this, "Scroll down", "Space", Command::ScrollDown);
                 add(this, "Scroll up", "⇧ Space", Command::ScrollUp);
+            } else {
+                add(this, "Open", "Enter", Command::Open);
+            }
+            if all || self.shows_message() {
                 add(this, "Open a link", "V", Command::Links);
                 if all || self.hides_images() {
                     add(this, "Download images", "I", Command::Images);
                 }
-                if all || is(&Message::is_conversation) {
-                    let this = "This conversation";
-                    add(this, "Next message", "Down", Command::Down);
-                    add(this, "Previous message", "Up", Command::Up);
-                    add(this, "Fold or unfold", "Enter", Command::TogglePart);
-                    add(this, "Unfold all", "O", Command::Unfold);
-                }
-            } else {
-                add(this, "Open", "Enter", Command::Open);
+            }
+            if all || self.reading && is(&Message::is_conversation) {
+                let this = "This conversation";
+                add(this, "Next message", "Down", Command::Down);
+                add(this, "Previous message", "Up", Command::Up);
+                add(this, "Fold or unfold", "Enter", Command::TogglePart);
+                add(this, "Unfold all", "O", Command::Unfold);
             }
             if all || !self.files.list().is_empty() {
                 add(this, "Attached files", "D", Command::Files);

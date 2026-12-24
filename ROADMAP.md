@@ -24,7 +24,7 @@ Sizes compare the work with each other: **S** is one contained change, **M** tou
 - Starred, Sent, Drafts, All Mail, each label, Spam and Trash on `G` and a letter. The same actions work there, and E puts mail back from Spam and Trash
 - Older mail, 25 messages at a time, on getting near the end of any list. Offline, the list says that Gmail may have more
 - Light and dark, layouts from 375 px up, a command list on ⌘K and all keys on ?
-- Settings on ⌘,: appearance, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
+- Settings on ⌘,: appearance, one thing at a time or three columns, text size of the window and of messages, images, notifications, Dock icon, account, default mail app, log
 - Notifications for all mail, for Primary or for none, with Archive and Mark as read. They go when the mail is read elsewhere, and mail that is already read gets none
 - A menu bar, the number of unread conversations in Primary on the Dock icon, and a local log of errors and crashes without anything from the mail
 - Reply, reply all, forward and new mail (R, A, F, C) in plain text, with files, address suggestions, signature and aliases

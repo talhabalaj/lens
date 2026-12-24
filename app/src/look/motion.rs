@@ -1,5 +1,5 @@
-//! The short move when another message is opened: the page comes in from the side it was on in the
-//! list, so the eye can tell next from previous.
+//! The short move from an open message to the next or the previous one: the page comes in from the
+//! side it was on in the list, so the eye can tell which it was. Opening one from the list is instant.
 
 use std::time::{Duration, Instant};
 

@@ -27,7 +27,9 @@ impl Mail {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(layout == Layout::Medium, |this| this.mx(px(24.)));
+            .when(layout == Layout::Medium && !self.columns(), |this| {
+                this.mx(px(24.))
+            });
         let sheet = if message.has_body() {
             sheet
                 .flex()

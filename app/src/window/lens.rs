@@ -280,6 +280,31 @@ impl Mail {
         }
     }
 
+    /// The current message has a column of its own beside the list, also while a command covers them.
+    pub fn columns(&self) -> bool {
+        self.beside.is_some()
+            && !self.first_sync
+            && !self.types_search()
+            && self.scene() == Scene::Message
+    }
+
+    /// The same, and nothing covers them.
+    pub fn shows_columns(&self) -> bool {
+        self.columns() && self.overlay.is_none() && !self.is_writing() && !self.shows_goals()
+    }
+
+    /// The current message can be seen, in the place of the list or beside it.
+    pub fn shows_message(&self) -> bool {
+        self.reading || self.columns()
+    }
+
+    /// Whoever clicks in the list means the list, if the message is only beside it.
+    pub fn back_to_list_beside(&mut self) {
+        if self.columns() {
+            self.reading = false;
+        }
+    }
+
     pub fn unread(&self) -> Vec<usize> {
         let mut unread = vec![0; self.mailbox.splits().len()];
         for message in self.inbox() {
@@ -337,19 +362,22 @@ impl Mail {
             Scene::Message => {}
         }
         let selecting = self.acts_on_selection();
+        let columns = self.columns();
         hints.push(if self.reading {
-            ("Esc", "Back", Command::Back)
+            let name = if columns { "List" } else { "Back" };
+            ("Esc", name, Command::Back)
         } else if selecting {
             ("Esc", "Clear", Command::Back)
         } else {
-            ("Enter", "Open", Command::Open)
+            let name = if columns { "Message" } else { "Open" };
+            ("Enter", name, Command::Open)
         });
         if self.is_away() && !self.reading && !selecting {
             hints.push(("Esc", "Inbox", Command::Back));
         }
         let current = self.current();
         let has_draft = current.is_some_and(|it| self.desk.has_draft(&it.key));
-        if (self.reading || has_draft) && self.can_act() {
+        if (self.reading || columns && !selecting || has_draft) && self.can_act() {
             let name = if has_draft { "Draft" } else { "Reply" };
             hints.push(("R", name, Command::Write(compose::Act::Reply)));
         }
@@ -476,7 +504,8 @@ impl Mail {
 
     /// Whether there is something to leave with Esc, other than a selection.
     fn goes_back(&self) -> bool {
-        self.reading || self.overlay.is_some() || self.is_writing() || self.is_away()
+        let covered = self.overlay.is_some() || self.is_writing();
+        covered || self.is_away() || self.reading && !self.columns()
     }
 
     /// For the mouse. It does what Esc does, whatever that is at the moment.
@@ -821,8 +850,10 @@ impl Mail {
             .w_full()
             .h(layout.row_height())
             .pr(layout.margin())
-            .when(current, |this| {
-                this.bg(colors.raised).child(mark_current(&colors))
+            .when(current, |this| this.bg(colors.raised))
+            // Beside the list the message has it while the keys are about that.
+            .when(current && !self.reading, |this| {
+                this.child(mark_current(&colors))
             })
             .when(selected, |this| this.bg(colors.gold.opacity(0.14)))
             // Those keep their colour under the mouse.
@@ -845,14 +876,14 @@ impl Mail {
                 }
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.back_to_list_beside();
                 if this.select_by_click(row, event.modifiers(), cx) {
                     return;
                 }
                 this.focus.focus(window, cx);
                 this.close_overlay(window, cx);
                 this.show_results(row, cx);
-                this.move_to(row, cx);
-                this.open_message(cx);
+                this.click_row(row, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -955,14 +986,7 @@ impl Mail {
     /// The fields of what is written or searched for, the open message, or why there is no mail.
     /// The list itself needs nothing above it.
     pub fn render_header(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Look { colors, .. } = look;
-        let header = div()
-            .id("header")
-            .flex_none()
-            .w_full()
-            .bg(colors.raised)
-            .border_b_1()
-            .border_color(colors.line);
+        let header = header_box(look);
         if let Some(content) = self.render_writing_line(look, cx) {
             return Some(header.child(content).into_any_element());
         }
@@ -980,21 +1004,67 @@ impl Mail {
             let content = self.render_panel(panel, look);
             return Some(header.child(content).into_any_element());
         };
-        if !self.reading && self.overlay.is_none() {
+        if (!self.reading || self.columns()) && self.overlay.is_none() {
             return None;
         }
+        Some(self.render_above_message(message, look, cx))
+    }
+
+    fn render_above_message(
+        &self,
+        message: &Message,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row = self.list.at();
-        let content = self.render_message_header(message, look);
-        Some(
-            header
-                .child(content)
-                .on_scroll(cx.listener(|this, event, window, cx| this.wheel(event, window, cx)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _, window, cx| this.show_menu(row, window, cx)),
-                )
-                .into_any_element(),
-        )
+        let has_keys = self.reading && self.shows_columns();
+        header_box(look)
+            .relative()
+            .when(has_keys, |this| this.child(mark_current(&look.colors)))
+            .child(self.render_message_header(message, look))
+            .on_scroll(cx.listener(|this, event, window, cx| this.wheel_page(event, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.show_menu(row, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The list, and beside it the current message, which has room for this layout.
+    pub fn render_columns(
+        &self,
+        layout: Layout,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(message) = self.current() else {
+            return vec![];
+        };
+        let colors = look.colors;
+        let rows = Look {
+            layout: Layout::Narrow,
+            ..look
+        };
+        let list = div()
+            .flex_none()
+            .w(px(size::LIST_W))
+            .h_full()
+            .flex()
+            .border_r_1()
+            .border_color(colors.line)
+            .child(self.render_list(&Scene::Message, rows, cx));
+        let look = Look { layout, ..look };
+        let page = div().flex_1().min_h_0().w_full().flex();
+        let reader = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(colors.well)
+            .child(self.render_above_message(message, look, cx))
+            .child(page.child(self.render_reader(look, cx)));
+        vec![list.into_any_element(), reader.into_any_element()]
     }
 
     /// What the list shows.
@@ -1032,7 +1102,7 @@ impl Mail {
             false => (message.address.clone(), message.full_time.clone()),
         };
         // Once it is open, who it went to and what is attached.
-        let (recipients, files) = match self.reading {
+        let (recipients, files) = match self.shows_message() {
             true => self.details.clone(),
             false => Default::default(),
         };
@@ -1377,7 +1447,7 @@ impl Mail {
         if look.layout != Layout::Wide || fresh {
             return None;
         }
-        let open = self.reading && self.overlay.is_none() && !self.is_writing();
+        let open = self.reading && !self.columns() && self.overlay.is_none() && !self.is_writing();
         let colors = match open {
             true => look.colors.on_well(),
             false => look.colors,
@@ -1621,7 +1691,7 @@ impl Mail {
             .gap(px(24.))
             .pl(px(if layout == Layout::Wide { 20. } else { 24. }))
             .pr(layout.margin());
-        let is_open = self.reading && self.overlay.is_none() && !self.is_writing();
+        let is_open = self.shows_message() && self.overlay.is_none() && !self.is_writing();
         let says = self.render_says(look).filter(|_| is_open);
         if narrow && let Some(says) = says {
             return Some(foot.child(says));
@@ -1684,6 +1754,17 @@ impl Mail {
         let row = row.min_w_0().justify_end().children(hints);
         Some(foot.child(left).child(row))
     }
+}
+
+/// What stands above the list or the message is on this.
+fn header_box(look: Look) -> Stateful<Div> {
+    div()
+        .id("header")
+        .flex_none()
+        .w_full()
+        .bg(look.colors.raised)
+        .border_b_1()
+        .border_color(look.colors.line)
 }
 
 /// The place that a search went on top of, or the one in the list.

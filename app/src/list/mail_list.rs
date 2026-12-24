@@ -25,6 +25,27 @@ fn entry(message: &Message) -> (SharedString, SharedString) {
     (message.key.clone(), newest.unwrap_or_default())
 }
 
+/// The new ones may have been read from the disk before a text arrived that is known here. Nobody would
+/// tell of it again.
+fn keep_bodies(known: &[Message], new: &mut [Message]) {
+    let parts = new.iter_mut().flat_map(|it| &mut it.parts);
+    let mut without: HashMap<_, _> = parts
+        .filter(|part| !part.has_body)
+        .map(|part| (part.key.clone(), part))
+        .collect();
+    if without.is_empty() {
+        return;
+    }
+    for part in known.iter().flat_map(|it| &it.parts) {
+        if part.has_body
+            && let Some(new) = without.get_mut(&part.key)
+        {
+            new.has_body = true;
+            new.is_text = part.is_text;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct MailList {
     /// All there are, also those of the other splits and those that just left.
@@ -171,16 +192,18 @@ impl MailList {
 
     /// Shows these, which are the same list as it is now. `false` if the current conversation is not
     /// in it any more. Then the one that was below it is current.
-    pub fn replace(&mut self, messages: Vec<Message>) -> bool {
+    pub fn replace(&mut self, mut messages: Vec<Message>) -> bool {
         let below = self.below();
+        keep_bodies(&self.messages, &mut messages);
         self.messages = messages;
         self.settle(&below)
     }
 
     /// The same for some of them: those that were asked about and not found are gone, and the others
     /// stay as they are.
-    pub fn refresh(&mut self, asked: &HashSet<SharedString>, found: Vec<Message>) -> bool {
+    pub fn refresh(&mut self, asked: &HashSet<SharedString>, mut found: Vec<Message>) -> bool {
         let below = self.below();
+        keep_bodies(&self.messages, &mut found);
         let mut found: HashMap<_, _> = found.into_iter().map(|it| (it.key.clone(), it)).collect();
         self.messages
             .retain_mut(|message| match found.remove(&message.key) {
@@ -465,6 +488,32 @@ mod tests {
 
     fn current(list: &MailList) -> &str {
         &list.current().unwrap().key
+    }
+
+    #[test]
+    fn a_text_that_arrived_is_not_forgotten() {
+        let before_it_came = || {
+            let mut mail = mail(&["a", "b"]);
+            for part in mail.iter_mut().flat_map(|it| &mut it.parts) {
+                (part.has_body, part.is_text) = (false, false);
+            }
+            mail
+        };
+        let mut list = MailList::new(before_it_came());
+        list.fill(|message| {
+            if *message.key == *"a" {
+                (message.parts[0].has_body, message.parts[0].is_text) = (true, true);
+            }
+        });
+        let bodies = |list: &MailList| -> Vec<_> {
+            let parts = list.rows().flat_map(|it| &it.parts);
+            parts.map(|it| (it.has_body, it.is_text)).collect()
+        };
+        list.replace(before_it_came());
+        assert_eq!(bodies(&list), [(true, true), (false, false)]);
+        let asked = ["a", "b"].map(|key| SharedString::from(key.to_owned()));
+        list.refresh(&HashSet::from(asked), before_it_came());
+        assert_eq!(bodies(&list), [(true, true), (false, false)]);
     }
 
     #[test]

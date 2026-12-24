@@ -47,8 +47,9 @@ use mail_list::MailList;
 use mailbox::{Mailbox, Message};
 use motion::Motion;
 use selection::conversations;
+use settings::Columns;
 use theme::{Layout, Look, Typeset as _, colors};
-use tokens::{text, time};
+use tokens::{size, text, time};
 use unsubscribe::Unsubscribing;
 
 actions!(
@@ -153,7 +154,10 @@ struct Mail {
     motion: Option<Motion>,
     /// How much of that motion is left in this frame, see `Motion::left`.
     travel: f32,
+    /// The keys are about the open message, and not about the list.
     reading: bool,
+    /// How there is room for the message beside the list, if it goes there. See `Mail::columns`.
+    beside: Option<Layout>,
     /// The first download goes on, and nobody has begun to read yet.
     first_sync: bool,
     /// Nobody has chosen a conversation since the mail began to arrive, so the newest is current.
@@ -166,6 +170,8 @@ struct Mail {
     lists: places::Lists,
     /// Waits for whoever moves through the list to stop at a message.
     stopping: Option<Task<()>>,
+    /// Waits for them to have read a message beside the list.
+    staying: Option<Task<()>>,
     last: Option<Change>,
     /// The mail that the user writes.
     desk: Desk,
@@ -284,6 +290,7 @@ impl Mail {
                 has_images: false,
                 mailbox,
                 reading: false,
+                beside: None,
                 scroller: UniformListScrollHandle::new(),
                 hovered: None,
                 motion: None,
@@ -295,6 +302,7 @@ impl Mail {
                 elsewhere: None,
                 lists: places::Lists::default(),
                 stopping: None,
+                staying: None,
                 last: None,
                 slip: None,
                 failure: None,
@@ -549,9 +557,48 @@ impl Mail {
             self.start_motion(row > before);
         }
         self.arrive(cx);
+        self.read_if_staying(cx);
+    }
+
+    /// Beside the list, a message is open as soon as it is the current one. That alone does not mean
+    /// that somebody read it.
+    fn read_if_staying(&mut self, cx: &mut Context<Self>) {
+        self.staying = None;
+        let key = self.current().map(|it| it.key.clone());
+        if self.reading || !self.columns() || self.elsewhere() == Some(&Place::Drafts) {
+            return;
+        }
+        self.staying = Some(cx.spawn(async move |mail, cx| {
+            let wait = Duration::from_millis(time::STAY);
+            cx.background_executor().timer(wait).await;
+            let _ = mail.update(cx, |mail, cx| {
+                let stayed = mail.current().map(|it| it.key.clone()) == key;
+                if stayed && mail.seen && mail.shows_columns() {
+                    mail.mark_read();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// A click on a row. Beside the list the message is there already, and the keys stay in the list.
+    fn click_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.move_to(row, cx);
+        if self.columns() && self.elsewhere() != Some(&Place::Drafts) {
+            self.staying = None;
+            self.want_current_bodies();
+            self.mark_read();
+            cx.notify();
+        } else {
+            self.open_message(cx);
+        }
     }
 
     fn start_motion(&mut self, forward: bool) {
+        // The list beside it shows where the message was.
+        if self.columns() {
+            return;
+        }
         self.motion = Some(Motion::start(forward, self.motion.as_ref()));
     }
 
@@ -608,7 +655,7 @@ impl Mail {
     /// The open message has images that are not shown.
     fn hides_images(&self) -> bool {
         let message = self.current();
-        self.reading && self.has_images && message.is_some_and(|it| !self.shows_images(it))
+        self.shows_message() && self.has_images && message.is_some_and(|it| !self.shows_images(it))
     }
 
     fn show_images(&mut self, cx: &mut Context<Self>) {
@@ -813,9 +860,7 @@ impl Mail {
         if self.current().is_none() {
             return;
         }
-        if !self.reading {
-            self.start_motion(true);
-        }
+        self.motion = None;
         self.reading = true;
         self.first_sync = false;
         self.want_current_bodies();
@@ -830,7 +875,7 @@ impl Mail {
 
     /// The page shows only with something to show and nothing else in its place.
     fn show_page(&mut self, cx: &mut Context<Self>) {
-        let show = self.reading
+        let show = self.shows_message()
             && self.overlay.is_none()
             && !self.shows_goals()
             && !self.is_writing()
@@ -855,6 +900,10 @@ impl Mail {
     ) {
         if keys.is_empty() {
             return;
+        }
+        if matches!(act, Act::Unread(_)) {
+            // Whoever says so means it.
+            self.staying = None;
         }
         let wanted: HashSet<_> = keys.iter().cloned().collect();
         let before = self.list.find(&wanted);
@@ -909,6 +958,7 @@ impl Mail {
         // When the current message left, the next one takes its place, so triage can carry on.
         if !stays {
             self.arrive(cx);
+            self.read_if_staying(cx);
         }
         cx.notify();
     }
@@ -1203,9 +1253,14 @@ impl Mail {
         // The title bar has room for the state only in a wide window.
         let tells = look.layout != Layout::Wide;
         let look = look.beside_rail();
+        let columns = self.beside.filter(|_| self.shows_columns());
         let open = self.reading && self.overlay.is_none() && !self.is_writing();
         let body = div().flex_1().min_h_0().w_full().flex();
-        let body = body.when(open, |this| this.bg(look.colors.well));
+        let body = body.when(open && columns.is_none(), |this| this.bg(look.colors.well));
+        let body = match columns {
+            Some(layout) => body.children(self.render_columns(layout, look, cx)),
+            None => body.child(self.render_body(look, cx)),
+        };
         div()
             .flex_1()
             .min_w_0()
@@ -1213,16 +1268,15 @@ impl Mail {
             .flex()
             .flex_col()
             .children(self.render_header(look, cx))
-            .child(body.child(self.render_body(look, cx)))
+            .child(body)
             .children(self.render_news(tells, look, cx))
     }
 
     /// Over a part that does not scroll itself, the wheel scrolls what is beside it.
     pub fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         let by = event.delta.pixel_delta(window.line_height()).y;
-        if self.reading {
-            let by = f32::from(by) / settings::Settings::page_scale(cx);
-            self.scroll(&format!("scrollBy(0, {})", -by), cx);
+        if self.reading && !self.columns() {
+            self.wheel_page(event, window, cx);
         } else if self.overlay.is_none() && !self.is_writing() {
             let list = &self.scroller.0.borrow().base_handle;
             let at = list.offset();
@@ -1231,11 +1285,22 @@ impl Mail {
             cx.notify();
         }
     }
+
+    /// The same above the message.
+    pub fn wheel_page(&self, event: &ScrollEvent, window: &Window, cx: &App) {
+        let by = event.delta.pixel_delta(window.line_height()).y;
+        let by = f32::from(by) / settings::Settings::page_scale(cx);
+        self.scroll(&format!("scrollBy(0, {})", -by), cx);
+    }
 }
 
 impl Render for Mail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let still = cx.reduce_motion();
+        let width = window.viewport_size().width;
+        let columns = settings::get(cx).columns == Columns::Three;
+        self.beside = (columns && Layout::of(width) == Layout::Wide)
+            .then(|| Layout::of(width - theme::px(size::RAIL_W + size::LIST_W)));
         self.leave_old_brief(window, cx);
         self.show_page(cx);
         let left = self.motion.as_ref().filter(|_| !still);
@@ -1246,7 +1311,7 @@ impl Render for Mail {
         }
         let look = Look {
             colors: colors(cx),
-            layout: Layout::of(window.viewport_size().width),
+            layout: Layout::of(width),
         };
         macro_rules! command {
             ($command:expr) => {

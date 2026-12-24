@@ -10,6 +10,7 @@ only when asked, and nothing loads from the web by itself.
 - `read-conversation` shows all messages of one conversation.
 - `read-files` lists files, warns about those that can run software, and saves them.
 - `read-links` opens a link by its letters.
+- `read-columns` shows the message beside the list, if the settings say so.
 
 ## How to get to it (user POV)
 
@@ -31,6 +32,9 @@ Preconditions: a fresh `lens start`. `files` is the third row.
   the list, with that row highlighted.
 - **Conversation.** From the list, `lens do 'key home' 'key down' 'key enter' 'wait 1200'` and `lens shot read-conversation`: “About the
   plan” with 4 messages.
+- **Three columns.** From the list, `lens do 'key cmd-,' 'wait 300' 'key down' 'key right' 'key escape' 'key home' 'key down' 'wait 1500'` and
+  `lens shot read-columns 1240 768`: at 1240 the list with the message beside it, at 768 only the list. Down moves in the list, and a
+  message counts as read after a second on it or a click. Enter gives the keys to the message, which then has the gold mark; Esc gives them back.
 
 ## Gotchas
 

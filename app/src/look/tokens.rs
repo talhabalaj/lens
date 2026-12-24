@@ -86,6 +86,8 @@ pub mod size {
     pub const BUTTON_H_TITLE_BAR: f32 = 28.0;
     pub const EDITOR_FOOTER_H: f32 = 58.0;
     pub const RAIL_W: f32 = 184.0;
+    /// The list, when the open message is beside it.
+    pub const LIST_W: f32 = 340.0;
     /// Where the box and the unread dot of a row are, with room on both sides, also from the gold mark.
     pub const BOX_LEFT: f32 = 14.0;
     /// Where the sender begins, after them.
@@ -208,4 +210,6 @@ pub mod time {
     pub const GOALS: u64 = 250;
     /// Whoever stays on a message this long gets its text.
     pub const STOP: u64 = 200;
+    /// With the message beside the list, whoever stays on it this long has read it.
+    pub const STAY: u64 = 1_000;
 }
