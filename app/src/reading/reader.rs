@@ -6,10 +6,14 @@ use gpui_kit::*;
 use crate::{
     Mail,
     command::Command,
+    lens::{avatar, behind, bold},
+    loading,
     mailbox::Message,
     theme::{Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
 };
+
+const SIGN_IN_AGAIN: &str = "Sign in again to get the rest of this message.";
 
 /// How far the page moves when another message takes its place.
 const NUDGE: f32 = 20.;
@@ -26,9 +30,7 @@ impl Mail {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(layout == Layout::Medium && !self.columns(), |this| {
-                this.mx(px(24.))
-            });
+            .when(self.has_wide_edges(layout), |this| this.mx(px(24.)));
         let sheet = if message.has_body() {
             sheet
                 .flex()
@@ -50,8 +52,8 @@ impl Mail {
                 .children(self.render_draft_bar(look, cx))
         } else {
             sheet
-                .bg(look.colors.raised)
-                .child(self.render_waiting(message, look))
+                .bg(behind(message, &look.colors))
+                .child(self.render_waiting(message, look, cx))
         };
         div()
             .flex_1()
@@ -63,22 +65,36 @@ impl Mail {
             .into_any_element()
     }
 
+    /// Cards have edges of their own.
+    fn has_wide_edges(&self, layout: Layout) -> bool {
+        layout == Layout::Medium && !self.columns() && !self.shows_cards()
+    }
+
     /// Until the message itself is here.
-    fn render_waiting(&self, message: &Message, look: Look) -> Div {
+    fn render_waiting(&self, message: &Message, look: Look, cx: &App) -> Div {
         let Look { colors, layout } = look;
-        let bar = |height: f32, width: f32, above: f32| {
-            div()
-                .mt(px(above))
-                .h(px(height))
-                .w(relative(width))
-                .rounded(px(size::RADIUS_BAR))
-                .bg(colors.line)
+        let signed_out = self.mailbox.signed_out();
+        let shown = match self.waiting {
+            Some((_, since)) => loading::shown_since(since, cx),
+            None => 1.,
         };
-        let waiting = if self.mailbox.signed_out() {
-            "Sign in again to get the rest of this message."
-        } else {
-            "Getting the rest of this message. J and K still work."
+        if message.is_conversation() {
+            return self.render_waiting_cards(message, shown, look);
+        }
+        let line = |at: usize, width: f32, above: f32| {
+            let bar = loading::bar(11., at, &colors, cx);
+            bar.mt(px(above)).w(relative(width))
         };
+        let lines = div()
+            .mt(px(22.))
+            .opacity(shown)
+            .child(line(0, 1., 0.))
+            .child(line(1, 0.94, 14.))
+            .child(line(2, 0.97, 14.))
+            .child(line(3, 0.58, 14.))
+            .child(line(4, 0.9, 34.))
+            .child(line(5, 0.98, 14.))
+            .child(line(6, 0.42, 14.));
         div()
             .size_full()
             .overflow_hidden()
@@ -87,29 +103,62 @@ impl Mail {
             .child(
                 div()
                     .max_w(px(size::MESSAGE_MAX_W))
-                    .child(
-                        div()
-                            .set(text::BODY)
-                            .text_color(colors.text_soft)
-                            .child(message.snippet.clone()),
-                    )
-                    .child(
-                        div()
+                    .set(text::BODY)
+                    .text_color(colors.text_soft)
+                    .child(message.snippet.clone())
+                    .child(match signed_out {
+                        true => div()
                             .mt(px(16.))
-                            .set(text::META)
                             .text_color(colors.muted)
-                            .child(waiting),
-                    )
-                    .children([
-                        bar(10., 1., 18.),
-                        bar(10., 0.94, 14.),
-                        bar(10., 0.97, 14.),
-                        bar(10., 0.61, 14.),
-                        bar(120., 1., 32.),
-                        bar(10., 0.88, 32.),
-                        bar(10., 0.96, 14.),
-                    ]),
+                            .child(SIGN_IN_AGAIN),
+                        false => lines,
+                    }),
             )
+    }
+
+    /// The cards of a conversation, as far as the list knows them.
+    fn render_waiting_cards(&self, message: &Message, shown: f32, look: Look) -> Div {
+        let colors = look.colors;
+        let cards = message.parts[message.unfold_from()..].iter().map(|part| {
+            let who = div()
+                .flex_1()
+                .min_w_0()
+                .child(bold(part.sender.clone()).truncate())
+                .child(
+                    div()
+                        .set(text::META)
+                        .truncate()
+                        .child(message.subject.clone()),
+                );
+            let body = match self.mailbox.signed_out() {
+                true => div().text_color(colors.muted).child(SIGN_IN_AGAIN),
+                false => loading::loading("Loading…", &colors).opacity(shown),
+            };
+            div()
+                .flex_none()
+                .rounded(px(10.))
+                .bg(colors.raised)
+                .child(
+                    div()
+                        .mx(px(20.))
+                        .pt(px(16.))
+                        .pb(px(14.))
+                        .flex()
+                        .gap(px(11.))
+                        .child(avatar(&part.sender, 32., &colors))
+                        .child(who),
+                )
+                .child(div().ml(px(20.)).h(px(1.)).bg(colors.line))
+                .child(body.flex().items_center().justify_center().h(px(110.)))
+        });
+        div()
+            .size_full()
+            .overflow_hidden()
+            .p(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(cards)
     }
 
     /// A line in the corner of the page, as in Safari, while something is going on: where the link under the mouse leads,
@@ -169,9 +218,10 @@ impl Mail {
             .flex()
             .items_center()
             .gap(px(if narrow { 12. } else { 16. }))
-            .bg(colors.raised)
-            .border_b_1()
-            .border_color(colors.line)
+            .bg(self.behind_page(&colors))
+            .when(!self.shows_cards(), |this| {
+                this.border_b_1().border_color(colors.line)
+            })
             .set(text::META)
             .child(
                 div()

@@ -812,6 +812,8 @@ pub(crate) fn say_goodbye(gmail: &Gmail, store: &Store, id: i64) -> Result<()> {
         && (Some(&there.message.id) == place.message.as_ref() || place.tried > place.saved)
     {
         gmail.delete_draft(&draft)?;
+        // Or it would be listed again until the next look at Gmail.
+        store.delete(&there.message.id)?;
     }
     let sql = "DELETE FROM drafts WHERE id = ?1 AND gone_at IS NOT NULL";
     if store.db.execute(sql, [id])? == 0 {

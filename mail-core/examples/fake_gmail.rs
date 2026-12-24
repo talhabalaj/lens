@@ -13,7 +13,8 @@
 //! elsewhere. The next mail is `reject`ed, `vanish`es, or gets `lost`; or it is sent without an
 //! answer: `unanswered`. With `phone`, the next draft goes out from a phone as soon as it is saved,
 //! and the app does not hear that it was saved. `late` is new mail for the primary tab that is labeled
-//! as an update, and that the search finds there only two seconds later.
+//! as an update, and that the search finds there only two seconds later. After `slow 4000` each answer
+//! takes that many milliseconds, until `fast`.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -339,6 +340,17 @@ fn main() {
             ("drafts", _) => {
                 println!("{}", fake.state().drafts.len());
                 println!("end");
+                continue;
+            }
+            ("slow", round_trip) => {
+                fake.state().line = Some(Line {
+                    round_trip: Duration::from_millis(round_trip.parse().unwrap_or(4000)),
+                    bytes_per_second: 1_000_000,
+                });
+                continue;
+            }
+            ("fast", _) => {
+                fake.state().line = None;
                 continue;
             }
             ("draft", text) => {

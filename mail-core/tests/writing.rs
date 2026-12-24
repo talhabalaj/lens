@@ -664,20 +664,19 @@ fn drafts_are_saved_at_gmail_once() {
     assert!(run.store.drafts().unwrap().is_empty());
     assert!(run.store.bring_back(id).unwrap());
     run.store.discard(id).unwrap();
-    let db = rusqlite::Connection::open(run.store_path()).unwrap();
+    let db = rusqlite::Connection::open(path_of("drafts")).unwrap();
     db.execute("UPDATE drafts SET gone_at = 1", []).unwrap();
     run.engine.send_mail();
     eventually("it is gone at Gmail", || fake.state().drafts.is_empty());
     eventually("and here", || !run.store.bring_back(id).unwrap());
 }
 
-impl Running {
-    fn store_path(&self) -> PathBuf {
-        let folders = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
-        let start = format!("mail-writing-{}-drafts", std::process::id());
-        let mut found = folders.filter(|it| it.file_name().to_string_lossy() == start);
-        found.next().unwrap().path().join("mail.db")
-    }
+/// The database of the test with this name.
+fn path_of(test: &str) -> PathBuf {
+    let folders = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+    let start = format!("mail-writing-{}-{test}", std::process::id());
+    let mut found = folders.filter(|it| it.file_name().to_string_lossy() == start);
+    found.next().unwrap().path().join("mail.db")
 }
 
 fn raw(text: &str) -> String {
@@ -686,6 +685,35 @@ fn raw(text: &str) -> String {
          Content-Type: text/plain; charset=utf-8\r\n\r\n{text}",
         text.len()
     )
+}
+
+#[test]
+fn a_draft_that_was_thrown_away_leaves_the_list_at_once() {
+    let (fake, mut run, _) = ready("list");
+    let mut draft = letter("One");
+    let id = run.save(&mut draft);
+    run.saved();
+    let gmail_id = run.store.drafts().unwrap()[0].listed_in.clone().unwrap();
+    let listed = |run: &Running| {
+        let listing = run.store.listing(&Place::Drafts, 10, true).unwrap();
+        let mut threads = listing.rows.into_iter().map(|it| it.1[0].thread_id.clone());
+        threads.any(|it| it == gmail_id)
+    };
+    assert!(run.engine.list(&Place::Drafts, true));
+    eventually("it is in the list", || listed(&run));
+    run.store.discard(id).unwrap();
+    assert!(!listed(&run));
+    assert!(run.store.bring_back(id).unwrap());
+    assert!(listed(&run));
+
+    // It also stays away between the moment that Gmail deleted it and the next sync.
+    run.store.discard(id).unwrap();
+    let db = rusqlite::Connection::open(path_of("list")).unwrap();
+    db.execute("UPDATE drafts SET gone_at = 1", []).unwrap();
+    run.engine.send_mail();
+    eventually("it is gone at Gmail", || fake.state().drafts.is_empty());
+    eventually("and here", || run.store.draft(id).unwrap().is_none());
+    assert!(!listed(&run));
 }
 
 #[test]

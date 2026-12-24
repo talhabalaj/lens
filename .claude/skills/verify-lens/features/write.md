@@ -8,6 +8,7 @@ Gmail. A mail goes out once, whatever happens on the way.
 - `write-send` sends a mail and says so.
 - `write-undo` takes it back into the editor.
 - `write-draft` keeps what was written when the editor is closed.
+- `write-discard` throws drafts away from the list of drafts, and brings them back.
 - `write-lost` finds out what became of a mail when the answer is lost.
 - `write-unclear` says so if nobody can know.
 - `write-phone` says so if a phone has sent it already, and does not send it again.
@@ -32,6 +33,9 @@ Preconditions: a fresh `lens start`, with the list in the window.
   **once**, `lens gmail drafts` prints `0`, and `lens shot write-sent` shows “Sent to Cy”. It is there for 8 seconds.
 - **Draft.** Write again with the subject `Kept`, then `lens do 'key escape' 'wait 700'`. `lens shot write-draft` shows “Draft saved”, and
   `lens db "SELECT subject, is_open FROM drafts"` has `Kept` with `0`.
+- **Throw away.** With that draft, `lens wait "SELECT count(*) FROM drafts WHERE saved_seq = seq" 1 20`, then `lens do 'key g' 'key d' 'wait 2500' 'key home'
+  'key delete' 'wait 600'`. `lens shot write-discard` shows “Draft thrown away” and the row is gone. `lens do 'key z' 'wait 600'`: it is
+  back in the list, and no window opens. Delete again, then `lens wait "SELECT count(*) FROM drafts" 0 25`, and `lens gmail drafts` prints one less.
 - **Lost answer.** `lens gmail unanswered` first, then write and send again. After `lens wait "SELECT count(*) FROM outbox" 0 30`, the mail
   is in `outgoing` once.
 - **Unclear.** `lens gmail vanish` first, then write and send again. `lens wait "SELECT state FROM outbox" unclear 30`. The bottom says “It may have been
@@ -44,6 +48,7 @@ Preconditions: a fresh `lens start`, with the list in the window.
 ## Gotchas
 
 - A new address needs no Enter: `Tab` goes to Cc, and again to the subject. With a known name, `Tab` takes the suggestion first.
+- “Draft 0” to “Draft 2” are in the list of drafts, but the made-up Gmail has no draft for them, so Delete says that they are on their way.
 - After a restart the 10 seconds begin again, on purpose.
 - `vanish`, `lost`, `unanswered` and `reject` and `phone` are for the next mail only. `phone` is for the next draft that is saved, which
   can be before `⌘ Enter`.

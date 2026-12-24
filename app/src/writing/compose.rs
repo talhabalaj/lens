@@ -3,6 +3,7 @@
 
 use std::{
     cell::OnceCell,
+    collections::HashSet,
     ops::Range,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -19,7 +20,7 @@ use mail_core::{
 };
 
 use crate::{
-    Mail,
+    Mail, Message,
     command::Command,
     fixtures,
     lens::{bold, news_line, with_button},
@@ -108,6 +109,13 @@ struct Suggestions {
     highlighted: usize,
 }
 
+/// Drafts that were thrown away at once.
+struct ThrownAway {
+    ids: Vec<i64>,
+    /// Their rows if that was in the list, each with its place. Otherwise it was the open one.
+    rows: Vec<(usize, Message)>,
+}
+
 /// Everything about written mail that the window knows.
 pub struct Desk {
     /// Made when it is needed first for sample mail.
@@ -121,7 +129,7 @@ pub struct Desk {
     /// Good news for the row below the list.
     pub news: Option<SharedString>,
     /// Can still be brought back.
-    discarded: Option<i64>,
+    discarded: Option<ThrownAway>,
     people: Arc<Vec<Person>>,
     /// The addresses that mail can go out from, and the one of the mailbox.
     senders: Vec<Sender>,
@@ -197,6 +205,12 @@ impl Desk {
         let is_it = |it: &&DraftNote| it.listed_in.as_deref() == Some(thread) && !it.leaving;
         let listed = self.drafts.iter().find(is_it);
         listed.or(self.draft_in(thread)).map(|draft| draft.id)
+    }
+
+    /// All drafts that a row in the list of drafts stands for.
+    fn drafts_of(&self, thread: &str) -> Vec<i64> {
+        let is_it = |it: &&DraftNote| it.listed_in.as_deref() == Some(thread) && !it.leaving;
+        self.drafts.iter().filter(is_it).map(|it| it.id).collect()
     }
 
     pub fn has_draft(&self, thread: &str) -> bool {
@@ -896,7 +910,10 @@ impl Mail {
             if let Err(error) = result {
                 return self.say(error.to_string().into(), cx);
             }
-            self.desk.discarded = Some(id);
+            self.desk.discarded = Some(ThrownAway {
+                ids: vec![id],
+                rows: vec![],
+            });
             self.desk.news = Some("Draft thrown away".into());
             self.show_slip(cx);
         }
@@ -904,16 +921,98 @@ impl Mail {
         self.desk_changed(cx);
     }
 
+    /// Throws away the drafts in these rows of the list.
+    pub fn throw_away(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
+        let (mut ids, mut wanted) = (vec![], HashSet::new());
+        for key in keys {
+            let drafts = self.desk.drafts_of(key);
+            if !drafts.is_empty() {
+                wanted.insert(key.clone());
+                ids.extend(drafts);
+            }
+        }
+        if ids.is_empty() {
+            return self.refuse("This draft is still on its way. Try again soon", cx);
+        }
+        let open = self.desk.compose.as_ref().and_then(|it| it.draft.id);
+        if open.is_some_and(|id| ids.contains(&id)) {
+            return self.refuse("This draft is open in its own window", cx);
+        }
+        let store = self.drafts_store();
+        let result = {
+            let store = store.hold();
+            ids.iter().try_for_each(|id| store.discard(*id))
+        };
+        let rows = self.list.find(&wanted);
+        self.last = None;
+        self.failure = None;
+        self.desk.news = Some(match ids.len() {
+            1 => "Draft thrown away".into(),
+            count => format!("{count} drafts thrown away").into(),
+        });
+        // Also if one of them failed, to bring back the others.
+        self.desk.discarded = Some(ThrownAway { ids, rows });
+        self.list.touch();
+        let stays = self.list.refresh(&wanted, vec![]);
+        if let Err(error) = result {
+            self.failure = Some(error.to_string().into());
+        }
+        self.show_slip(cx);
+        self.mailbox.send_mail();
+        self.desk_changed(cx);
+        self.read_again(cx);
+        if !stays {
+            self.arrive(cx);
+        }
+    }
+
+    /// Brings back what was thrown away: into the list if it was there, or open as it was.
+    fn undo_throwing(&mut self, thrown: ThrownAway, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.drafts_store();
+        let result = {
+            let store = store.hold();
+            let back = thrown.ids.iter().map(|id| store.bring_back(*id));
+            back.collect::<mail_core::Result<Vec<_>>>()
+        };
+        self.desk.news = None;
+        self.slip = None;
+        self.desk_changed(cx);
+        // The time until they are gone for good may be over.
+        self.mailbox.send_mail();
+        let all = match result {
+            Ok(found) => found.into_iter().all(|it| it),
+            Err(error) => return self.say(error.to_string().into(), cx),
+        };
+        if let ([id], []) = (&thrown.ids[..], &thrown.rows[..])
+            && all
+        {
+            return self.open_draft(*id, window, cx);
+        }
+        if self.lists_drafts() {
+            let first = thrown.rows.first().map(|(_, it)| it.key.clone());
+            if all {
+                self.list.put_back(thrown.rows);
+            }
+            if let Some(first) = first {
+                self.list.show(&first);
+            }
+            self.read_again(cx);
+            self.arrive(cx);
+        }
+        if !all {
+            self.say("Too late, it is gone".into(), cx);
+        }
+    }
+
     /// Takes back the mail that was sent last, or the draft that was thrown away.
     pub fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.drafts_store();
-        let (id, result) = if let Some(id) = self.desk.discarded.take() {
-            (id, store.hold().bring_back(id))
-        } else if let Some(mail) = self.desk.waiting() {
-            (mail.draft, store.hold().take_back(mail.draft))
-        } else {
+        if let Some(thrown) = self.desk.discarded.take() {
+            return self.undo_throwing(thrown, window, cx);
+        }
+        let Some(id) = self.desk.waiting().map(|it| it.draft) else {
             return;
         };
+        let result = self.drafts_store().hold().take_back(id);
         self.desk_changed(cx);
         match result {
             Ok(true) => self.open_draft(id, window, cx),

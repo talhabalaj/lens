@@ -11,7 +11,7 @@ use crate::{
     command::{Choice, Command, Entry, Kind},
     lens::{bold, mark_current, mark_hovered},
     links::logs_opens,
-    replies, settings,
+    loading, replies, settings,
     theme::{Layout, Look, Typeset as _, px},
     tokens::{size, text},
 };
@@ -265,7 +265,10 @@ impl Mail {
         let content = match &brief.state {
             State::Thinking(helper) => {
                 let says = format!("{} is reading the conversation…", helper.name());
-                vec![top.text_color(colors.muted).child(says).into_any_element()]
+                let line = top.flex().items_center().gap(px(10.));
+                let spinner = loading::spinner(16., colors.muted);
+                let line = line.child(spinner).child(says).text_color(colors.muted);
+                vec![line.into_any_element()]
             }
             State::Nothing(why) => {
                 let button = div()

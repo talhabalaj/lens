@@ -31,6 +31,10 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 raw-window-handle = "=0.6.2"
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationRequest", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
+[dev-dependencies]
+# Windows without a screen, and a clock that the test turns.
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [features]
 # Lets a script drive the window in debug builds, without taking focus. See `gpui_kit::driver`.
 driver = ["gpui-kit/driver"]

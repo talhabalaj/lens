@@ -367,7 +367,7 @@ impl Mail {
     fn command_entries(&self, all: bool) -> Vec<Entry> {
         let mut entries = vec![];
         let mut add = |group, name: &str, shortcut: &'static str, command: Command| {
-            let can = self.can_act() || !command.changes_mail();
+            let can = self.can_do(command) || !command.changes_mail();
             if if all { !shortcut.is_empty() } else { can } {
                 entries.push(Entry {
                     group,
@@ -417,7 +417,7 @@ impl Mail {
             for (group, name, key, act) in &answers {
                 add(group, name, key, Command::Write(*act));
             }
-            if all || !self.reading && self.can_act() {
+            if all || !self.reading && self.mailbox.can_change() {
                 let name = match is(&|it| self.list.is_selected(&it.key)) {
                     true => "Take out of the selection",
                     false => "Select",
@@ -460,7 +460,12 @@ impl Mail {
             add(this, unread, "U", Command::Unread);
             add(this, "Label", "L", Command::Label);
             if all || self.elsewhere() != Some(&Place::Trash) {
-                add(this, "Move to the trash", "Delete", Command::Trash);
+                let trash = if all {
+                    "Move to the trash"
+                } else {
+                    self.trash_name()
+                };
+                add(this, trash, "Delete", Command::Trash);
             }
             if all || self.elsewhere() != Some(&Place::Spam) {
                 add(this, "Mark as spam", "!", Command::Spam);
@@ -473,7 +478,7 @@ impl Mail {
             if all || self.last.is_some() {
                 add(this, "Undo the last change", "Z", Command::Undo);
             }
-            if all || !self.reading && self.can_act() {
+            if all || !self.reading && self.mailbox.can_change() {
                 let select = "Select";
                 add(select, "All in this list", "⌘A", Command::SelectAll);
                 let sender = "All from this sender in this list";

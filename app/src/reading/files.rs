@@ -332,9 +332,10 @@ impl Mail {
             .flex()
             .items_center()
             .gap(px(if layout == Layout::Narrow { 12. } else { 20. }))
-            .bg(colors.raised)
-            .border_b_1()
-            .border_color(colors.line)
+            .bg(self.behind_page(&colors))
+            .when(!self.shows_cards(), |this| {
+                this.border_b_1().border_color(colors.line)
+            })
             .set(text::META)
             .child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
             .children(files.map(|(ix, attached)| {

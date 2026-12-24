@@ -93,6 +93,6 @@
     "mail-core/src/mailbox/store.rs Store::older_without_body": "1908e84b4b09b3a9",
     "mail-core/src/mailbox/store.rs Store::without_body_in": "676c8421cc97acb1"
   },
-  "sync_commit": "150c7a987efc8d3cac222feb076e7cabd3074243",
+  "sync_commit": "2f31a1497918932d24f320252751bbcc36f34fa2",
   "sync_has_uncommitted_changes": true
 }

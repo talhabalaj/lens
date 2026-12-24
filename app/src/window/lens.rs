@@ -13,7 +13,7 @@ use crate::{
     command::Command,
     compose::draft_mark,
     glass::{Sheet, symbol},
-    keys,
+    keys, loading,
     mailbox::{Mailbox, Message},
     places::name_of,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
@@ -30,6 +30,8 @@ pub enum Scene {
     Message,
     /// Nothing left in this split.
     Empty,
+    /// Nothing is here yet, but Gmail was asked.
+    Getting,
     FirstSync {
         done: usize,
         total: usize,
@@ -52,6 +54,8 @@ struct Panel {
 
 /// Placeholder rows under the mail that already arrived.
 const STILL_COMING: usize = 6;
+/// More than fit in a window.
+const FULL: usize = 60;
 
 pub fn bold(content: impl Into<SharedString>) -> Div {
     div()
@@ -202,7 +206,7 @@ pub fn mark_hovered(colors: &Colors) -> Div {
 }
 
 /// The first letters of the first and the last word of a name.
-fn initials(name: &str) -> String {
+pub fn initials(name: &str) -> String {
     let letters = name.split_whitespace().filter_map(|word| {
         let mut letters = word.chars().filter(|it| it.is_alphanumeric());
         letters.next()
@@ -215,19 +219,27 @@ fn initials(name: &str) -> String {
 }
 
 /// The place of a picture. Lens asks nobody for one, because that would tell who writes here.
-fn avatar(name: &str, colors: &Colors) -> Div {
+pub fn avatar(name: &str, side: f32, colors: &Colors) -> Div {
     div()
         .flex_none()
-        .size(px(size::AVATAR))
+        .size(px(side))
         .rounded_full()
-        .bg(colors.muted.opacity(0.75))
+        .bg(colors.face)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(15.))
+        .text_size(px(side * 0.4))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(colors.ground)
+        .text_color(white())
         .child(initials(name))
+}
+
+/// What an open message lies on.
+pub fn behind(message: &Message, colors: &Colors) -> Hsla {
+    match message.is_conversation() {
+        true => colors.well,
+        false => colors.raised,
+    }
 }
 
 /// What covers an end of the list, which therefore begins or ends further in.
@@ -331,6 +343,17 @@ pub fn key_hint(key: &'static str, name: &'static str, look: Look) -> AnyElement
 }
 
 impl Mail {
+    /// The current one is a conversation, whose messages are on cards.
+    pub fn shows_cards(&self) -> bool {
+        self.current().is_some_and(Message::is_conversation)
+    }
+
+    /// What the open message lies on.
+    pub fn behind_page(&self, colors: &Colors) -> Hsla {
+        self.current()
+            .map_or(colors.raised, |message| behind(message, colors))
+    }
+
     pub fn scene(&self) -> Scene {
         if self.search.is_some() && !self.list.is_empty() {
             return Scene::Message;
@@ -339,6 +362,7 @@ impl Mail {
         }
         if self.elsewhere.is_some() {
             return match self.list.is_empty() {
+                true if self.is_getting_place() => Scene::Getting,
                 true => Scene::Empty,
                 false => Scene::Message,
             };
@@ -762,7 +786,8 @@ impl Mail {
                 .into_any_element();
         }
         // While something is selected, "Done" on one row could mean that row or all of them.
-        let hovered = self.hovered == Some(row) && self.can_act() && !selecting;
+        let hovered = self.hovered == Some(row) && self.can_do(Command::Trash) && !selecting;
+        let can_act = self.can_act();
         let action = |icon: &'static str, name: &'static str, key, command: Command| {
             div()
                 .id(name)
@@ -815,20 +840,13 @@ impl Mail {
                             linear_color_stop(behind, 1.),
                         )),
                 )
-                .child(action(
-                    self.done_icon(),
-                    self.done_name(),
-                    "E",
-                    Command::Done,
-                ))
-                .child(action(star, "Star", "S", Command::Star))
-                .child(action("tag", "Label", "L", Command::Label))
-                .child(action(
-                    "trash",
-                    "Move to the trash",
-                    "Delete",
-                    Command::Trash,
-                ))
+                .when(can_act, |this| {
+                    let (icon, name) = (self.done_icon(), self.done_name());
+                    this.child(action(icon, name, "E", Command::Done))
+                        .child(action(star, "Star", "S", Command::Star))
+                        .child(action("tag", "Label", "L", Command::Label))
+                })
+                .child(action("trash", self.trash_name(), "Delete", Command::Trash))
         });
         line.flex()
             .items_center()
@@ -866,6 +884,10 @@ impl Mail {
             return Some(header.child(content).into_any_element());
         }
         let scene = self.scene();
+        if scene == Scene::Getting {
+            // The title and the rows to come say it all.
+            return None;
+        }
         let Some(message) = self.current().filter(|_| scene == Scene::Message) else {
             let panel = self.panel(&scene, look, cx);
             let content = self.render_panel(panel, look);
@@ -885,7 +907,14 @@ impl Mail {
     ) -> AnyElement {
         let row = self.list.at();
         header_box(look)
-            .child(self.render_message_header(message, look))
+            .when(message.is_conversation(), |this| {
+                // The cards of its messages follow, so there is no line.
+                this.bg(look.colors.well).border_b_0()
+            })
+            .child(match message.is_conversation() {
+                true => self.render_conversation_header(message, look),
+                false => self.render_message_header(message, look),
+            })
             .on_scroll(cx.listener(|this, event, window, cx| this.wheel_page(event, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -935,7 +964,7 @@ impl Mail {
             .pt(px(size::TITLE_BAR_H))
             .flex()
             .flex_col()
-            .bg(colors.raised)
+            .bg(behind(message, &colors))
             .child(self.render_above_message(message, look, cx))
             .child(page.child(self.render_reader(look, cx)));
         vec![list.into_any_element(), reader.into_any_element()]
@@ -950,6 +979,45 @@ impl Mail {
         }
     }
 
+    /// What the conversation is about. Each of its messages says on its card who wrote it.
+    fn render_conversation_header(&self, message: &Message, look: Look) -> Div {
+        let colors = look.colors;
+        let count = format!("{} messages", message.parts.len());
+        let since = match self.shows_message() {
+            true => self.details.1.replacen("Since", "since", 1),
+            false => String::new(),
+        };
+        let says = match since.is_empty() {
+            true => count,
+            false => format!("{count} {since}"),
+        };
+        let meta = div().set(text::META).text_color(colors.muted);
+        div()
+            .w_full()
+            .pt(px(6.))
+            .pb(px(6.))
+            .px(px(28.))
+            .child(
+                div()
+                    .set(text::SENDER)
+                    .truncate()
+                    .child(message.subject.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .overflow_hidden()
+                    .child(meta.min_w_0().truncate().child(says))
+                    .children(muted(message, &colors))
+                    .children(message.labels.iter().map(|name| label(name, &colors)))
+                    .when(message.starred, |this| {
+                        this.child(glyph(Glyph::Star, size::ICON_SMALL, colors.accent))
+                    }),
+            )
+    }
+
     /// What the message is about, who wrote it and to whom, and what is attached.
     fn render_message_header(&self, message: &Message, look: Look) -> Div {
         let Look { colors, layout } = look;
@@ -962,25 +1030,16 @@ impl Mail {
                 .text_color(colors.muted)
                 .child(content)
         };
-        let (about, when) = match message.is_conversation() {
-            true => {
-                let count = format!("{} messages", message.parts.len());
-                let others = message.others();
-                let about = match others.is_empty() {
-                    true => count,
-                    false => format!("{others}, {count}"),
-                };
-                (about.into(), message.time.clone())
-            }
-            false if narrow => (message.address.clone(), message.time.clone()),
-            false => (message.address.clone(), message.full_time.clone()),
+        let about = message.address.clone();
+        let when = match narrow {
+            true => message.time.clone(),
+            false => message.full_time.clone(),
         };
         // Once it is open, who it went to and what is attached.
         let (recipients, files) = match self.shows_message() {
             true => self.details.clone(),
             false => Default::default(),
         };
-        let clip = !files.is_empty() && !message.is_conversation();
         let details = !recipients.is_empty()
             || !files.is_empty()
             || !message.labels.is_empty()
@@ -1000,9 +1059,7 @@ impl Mail {
                         .min_w_0()
                         .items_center()
                         .gap(px(6.))
-                        .when(clip, |this| {
-                            this.child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
-                        })
+                        .child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
                         .child(meta(files))
                 }))
                 .children(muted(message, &colors))
@@ -1045,7 +1102,7 @@ impl Mail {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(avatar(&message.sender, &colors))
+                    .child(avatar(&message.sender, size::AVATAR, &colors))
                     .child(div().flex_1().min_w_0().child(who).children(details)),
             )
     }
@@ -1189,7 +1246,7 @@ impl Mail {
                     .child(big((*title).into()))
                     .child(soft(reason.clone()).mt(px(8.)).line_clamp(2)),
             },
-            Scene::Empty | Scene::Message if self.elsewhere().is_some() => {
+            Scene::Empty | Scene::Getting | Scene::Message if self.elsewhere().is_some() => {
                 let (title, details) = self.empty_place().unwrap_or_default();
                 Panel {
                     title: self.place(),
@@ -1199,7 +1256,7 @@ impl Mail {
                         .child(soft(details.into()).mt(px(8.)).line_clamp(2)),
                 }
             }
-            Scene::Empty | Scene::Message => {
+            Scene::Empty | Scene::Getting | Scene::Message => {
                 let unread = self.unread();
                 let name = self.place();
                 let next = self
@@ -1264,6 +1321,27 @@ impl Mail {
             Scene::SignIn | Scene::WaitingForBrowser => self.render_lesson(look).into_any_element(),
             Scene::Message if self.reading => self.render_reader(look, cx),
             Scene::Empty | Scene::Stuck { .. } => div().flex_1().into_any_element(),
+            // Where the list will be when it is here.
+            Scene::Getting if self.beside.is_some() => {
+                let rows = Look {
+                    layout: Layout::Narrow,
+                    ..look
+                };
+                let list = div()
+                    .flex_none()
+                    .w(px(size::LIST_W))
+                    .h_full()
+                    .flex()
+                    .border_r_1()
+                    .border_color(look.colors.line)
+                    .child(self.render_list(&scene, rows, cx));
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .child(list)
+                    .into_any_element()
+            }
             _ => self.render_list(&scene, look, cx),
         }
     }
@@ -1276,6 +1354,7 @@ impl Mail {
     fn render_list(&self, scene: &Scene, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let missing = match scene {
             Scene::Message => 0,
+            Scene::Getting => FULL,
             _ => STILL_COMING,
         };
         let rows = self.list.len();
@@ -1296,7 +1375,7 @@ impl Mail {
                         } else if end > 0 {
                             this.render_end(look)
                         } else {
-                            placeholder_row(row, look)
+                            placeholder_row(row, look, cx)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -1400,27 +1479,30 @@ fn header_box(look: Look) -> Stateful<Div> {
         .border_color(look.colors.line)
 }
 
-/// Stands in for mail that is still on its way.
-fn placeholder_row(at: usize, look: Look) -> AnyElement {
+/// Stands in for mail that is still on its way, with everything where the row will have it.
+fn placeholder_row(at: usize, look: Look, cx: &App) -> AnyElement {
     let Look { colors, layout } = look;
-    let bar = |width: f32| {
-        div()
-            .h(px(10.))
-            .w(relative(width))
-            .rounded(px(size::RADIUS_BAR))
-            .bg(colors.line)
-    };
+    let bar = |width: f32| loading::bar(10., at, &colors, cx).w(relative(width));
+    let time = || loading::bar(8., at, &colors, cx).flex_none().w(px(30.));
     let (short, long) = [(0.64, 0.62), (0.51, 0.73), (0.72, 0.52), (0.57, 0.67)][at % 4];
     let row = div().h(layout.row_height()).w_full().flex();
     match layout {
         Layout::Narrow => row
             .flex_col()
             .justify_center()
-            .gap(px(12.))
-            .pl(px(24.))
+            .gap(px(11.))
+            .pl(px(size::SENDER_LEFT))
             .pr(layout.margin())
-            .child(bar(short / 2.))
-            .child(bar(long)),
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(bar(short * 0.7))
+                    .child(time()),
+            )
+            .child(bar(long))
+            .child(bar(long * 1.3)),
         _ => row
             .items_center()
             .pr(layout.margin())
@@ -1428,10 +1510,11 @@ fn placeholder_row(at: usize, look: Look) -> AnyElement {
                 div()
                     .flex_none()
                     .w(px(size::COLUMN_W))
-                    .pl(px(24.))
+                    .pl(px(size::SENDER_LEFT))
                     .child(bar(short)),
             )
-            .child(div().flex_1().child(bar(long))),
+            .child(div().flex_1().child(bar(long)))
+            .child(time()),
     }
     .into_any_element()
 }

@@ -10,7 +10,8 @@
   lens native 'COMMAND' … to what macOS draws, the toolbar, the search field and the settings: list, 'press Reply',
                           'choose Appearance Light', 'type SearchField room', 'press CloseButton'
   lens gmail 'LINE' …     to the made-up Gmail: '' is new mail, outgoing, changes, drafts, offline, online,
-                          lost, unanswered, vanish, reject, phone, late, 'labels ID INBOX STARRED', 'draft TEXT'
+                          lost, unanswered, vanish, reject, phone, late, 'labels ID INBOX STARRED', 'draft TEXT',
+                          'slow 4000' for that many ms before each answer, and fast
   lens db 'SELECT …'      reads the mail database, never writes
   lens wait 'SELECT …' VALUE [SECONDS]   until the first value is VALUE
   lens shot NAME [WIDTH …]               a picture of the window at each width, 1240 if none. `now` instead

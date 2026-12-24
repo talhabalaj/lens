@@ -103,10 +103,16 @@ impl Shelf {
                      AND h.label_id IN ('DRAFT', 'SPAM', 'TRASH'))"
             }
             Self::Drafts => {
+                // Those thrown away are out at once. The message here may still be the one from
+                // before the last save, so the conversation counts too if no other draft is in it.
                 "EXISTS (SELECT 1 FROM message_labels h WHERE h.message_id = m.id
                      AND h.label_id = 'DRAFT')
                  AND NOT EXISTS (SELECT 1 FROM message_labels h WHERE h.message_id = m.id
-                     AND h.label_id IN ('SPAM', 'TRASH'))"
+                     AND h.label_id IN ('SPAM', 'TRASH'))
+                 AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.gone_at IS NOT NULL
+                     AND (d.gmail_message = m.id OR d.gmail_thread = m.thread_id
+                         AND NOT EXISTS (SELECT 1 FROM drafts o
+                             WHERE o.gmail_thread = d.gmail_thread AND o.gone_at IS NULL)))"
             }
             // Gmail's trash wins over its spam.
             Self::Spam => {

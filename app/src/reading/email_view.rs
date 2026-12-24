@@ -35,7 +35,7 @@ use wry::{
     WebViewBuilder, http::Response,
 };
 
-use crate::{accent, links::Link, mailbox::Sources, tokens::Palette};
+use crate::{accent, lens::initials, links::Link, mailbox::Sources, tokens::Palette};
 
 /// For what a sender wrote. It may load nothing, so not another message either.
 const CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
@@ -201,6 +201,7 @@ fn with_links(text: &str) -> String {
 pub struct Shown {
     pub key: String,
     pub sender: String,
+    pub subject: String,
     /// The sender's address, and who it went to.
     pub about: String,
     pub files: String,
@@ -222,35 +223,40 @@ pub enum Body {
 const FOLDED: usize = 4;
 
 const CONVERSATION_STYLE: &str = "
-html{padding-bottom:72px}
+html{padding-bottom:72px;background:var(--well)}
 :root{color-scheme:light dark}
 body{margin:0;font:14px/20px -apple-system,sans-serif;color:var(--text);background:var(--well);overflow-wrap:anywhere}
-summary{list-style:none;display:flex;align-items:baseline;gap:16px;padding:10px 16px 9px 24px;border-bottom:1px solid var(--edge);cursor:default;-webkit-user-select:none}
+summary{list-style:none;display:grid;grid-template-columns:32px minmax(0,1fr) auto;column-gap:11px;align-items:baseline;padding:11px 20px;cursor:default;-webkit-user-select:none}
 summary::-webkit-details-marker{display:none}
 summary:hover{background:var(--hover)}
-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.at{box-shadow:inset 3px 0 var(--accent)}
-.who{flex:none;width:128px}
-.who,.about,.peek{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.about,.peek{flex:1;min-width:0;color:var(--muted)}
-.about,.full,[open]>summary>.peek,[open]>summary>.short{display:none}
-time{flex:none;font-size:12px;color:var(--muted)}
-[open]>summary>.about,[open]>summary>.full{display:block}
-[open]>summary{background:var(--raised);border-color:transparent;padding-top:18px;gap:10px}
-[open]>summary>.who{width:auto;max-width:50%;font-weight:600}
-[open]>summary>.about{font-size:13px}
-[open]{border-bottom:1px solid var(--edge)}
-[open]:last-child{border:0;min-height:100vh;background:var(--raised)}
-.more>summary{color:var(--accent);font-weight:600;font-size:13px}
-.more[open]{border:0}
+summary:focus-visible{outline:0}
+.part,.more:not([open]){margin:8px;background:var(--raised);border-radius:10px;overflow:hidden}
+.part:has(>.at),.more:not([open]):has(>.at){box-shadow:0 0 0 1.5px var(--accent)}
+summary{scroll-margin-top:8px}
+.face{grid-row:1/3;align-self:start;margin-top:2px;width:32px;height:32px;border-radius:50%;background:var(--face);color:#fff;font-size:13px;font-weight:600;line-height:32px;text-align:center}
+.who{font-weight:600;font-size:14px}
+.who,.about,.peek,.subject{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.about,.peek,.subject{grid-column:2/-1;font-size:13px;line-height:19px}
+.about,.peek,time{color:var(--muted)}
+.about,.subject,.full,[open]>summary>.peek,[open]>summary>.short{display:none}
+time{font-size:12px}
+[open]>summary>.about,[open]>summary>.subject,[open]>summary>.full{display:block}
+[open]>summary{padding:16px 20px 0}[open]>summary>.face{grid-row:1/4}
+[open]>summary:hover{background:none}
+[open]>summary::after{content:'';grid-column:1/-1;height:1px;margin:14px -20px 0 0;background:var(--edge)}
+.more>summary{display:block;color:var(--accent);font-weight:600;font-size:13px;text-align:center}
 .more[open]>summary{display:none}
-.files,.text,.missing{background:var(--raised);padding:0 40px 0 24px}
-.files{padding-bottom:12px;font-size:13px;color:var(--soft)}.files+.text{padding-top:0}
-.text{padding-top:10px;padding-bottom:28px;font-size:15px;line-height:24px}
+.files,.text{padding:0 20px}
+.files{padding-top:12px;font-size:13px;color:var(--soft)}
+.text{padding-top:16px;padding-bottom:12px;font-size:15px;line-height:24px}
 .text p{max-width:640px;margin:0 0 12px}.text a{color:inherit}
-.missing{padding-top:10px;padding-bottom:28px;color:var(--muted)}
+.missing{display:flex;justify-content:center;align-items:center;gap:8px;height:110px;font-size:15px;color:var(--muted)}
+.missing svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;animation:turn 1s steps(8) infinite}
+@keyframes turn{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.missing svg{animation:none}}
 iframe{display:block;width:100%;height:160px;border:0;background:#fff;color-scheme:light}
-@media(max-width:560px){.who{width:96px}[open]>summary{flex-wrap:wrap;gap:2px 10px}[open]>summary>.who{flex:1;max-width:none}[open]>summary>.about{order:3;flex-basis:100%}.files,.text,.missing{padding-right:24px}}
+.files+iframe{margin-top:12px}
+@media(max-width:560px){summary,[open]>summary{padding-left:14px;padding-right:14px}[open]>summary::after{margin-right:-14px}.files,.text{padding-left:14px;padding-right:14px}}
 ";
 
 /// Those of the window, so that a page of ours looks like a part of it.
@@ -258,13 +264,14 @@ fn page_colors() -> String {
     let colors = |palette: &Palette, muted: u32, accent: u32| {
         format!(
             "--well:#{:06x};--raised:#{:06x};--hover:#{:06x};--edge:#{:06x};--text:#{:06x};\
-             --soft:#{:06x};--muted:#{muted:06x};--accent:#{accent:06x}",
+             --soft:#{:06x};--face:#{:06x};--muted:#{muted:06x};--accent:#{accent:06x}",
             palette.well,
             palette.raised,
             palette.hover,
             palette.well_line,
             palette.text,
             palette.text_soft,
+            palette.face,
         )
     };
     // In the light theme the usual ones are too faint there.
@@ -276,12 +283,22 @@ fn page_colors() -> String {
     )
 }
 
-/// All messages of a conversation, oldest first. Folding needs no script: the page is made of
-/// `details` elements.
+/// The turning spokes of macOS, each a little fainter than the one after it.
+fn spinner() -> String {
+    let spokes = (0..8).map(|at| {
+        let (turn, strength) = (at * 45, 0.15 + f64::from(at) * 0.12);
+        format!("<path d=\"M8 1.2v3.2\" opacity={strength:.2} transform=\"rotate({turn} 8 8)\"/>")
+    });
+    let spokes = spokes.collect::<String>();
+    format!("<svg viewBox=\"0 0 16 16\" aria-hidden=true>{spokes}</svg>")
+}
+
 fn frame_source(page: &Page) -> String {
     format!("src=\"{}\"", escape(&page.url()))
 }
 
+/// All messages of a conversation, oldest first, each on a card. Folding needs no script: the page is
+/// made of `details` elements.
 pub fn conversation_page(parts: &[Shown], unfold_from: usize, images: bool) -> String {
     let unfold_from = unfold_from.min(parts.len().saturating_sub(1));
     let show = |(ix, part): (usize, &Shown)| {
@@ -294,23 +311,26 @@ pub fn conversation_page(parts: &[Shown], unfold_from: usize, images: bool) -> S
                 })
             ),
             Body::Text(text) => format!("<div class=text dir=auto>{}</div>", paragraphs(text)),
-            Body::Missing => "<div class=missing>Getting this message.</div>".into(),
+            Body::Missing => format!("<div class=missing>{}Loading…</div>", spinner()),
         };
         let files = match part.files.as_str() {
             "" => String::new(),
             files => format!("<div class=files>Attached: {}</div>", escape(files)),
         };
         format!(
-            "<details class=part{}><summary{}><span class=who>{}</span><span class=about>{}</span>\
-             <span class=peek>{}</span><time class=short>{}</time><time class=full>{}</time>\
-             </summary>{files}{body}</details>",
+            "<details class=part{}><summary{}><span class=face aria-hidden=true>{}</span>\
+             <span class=who>{}</span><time class=short>{}</time><time class=full>{}</time>\
+             <span class=subject dir=auto>{}</span><span class=about>{}</span>\
+             <span class=peek dir=auto>{}</span></summary>{files}{body}</details>",
             if ix >= unfold_from { " open" } else { "" },
             if ix == unfold_from { " class=at" } else { "" },
+            escape(&initials(&part.sender)),
             escape(&part.sender),
-            escape(&part.about),
-            escape(&part.snippet),
             escape(&part.time),
             escape(&part.full_time),
+            escape(&part.subject),
+            escape(&part.about),
+            escape(&part.snippet),
         )
     };
     let mut rows: Vec<String> = parts.iter().enumerate().map(show).collect();
@@ -336,6 +356,8 @@ const FIT: &str = "
         const page = frame.contentDocument && get(frame.contentDocument, 'documentElement');
         if (!page || !frame.clientWidth) return;
         const at = scrollY;
+        // Room for what floats over the end of a page, which here is the page around it.
+        page.style.setProperty('padding-bottom', '0', 'important');
         frame.style.height = '1px';
         frame.style.height = page.scrollHeight + 'px';
         frame.fitted = frame.clientWidth;
@@ -1003,6 +1025,7 @@ mod tests {
         let shown = |key: &str| Shown {
             key: key.into(),
             sender: String::new(),
+            subject: String::new(),
             about: String::new(),
             files: String::new(),
             snippet: String::new(),

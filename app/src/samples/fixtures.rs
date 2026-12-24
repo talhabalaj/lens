@@ -616,6 +616,7 @@ pub fn pages() -> Pages {
         let source = template(key)?;
         let shown = |key: String, sender: &str, body, snippet: &str, time: &str| Shown {
             sender: sender.into(),
+            subject: source.subject.into(),
             about: match sender {
                 YOU => format!("{ME}, to {}", source.sender),
                 _ if sender == source.sender => format!("{}, to you", source.address),

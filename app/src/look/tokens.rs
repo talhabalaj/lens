@@ -7,11 +7,13 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub ground: u32,
-    /// Behind an open message, and the bars at the top and bottom. Not in the handoff; asked for later.
+    /// Behind the cards of a conversation. Not in the handoff; asked for later.
     pub well: u32,
     /// Between things that are on it.
     pub well_line: u32,
     pub raised: u32,
+    /// Where a picture of someone would be, with white letters on it.
+    pub face: u32,
     pub hover: u32,
     pub line: u32,
     pub border: u32,
@@ -33,9 +35,10 @@ pub struct Palette {
 
 pub const LIGHT: Palette = Palette {
     ground: 0xffffff,
-    well: 0xffffff,
+    well: 0xf1f1f4,
     well_line: 0xe2e2e5,
     raised: 0xffffff,
+    face: 0x6c6c72,
     hover: 0xf0f0f2,
     line: 0xe2e2e5,
     border: 0x88888d,
@@ -57,9 +60,10 @@ pub const LIGHT: Palette = Palette {
 
 pub const DARK: Palette = Palette {
     ground: 0x1e1e20,
-    well: 0x1e1e20,
+    well: 0x161618,
     well_line: 0x39393c,
     raised: 0x1e1e20,
+    face: 0x66666c,
     hover: 0x2c2c2f,
     line: 0x39393c,
     border: 0x7e7e83,

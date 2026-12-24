@@ -45,8 +45,10 @@ impl Mail {
                 items.push(None);
             }
             items.push(item(Command::Brief, "Sum Up", "B"));
-            if !self.reading && can_act {
+            if !self.reading && self.mailbox.can_change() {
                 items.push(item(Command::Select, "Select", "X"));
+            }
+            if !self.reading && can_act {
                 let sender = "Select All from This Sender";
                 items.push(item(Command::SelectSender, sender, ""));
             }
@@ -69,12 +71,15 @@ impl Mail {
                 item(Command::Label, "Label…", "L"),
                 item(Command::Mute, mute, "M"),
                 None,
-                item(Command::Trash, "Move to the Trash", "Delete"),
+                item(Command::Trash, self.trash_name(), "Delete"),
                 item(Command::Spam, "Mark as Spam", "!"),
             ]);
             if !several {
                 items.push(item(Command::Unsubscribe, "Unsubscribe…", "⌘U"));
             }
+        } else if self.can_do(Command::Trash) {
+            items.push(None);
+            items.push(item(Command::Trash, self.trash_name(), "Delete"));
         }
         items
     }

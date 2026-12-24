@@ -28,7 +28,7 @@ use gpui_webview::WebView;
 
 // So that a file is `crate::files` everywhere, whatever folder it is in.
 use list::{mail_list, places, search, selection};
-use look::{accent, motion, theme, tokens};
+use look::{accent, loading, motion, theme, tokens};
 use macos::{bar, glass, mac, notify, panel};
 use reading::{brief, email_view, files, links, unsubscribe};
 use samples::{fixtures, selftest};
@@ -151,6 +151,8 @@ struct Mail {
     motion: Option<Motion>,
     /// How much of that motion is left in this frame, see `Motion::left`.
     travel: f32,
+    /// The message that is not here yet, and since when one looks at it.
+    waiting: Option<(SharedString, Instant)>,
     /// The keys are about the open message, and not about the list.
     reading: bool,
     /// How there is room for the message beside the list, if it goes there. See `Mail::columns`.
@@ -309,6 +311,7 @@ impl Mail {
                 hovered: None,
                 motion: None,
                 travel: 0.,
+                waiting: None,
                 first_sync: false,
                 untouched: false,
                 overlay: None,
@@ -897,6 +900,15 @@ impl Mail {
         cx.notify();
     }
 
+    /// Notes since when the text of the message in view is missing.
+    fn note_waiting(&mut self) {
+        let current = self.current().filter(|_| self.shows_message());
+        let key = current.filter(|it| !it.has_body()).map(|it| it.key.clone());
+        if self.waiting.as_ref().map(|(key, _)| key) != key.as_ref() {
+            self.waiting = key.map(|key| (key, Instant::now()));
+        }
+    }
+
     /// The page shows only with something to show and nothing else in its place.
     fn show_page(&mut self, cx: &mut Context<Self>) {
         let show = self.shows_message() && self.current().is_some_and(Message::has_body);
@@ -1002,6 +1014,9 @@ impl Mail {
     }
 
     fn run_on(&mut self, mut keys: Vec<SharedString>, command: Command, cx: &mut Context<Self>) {
+        if self.lists_drafts() && command == Command::Trash {
+            return self.throw_away(&keys, cx);
+        }
         let wanted: HashSet<_> = keys.iter().cloned().collect();
         let mut messages = vec![];
         let mut here = None;
@@ -1307,13 +1322,20 @@ impl Mail {
             bottom: news.is_some(),
         };
         let body = div().flex_1().min_h_0().w_full().flex();
-        let body = body.when(open && alone, |this| this.bg(look.colors.well));
+        let body = body.when(open && alone, |this| {
+            this.bg(self.behind_page(&look.colors))
+        });
         let body = match columns {
             Some(layout) => body.children(self.render_columns(layout, splits, look, cx)),
             None => body.child(self.render_body(look, cx)),
         };
         // Beside each other they begin at the top of the window, under the toolbar.
-        let above = div().flex_none().h(px(size::TITLE_BAR_H));
+        let above = div()
+            .flex_none()
+            .h(px(size::TITLE_BAR_H))
+            .when(open && alone, |this| {
+                this.bg(self.behind_page(&look.colors))
+            });
         div()
             .relative()
             .flex_1()
@@ -1358,6 +1380,7 @@ impl Render for Mail {
             Layout::of(width - theme::px(rail + size::LIST_W))
         });
         self.leave_old_brief(window, cx);
+        self.note_waiting();
         self.show_page(cx);
         let left = self.motion.as_ref().filter(|_| !still);
         let left = left.and_then(Motion::left);

@@ -128,21 +128,6 @@ impl Message {
         writers.map(|(part, count)| (&part.sender, count)).collect()
     }
 
-    /// "and 2 others", beside the sender.
-    pub fn others(&self) -> String {
-        let others: Vec<_> = self
-            .writers()
-            .into_iter()
-            .filter(|(name, _)| **name != self.sender)
-            .collect();
-        match others[..] {
-            [] => String::new(),
-            [(name, _)] if *name == YOU => "and you".into(),
-            [(name, _)] => format!("and {name}"),
-            _ => format!("and {} others", others.len()),
-        }
-    }
-
     /// Fills in what follows from the messages.
     pub fn with_parts(mut self, parts: Vec<Part>) -> Self {
         self.parts = parts;
@@ -1048,6 +1033,7 @@ fn shown_parts(store: &Store, parts: Vec<Summary>) -> mail_core::Result<Vec<emai
                 None => part.address,
             },
             files: describe_files(&files),
+            subject: part.subject,
             snippet: part.snippet,
             time: short_time(part.date, today(), &zone),
             full_time: full_time(part.date, today(), &zone),
@@ -1287,19 +1273,16 @@ mod tests {
             Message::default().with_parts(names.iter().enumerate().map(part).collect())
         };
         let alone = conversation(&["Kofi Mensah"], &[]);
-        assert_eq!((&*alone.people, &*alone.others()), ("Kofi Mensah", ""));
+        assert_eq!(&*alone.people, "Kofi Mensah");
         let two = conversation(&["Kofi Mensah", YOU], &[]);
-        assert_eq!((&*two.people, &*two.others()), ("Kofi, you", "and you"));
+        assert_eq!(&*two.people, "Kofi, you");
         // The answer is the user's, but the conversation is with someone.
         assert_eq!(two.sender, "Kofi Mensah");
         let more = conversation(
             &[YOU, "Kofi Mensah", "priya@x.example", "Kofi Mensah"],
             &[2],
         );
-        assert_eq!(
-            (&*more.people, &*more.others()),
-            ("You, Kofi, priya", "and 2 others")
-        );
+        assert_eq!(&*more.people, "You, Kofi, priya");
         assert_eq!(more.unfold_from(), 2);
         assert!(more.unread);
         assert_eq!(two.unfold_from(), 1);

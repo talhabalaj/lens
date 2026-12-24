@@ -19,6 +19,7 @@ use crate::{
     Mail,
     command::{self, Command},
     lens::bold,
+    loading,
     mailbox::{Kept, ListAsk, Listed, Mailbox, Message},
     search::{Finder, Spot},
     theme::{Layout, Look, Typeset as _, px},
@@ -59,6 +60,8 @@ pub const GOALS: &[(&str, &str, &str, Goal)] = &[
     ("!", "G !", "Spam", Goal::Spam),
     ("#", "G #", "Trash", Goal::Trash),
 ];
+
+const DRAFTS_ARE_WRITTEN: &str = "Enter opens a draft, and Delete throws it away";
 
 pub fn name_of(place: &Place) -> SharedString {
     match place {
@@ -138,7 +141,16 @@ impl Mail {
 
     /// Drafts are changed by writing them.
     pub fn can_act(&self) -> bool {
-        self.mailbox.can_change() && self.elsewhere() != Some(&Place::Drafts)
+        self.mailbox.can_change() && !self.lists_drafts()
+    }
+
+    /// Whether this can be done to mail here. Drafts can only be thrown away.
+    pub fn can_do(&self, command: Command) -> bool {
+        self.can_act() || self.mailbox.can_change() && command == Command::Trash
+    }
+
+    pub fn lists_drafts(&self) -> bool {
+        self.elsewhere() == Some(&Place::Drafts)
     }
 
     /// The mail of the inbox, also while the list shows something else.
@@ -248,8 +260,8 @@ impl Mail {
                 self.go_to(place, cx);
             }
             Command::Back if self.elsewhere().is_some() && !self.reading => self.go_to_inbox(cx),
-            _ if command.changes_mail() && !self.can_act() => {
-                self.refuse("Enter opens a draft, to change it or throw it away", cx);
+            _ if command.changes_mail() && !self.can_do(command) => {
+                self.refuse(DRAFTS_ARE_WRITTEN, cx);
             }
             _ => return false,
         }
@@ -584,6 +596,17 @@ impl Mail {
         })
     }
 
+    /// More of the list is on its way.
+    fn gets_more(&self) -> bool {
+        let cut = self.elsewhere.as_ref().is_some_and(|it| it.cut);
+        let coming = match self.older() {
+            None | Some(Older::None | Older::Failed(_)) => false,
+            Some(Older::Unasked) => self.lists.alone < MOST_ALONE,
+            Some(Older::Asked | Older::Here(_)) => true,
+        };
+        cut || coming
+    }
+
     /// There may be more than the list shows.
     pub fn is_partial(&self) -> bool {
         let cut = self.elsewhere.as_ref().is_some_and(|it| it.cut);
@@ -621,6 +644,11 @@ impl Mail {
             .items_center()
             .set(text::META)
             .text_color(colors.muted)
+            .gap(px(8.))
+            .children(
+                self.gets_more()
+                    .then(|| loading::spinner(13., colors.muted)),
+            )
             .child(div().truncate().child(self.end_says().unwrap_or_default()))
             .into_any_element()
     }
@@ -635,7 +663,15 @@ impl Mail {
         }
     }
 
-    /// The symbol of that.
+    /// What Delete does here.
+    pub fn trash_name(&self) -> &'static str {
+        match self.lists_drafts() {
+            true => "Throw Away the Draft",
+            false => "Move to the Trash",
+        }
+    }
+
+    /// The symbol of the first of the actions.
     pub fn done_icon(&self) -> &'static str {
         match self.elsewhere() {
             Some(Place::Spam | Place::Trash) => "tray.and.arrow.down",
@@ -652,7 +688,7 @@ impl Mail {
     ) -> Result<Option<(Act, &'static str)>, &'static str> {
         Ok(match (self.elsewhere(), command) {
             (Some(Place::Drafts), _) => {
-                return Err("Enter opens a draft, to change it or throw it away");
+                return Err(DRAFTS_ARE_WRITTEN);
             }
             (Some(Place::Spam | Place::Trash), Command::Done)
             | (Some(Place::Spam), Command::Spam) => Some((Act::PutBack, "Put back")),
@@ -674,28 +710,24 @@ impl Mail {
 
     // What it looks like
 
+    /// Whether mail of this place may be on its way, with none of it here.
+    pub fn is_getting_place(&self) -> bool {
+        !matches!(self.older(), None | Some(Older::None | Older::Failed(_)))
+    }
+
     /// What to say when a place has no mail.
     pub fn empty_place(&self) -> Option<(String, String)> {
         let name = name_of(self.elsewhere()?);
-        let reason = match self.older() {
-            Some(Older::Failed(reason)) => reason,
-            None | Some(Older::None) => {
-                return Some((
-                    format!("Nothing in {name}"),
-                    "Esc goes back to the inbox.".into(),
-                ));
-            }
-            _ => {
-                return Some((
-                    format!("Getting {name}"),
-                    "Nothing of it is on this Mac yet.".into(),
-                ));
-            }
-        };
-        Some((
-            format!("Nothing of {name} is on this Mac"),
-            format!("{reason}. Gmail may have some."),
-        ))
+        Some(match self.older() {
+            Some(Older::Failed(reason)) => (
+                format!("Nothing of {name} is on this Mac"),
+                format!("{reason}. Gmail may have some."),
+            ),
+            _ => (
+                format!("Nothing in {name}"),
+                "Esc goes back to the inbox.".into(),
+            ),
+        })
     }
 
     /// The letters after G, in place of the list.

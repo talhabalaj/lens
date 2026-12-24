@@ -63,6 +63,7 @@ pub fn palette_of(accent: Accent, dark: bool) -> Palette {
         well: surface(plain.well),
         well_line: surface(plain.well_line),
         raised: surface(plain.raised),
+        face: surface(plain.face),
         hover: surface(plain.hover),
         line: surface(plain.line),
         border: surface(plain.border),
@@ -130,6 +131,7 @@ mod tests {
                 let mut pairs = vec![
                     ("on accent", it.on_accent, it.accent),
                     ("on accent under the mouse", it.on_accent, it.accent_hover),
+                    ("the letters of a name", 0x00ff_ffff, it.face),
                 ];
                 for ground in [it.ground, it.well, it.raised, it.hover] {
                     pairs.extend([

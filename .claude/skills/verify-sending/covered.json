@@ -1,5 +1,5 @@
 {
-  "sync_commit": "150c7a987efc8d3cac222feb076e7cabd3074243",
+  "sync_commit": "2f31a1497918932d24f320252751bbcc36f34fa2",
   "sync_has_uncommitted_changes": true,
   "functions": {
     "mail-core/src/writing/outbox.rs": {
@@ -113,8 +113,8 @@
     "app/src/writing/compose.rs Mail::save_written": "7f29333b45ba4111",
     "app/src/writing/compose.rs Mail::close_compose": "37994065bf47d209",
     "app/src/writing/compose.rs Mail::send_written": "ad1653f6aba478fa",
-    "app/src/writing/compose.rs Mail::take_back": "eb28360773458688",
-    "app/src/writing/compose.rs Mail::discard": "e216f289f5bd7dcf",
+    "app/src/writing/compose.rs Mail::take_back": "7c072167a709ac93",
+    "app/src/writing/compose.rs Mail::discard": "f8f142cc15cd6001",
     "app/src/writing/letter.rs open": "8c1b9e7c6c66709d"
   }
 }

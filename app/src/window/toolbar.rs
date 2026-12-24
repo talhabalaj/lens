@@ -149,7 +149,7 @@ impl Mail {
             Tool::ReplyAll => ("arrowshape.turn.up.left.2", "Reply to All", "A"),
             Tool::Forward => ("arrowshape.turn.up.right", "Forward", "F"),
             Tool::Done => (self.done_icon(), self.done_name(), "E"),
-            Tool::Trash => ("trash", "Move to the Trash", "Delete"),
+            Tool::Trash => ("trash", self.trash_name(), "Delete"),
             Tool::Spam => ("xmark.bin", "Mark as Spam", "!"),
             Tool::Label => ("tag", "Label", "L"),
             Tool::Star if starred => ("star.fill", "Remove the Star", "S"),
@@ -162,7 +162,8 @@ impl Mail {
         let command = command_of(tool);
         let is_free = command.is_none_or(|it| !it.is_about_mail());
         // Not while words are typed: it would be about something else than what one looks at.
-        let has_mail = self.can_act() && self.current().is_some();
+        let can = command.is_some_and(|it| self.can_do(it));
+        let has_mail = can && self.current().is_some();
         let has_mail = has_mail && self.overlay.is_none();
         Button {
             tool,
