@@ -191,7 +191,7 @@ SearchIsRead ==
 SearchIsShown ==
     /\ found \in Found
     /\ found' = "off"
-    /\ \/ /\ ~looked /\ row' = found  \* `MailList::start`, and nothing loads the page
+    /\ \/ /\ ~looked /\ row' = found  \* `MailList::start`, then `load_current` if it shows
           /\ beside' \in {FALSE, found # "none"}
           /\ IF beside' /\ ~Is("results_no_page")
              THEN loaded' = found /\ page' = OnDisk /\ timer' = TRUE

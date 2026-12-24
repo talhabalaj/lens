@@ -392,6 +392,11 @@ impl Mail {
                     if first {
                         mail.scroller.scroll_to_item_strict(0, ScrollStrategy::Top);
                     }
+                    if mail.shows_message() {
+                        // The first result is beside the list now.
+                        mail.load_current(cx);
+                        mail.want_bodies_soon(cx);
+                    }
                 }
                 let search = mail.search.as_mut().expect("it was just there");
                 if std::mem::take(&mut search.open_first) && !mail.list.is_empty() {

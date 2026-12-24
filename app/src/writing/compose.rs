@@ -578,8 +578,12 @@ impl Mail {
     }
 
     fn open_draft(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_writing() {
+            // The other one stays the open one.
+            return self.show_letter(cx);
+        }
         let store = self.drafts_store();
-        let found = store.hold().draft(id);
+        let found = store.hold().open_draft(id);
         match found {
             Ok(Some(draft)) => self.begin(draft, vec![], window, cx),
             Ok(None) => self.desk_changed(cx),

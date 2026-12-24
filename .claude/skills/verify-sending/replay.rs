@@ -107,37 +107,3 @@ fn assumption_late() {
         copies(&fake, "Taken back") == 1
     });
 }
-
-/// A bug, see “Found, not repaired” in SKILL.md. The calls to the store are those of the window, in its
-/// order: `Mail::open_draft`, then `Mail::fill` once macOS has made the window, then `Mail::send_written`.
-#[test]
-fn bug_opened_late() {
-    let (fake, database) = mailbox("opened-late");
-    let mut run = start(&fake, &database);
-    until("the first sync", || run.store.account().unwrap().is_some());
-    let mut draft = letter("As it was here");
-    run.store.save_draft(&mut draft).unwrap();
-    run.engine.send_mail();
-    until("it is at Gmail", || !run.store.has_unsaved_drafts().unwrap());
-    let id = draft.id.unwrap();
-
-    let shown = run.store.draft(id).unwrap().unwrap();
-    let theirs = "To: cy@x.example\r\nSubject: Hello\r\nMessage-ID: <phone@gmail.example>\r\n\
-        Content-Type: text/plain; charset=utf-8\r\n\r\nWritten on the phone";
-    let place = fake.state().drafts[0].0.clone();
-    fake.state().put_draft(Some(&place), None, theirs);
-    run.engine.sync();
-    until("the draft is replaced", || {
-        let now = run.store.draft(id).unwrap();
-        now.is_some_and(|it| it.body.contains("Written on the phone"))
-    });
-    run.store.set_open_draft(Some(id)).unwrap();
-
-    assert_eq!(shown.body, "As it was here");
-    run.store.send_draft(id, Duration::ZERO).unwrap();
-    run.engine.send_mail();
-    until("the other words go out", || {
-        copies(&fake, "Written on the phone") == 1
-    });
-    assert_eq!(copies(&fake, "As it was here"), 0);
-}

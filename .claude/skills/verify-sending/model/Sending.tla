@@ -80,8 +80,8 @@ Told == may' = [may EXCEPT ![row.seq] = copies[row.seq] + 1]
 ----------------------------------------------------------------------------
 \* The user, on the main thread
 
-\* Mail::open_draft reads the draft with Store::draft. Mail::begin then has macOS make a window, in a
-\* later turn, and only Mail::fill calls Store::set_open_draft.
+\* Mail::open_draft calls Store::open_draft, which marks the draft as open and then reads it. The window
+\* comes in a later turn. With OpensLate only that marked it, as the code did once.
 UserOpens ==
     /\ ui = "idle" /\ ed = Closed /\ row.here /\ out.state = "none"
     /\ ed' = [st |-> IF OpensLate THEN "opening" ELSE "open", text |-> row.seq]

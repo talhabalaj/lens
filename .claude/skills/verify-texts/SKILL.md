@@ -35,8 +35,7 @@ About a minute and a half. Needs Java 11 or later (`brew install openjdk`) and P
 
 It says first whether the covered functions are still the ones the model describes, and then runs a table:
 
-- `code-as-it-is`: the model of the code. `PageIsOfThisMail` fails because of the bug under “Found, not repaired”.
-- `results-load-their-page`, also with more changes: the same without that bug. It has to hold. This line shows a new bug.
+- `code-as-it-is`, also with more changes: the model of the code. It has to hold.
 - `as-it-was`, `after-the-first-repair`, `broken-…`: mistakes that Lens had. They have to fail, which shows that
   each rule can.
 
@@ -89,15 +88,6 @@ A failure is either a bug in the code or a mistake in the model. To tell which:
    function. Never make a rule weaker, and never add a condition that the code does not have.
 3. If every step is possible, it is a bug. Show it with a test where you can, and tell the user the path.
 
-## Found, not repaired
-
-Since the message shows beside the list (b1a8626, December 2026), the first result of a search does so too, while the user
-still types. `Mail::look_here` puts the results into the list with `MailList::start`, and nothing calls `load_current`. So
-the name, subject and buttons are of the first result, and the text and the files are of the mail that was open before. It stays so
-until the user goes to a result or a sync changes something. To see it: `verify-lens`, `search-here`.
-
-To repair it, load the page there. Then remove `results_no_page` from `code-as-it-is`, and keep it as a `broken-…` line.
-
 ## Found and repaired
 
 In December 2026 a mail stayed on “Getting the rest of this message” while its text was on the disk. The first
@@ -109,6 +99,7 @@ repair was only the first line here. This model found the others.
 | `broken-silent` | Whoever then asked for the text got no answer, because it was on the disk already. After a search this was the only way to hear of it. | `fetch_wanted` tells of it |
 | `broken-asks-once` | Coming back to a mail whose page was still loaded asked for nothing. | `arrive` always asks |
 | `broken-notice` | Not a mistake that Lens had: a click on a notification without loading the page. | `open_by_key` calls `arrive` |
+| `broken-results` | In three columns the first result showed beside the list while the user typed, above the page of the mail that was open before. | `look_here` loads the page |
 | `broken-page` | The list heard of the text from the disk before the event came. The event was then no news, and the page stayed empty. | `load_current` compares `loaded_texts` |
 
 ## What this does not say

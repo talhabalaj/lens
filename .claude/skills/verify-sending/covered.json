@@ -1,6 +1,6 @@
 {
-  "sync_commit": "2892dfc39e5a20afe3286355036b81b30a4b24e6",
-  "sync_has_uncommitted_changes": false,
+  "sync_commit": "150c7a987efc8d3cac222feb076e7cabd3074243",
+  "sync_has_uncommitted_changes": true,
   "functions": {
     "mail-core/src/writing/outbox.rs": {
       "Store::send_draft": "UserSends",
@@ -41,7 +41,8 @@
       "pull": "PullReads, PullAsks, PullDeletes, and PullImports with `import`",
       "set_refused": "UploadLooks, when it is found while saving",
       "import": "PullImports",
-      "Store::set_open_draft": "WindowIsThere, UserCloses"
+      "Store::set_open_draft": "UserOpens, UserCloses",
+      "Store::open_draft": "UserOpens"
     },
     "mail-core/src/writing/sent.rs": {
       "find": "UploadLooks, LooksAndFinds"
@@ -53,7 +54,7 @@
     "app/src/writing/compose.rs": {
       "Mail::open_draft": "UserOpens",
       "Mail::begin": "UserOpens: the window comes in a later turn",
-      "Mail::fill": "WindowIsThere",
+      "Mail::fill": "UserOpens: the window is there",
       "Mail::save_written": "UserEdits, and the part of UserSends that saves nothing if nothing was typed",
       "Mail::close_compose": "UserCloses",
       "Mail::send_written": "UserSends",
@@ -102,10 +103,11 @@
     "mail-core/src/writing/drafts.rs set_refused": "dcf070e05bca3801",
     "mail-core/src/writing/drafts.rs import": "ce61a6a8cd363fec",
     "mail-core/src/writing/drafts.rs Store::set_open_draft": "515473cfe1c1bf9c",
+    "mail-core/src/writing/drafts.rs Store::open_draft": "66ba1d3b73f18b7e",
     "mail-core/src/writing/sent.rs find": "a1a9c56fb265c836",
     "mail-core/src/google/gmail.rs Gmail::send_draft": "13f9186cb74a495d",
     "mail-core/src/google/gmail.rs Gmail::once": "7c4a5ec9f246d60b",
-    "app/src/writing/compose.rs Mail::open_draft": "909a007a47940aeb",
+    "app/src/writing/compose.rs Mail::open_draft": "0d6c8d53a8416f61",
     "app/src/writing/compose.rs Mail::begin": "19c53df80bbd07f6",
     "app/src/writing/compose.rs Mail::fill": "aec38f727b244787",
     "app/src/writing/compose.rs Mail::save_written": "7f29333b45ba4111",

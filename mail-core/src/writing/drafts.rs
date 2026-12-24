@@ -377,6 +377,13 @@ impl Store {
         Ok(())
     }
 
+    /// Reads a draft for the editor. It counts as open from before that, or what a phone wrote could take
+    /// the place of the text that the editor is about to show.
+    pub fn open_draft(&self, id: i64) -> Result<Option<Draft>> {
+        self.set_open_draft(Some(id))?;
+        self.draft(id)
+    }
+
     /// Throws a draft away, for good after a while.
     pub fn discard(&self, id: i64) -> Result<()> {
         self.db.execute(

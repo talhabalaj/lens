@@ -30,9 +30,7 @@ shares with `verify-texts` is in `../model_check.py`.
 
 It says first whether the covered functions are still the ones the model describes, and then runs a table:
 
-- `code-as-it-is`: the model of the code. `OnlyAsAsked` fails because of the bug under “Found, not repaired”.
-- `opened-in-one-step`, also with more drafts and requests: the same without that bug. It has to hold. This is the line
-  that shows a new bug.
+- `code-as-it-is`, also with more drafts and requests: the model of the code. It has to hold.
 - `phone-edits-while-sending`: without another thing that is assumed, see below. It fails.
 - `broken-…`: a mistake put in on purpose, such as a claim that is not on disk before the request. Each rule
   fails in at least one of them, so each rule can fail.
@@ -96,21 +94,9 @@ A failure is either a bug in the code or a mistake in the model. To tell which:
 It copies `replay.rs` to `mail-core/tests` while it runs. A test that passes means that the path
 happens in the real code.
 
-## Found, not repaired
-
-`bug_opened_late` in `replay.rs` walks it with the real store and engine. Since 2892dfc, December 2026:
-
-1. The user opens a draft, and `Mail::open_draft` reads it.
-2. The window for it is made in a later turn. Only then does `Mail::fill` say with `set_open_draft` that it is open.
-3. In between, `drafts::pull` finds that a phone has edited this draft, and `import` puts the new words into the same row.
-4. The window shows the old words. The user sends without typing, so `save_written` saves nothing, and `send_draft` sends the row.
-
-A mail goes out with words that the user did not see. Before that commit both were in one turn. To repair it, say that the
-draft is open before it is read. Then remove `OpensLate` from the model, and make a normal test of the one in `replay.rs`.
-
 ## Found and repaired
 
-The first run of this model found four bugs, repaired in December 2026. Each is now a `broken-…` line, and a
+This model found these bugs, repaired in December 2026. Each is now a `broken-…` line, and a
 test in `mail-core/tests/writing.rs` that wants the right result.
 
 | Line | What was wrong | Test |
@@ -120,6 +106,7 @@ test in `mail-core/tests/writing.rs` that wants the right result.
 | `broken-quiet` | The first repair of `broken-look`: found while saving an open draft, it was only noted in the draft, and Send sent it again. The model took the note for telling the user; driving the real app showed it. | `an_open_draft_that_a_phone_has_sent_says_so_when_it_is_sent` |
 | `broken-settle` | “It was not sent” was two writes, and a crash between them lost the text. | `a_mail_that_was_not_sent_is_a_draft_again_or_still_unclear` |
 | `broken-look-for` | A late answer about an old try was used for new words: “Sent” was said, and the new words were lost. | `new_words_are_not_taken_for_a_mail_that_went_out_before` |
+| `broken-opening` | A draft was read, and only marked as open once its window was there. What a phone wrote in between went out, although the window showed the old words. | `what_a_phone_writes_does_not_get_under_a_draft_that_is_just_opening` |
 
 ## What this does not say
 

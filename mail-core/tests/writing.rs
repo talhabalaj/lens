@@ -469,6 +469,28 @@ fn an_open_draft_that_a_phone_has_sent_says_so_when_it_is_sent() {
 }
 
 #[test]
+fn what_a_phone_writes_does_not_get_under_a_draft_that_is_just_opening() {
+    let (fake, mut run, _) = ready("phone-edits");
+    let mut draft = letter("As it was here");
+    let id = run.save(&mut draft);
+    run.saved();
+    // Like the window, which needs a moment until it is there.
+    let shown = run.store.open_draft(id).unwrap().unwrap();
+    let place = fake.state().drafts[0].0.clone();
+    let theirs = raw("Written on the phone");
+    fake.state().put_draft(Some(&place), None, &theirs);
+    run.sync();
+    a_while();
+    // The user sends without typing, so nothing is saved before.
+    run.store.send_draft(id, Duration::ZERO).unwrap();
+    run.engine.send_mail();
+    run.sent();
+    let sent = outgoing(&fake);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(&shown.body), "{sent:?}");
+}
+
+#[test]
 fn new_words_go_out_although_a_phone_has_sent_the_old_ones() {
     let (fake, mut run, _) = ready("phone-new");
     fake.state().phone_sends = Some(false);

@@ -28,11 +28,8 @@ def setup(changes, events, broken, fail):
 
 # name: how many changes and waiting events, the mistakes, rules that must fail. The rest must hold.
 TABLE = {
-    # One rule fails because of a bug that is not repaired yet, see "Found, not repaired" in SKILL.md
-    "code-as-it-is": setup(1, 2, ["results_no_page"], ["PageIsOfThisMail"]),
-    # The same code without that bug. All lines below are without it too, so that it hides nothing
-    "results-load-their-page": setup(1, 2, [], []),
-    "results-load-their-page-larger": setup(2, 3, [], []),
+    "code-as-it-is": setup(1, 2, [], []),
+    "code-as-it-is-larger": setup(2, 3, [], []),
     # Mistakes that Lens really had until December 2026, all together and one at a time
     "as-it-was": setup(1, 2, ["list_forgets", "silent_if_here", "asks_once", "page_stays"], RULES[1:4]),
     "after-the-first-repair": setup(1, 2, ["silent_if_here", "asks_once", "page_stays"], RULES[1:4]),
@@ -40,6 +37,7 @@ TABLE = {
     "broken-silent": setup(1, 2, ["silent_if_here"], ["TextIsNoticed"]),
     "broken-asks-once": setup(1, 2, ["asks_once"], ["TextIsNoticed", "TextIsAskedFor"]),
     "broken-notice": setup(1, 2, ["notice_no_page"], ["PageHasText"]),
+    "broken-results": setup(1, 2, ["results_no_page"], ["PageIsOfThisMail"]),
     "broken-page": setup(1, 2, ["page_stays"], ["PageHasText"]),
 }
 
