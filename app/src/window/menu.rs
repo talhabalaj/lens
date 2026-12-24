@@ -7,8 +7,8 @@ use gpui_kit::*;
 use crate::{
     AlwaysImages, Back, Done, Forward, Hide, Label, LetterLinks, Mute, NewMail, NextSplit, Open,
     PreviousSplit, Quit, Reply, ReplyAll, Search, SelectNext, SelectPrevious, ShowCommands,
-    ShowFiles, ShowImages, ShowKeys, ShowSettings, Spam, Star, SumUp, Sync, Trash, Undo, Unread,
-    Unsubscribe, log, mac,
+    ShowFiles, ShowImages, ShowKeys, ShowSettings, ShowSidebar, Spam, Star, SumUp, Sync, Trash,
+    Undo, Unread, Unsubscribe, log, mac, panel,
 };
 
 actions!(
@@ -36,7 +36,11 @@ pub fn start(cx: &mut App) {
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &Minimize, cx| in_window(cx, |window| window.minimize_window()));
+    cx.on_action(|_: &Minimize, cx| {
+        if !panel::minimize_current() {
+            in_window(cx, |window| window.minimize_window());
+        }
+    });
     cx.on_action(|_: &Zoom, cx| in_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &FullScreen, cx| in_window(cx, |window| window.toggle_fullscreen()));
     cx.on_action(|_: &Website, cx| open_page(WEBSITE, cx));
@@ -125,6 +129,8 @@ fn menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("All Commands", ShowCommands),
+            line(),
+            MenuItem::action("Show or Hide the Sidebar", ShowSidebar),
             line(),
             MenuItem::action("Next Split", NextSplit),
             MenuItem::action("Previous Split", PreviousSplit),

@@ -39,7 +39,14 @@ impl Mail {
                 .when(!self.files.list().is_empty(), |this| {
                     this.child(self.render_files_bar(look, cx))
                 })
-                .child(div().flex_1().min_h_0().child(self.webview.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.webview.clone())
+                        .children(self.render_says(look)),
+                )
                 .children(self.render_draft_bar(look, cx))
         } else {
             sheet
@@ -105,12 +112,32 @@ impl Mail {
             )
     }
 
-    /// What the bottom row says while something is going on: where the link under the mouse leads,
-    /// what the letters wait for, or what became of a file. It is outside the page, so that no
-    /// message can write there.
-    pub fn render_says(&self, look: Look) -> Option<Div> {
+    /// A line in the corner of the page, as in Safari, while something is going on: where the link under the mouse leads,
+    /// what the letters wait for, or what became of a file. It is drawn above
+    /// the page, so that no message can write there.
+    fn render_says(&self, look: Look) -> Option<Deferred> {
+        let says = self.says(look)?;
         let colors = look.colors;
-        let row = div().flex_1().min_w_0().flex().gap(px(16.)).set(text::META);
+        Some(deferred(
+            div()
+                .absolute()
+                .bottom(px(8.))
+                .left(px(8.))
+                .max_w(relative(0.94))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .bg(colors.ground)
+                .border_1()
+                .border_color(colors.line)
+                .shadow_md()
+                .child(says),
+        ))
+    }
+
+    fn says(&self, look: Look) -> Option<Div> {
+        let colors = look.colors;
+        let row = div().min_w_0().flex().gap(px(16.)).set(text::META);
         if let Some(says) = self.letters_say() {
             return Some(row.child(says));
         }

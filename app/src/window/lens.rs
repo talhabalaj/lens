@@ -11,12 +11,11 @@ use mail_core::Status;
 use crate::{
     Change, Mail,
     command::Command,
-    compose::{self, draft_mark},
+    compose::draft_mark,
     glass::symbol,
     keys,
     mailbox::{Mailbox, Message},
     places::name_of,
-    settings,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
     toolbar::tip,
@@ -180,7 +179,7 @@ fn sender(message: &Message, colors: &Colors) -> Div {
 }
 
 /// Lies under a row and is a little smaller than it, as Apple's apps mark rows.
-fn under(color: Hsla) -> Div {
+pub fn under(color: Hsla) -> Div {
     div()
         .absolute()
         .top_0()
@@ -231,8 +230,17 @@ fn avatar(name: &str, colors: &Colors) -> Div {
         .child(initials(name))
 }
 
+/// Does what this key does at the moment.
+pub fn press_key(key: &'static str, window: &Window, cx: &mut App) {
+    if let Ok(press) = Keystroke::parse(key) {
+        window.defer(cx, move |window, cx| {
+            window.dispatch_keystroke(press, cx);
+        });
+    }
+}
+
 /// A click that presses a key.
-pub fn press(key: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+fn press(key: &str) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let press = keys::pressed(key);
     move |_, window, cx| {
         if let Some(press) = press.clone() {
@@ -285,6 +293,16 @@ fn hint_box(
         .active(move |style| style.bg(colors.text.opacity(0.2)))
         // A field would lose the keyboard.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+/// A hint that presses its key, whatever that means at the moment.
+pub fn key_hint(key: &'static str, name: &'static str, look: Look) -> AnyElement {
+    // Two keys at once are nothing to click on, so they must not look like it.
+    if keys::pressed(key).is_none() {
+        return key_and_name(key, name, look).px(px(4.)).into_any_element();
+    }
+    let hint = hint_box(key, key, name, look);
+    hint.on_click(press(key)).into_any_element()
 }
 
 impl Mail {
@@ -340,13 +358,14 @@ impl Mail {
     pub fn columns(&self) -> bool {
         self.beside.is_some()
             && !self.first_sync
-            && !self.types_search()
+            // Before anything is typed there are only examples of what can be.
+            && !self.shows_examples()
             && self.scene() == Scene::Message
     }
 
     /// The same, and nothing covers them.
     pub fn shows_columns(&self) -> bool {
-        self.columns() && self.overlay.is_none() && !self.is_writing() && !self.shows_goals()
+        self.columns()
     }
 
     /// The current message can be seen, in the place of the list or beside it.
@@ -375,103 +394,6 @@ impl Mail {
     pub fn next_splits(&self) -> impl Iterator<Item = usize> {
         let (split, count) = (self.list.split(), self.mailbox.splits().len());
         (1..count).map(move |by| (split + by) % count)
-    }
-
-    /// What the keys do on this screen. Only what works.
-    fn hints(&self, cx: &App) -> Vec<Hint> {
-        if self.shows_goals() {
-            return vec![("Esc", "Cancel", Command::Back)];
-        }
-        if self.types_search() {
-            return self.search_hints(cx);
-        }
-        let scene = self.scene();
-        let mut hints: Vec<Hint> = vec![];
-        match scene {
-            Scene::SignIn | Scene::WaitingForBrowser | Scene::Stuck { .. } => return hints,
-            Scene::FirstSync { .. } if self.list.has_nothing() => return hints,
-            Scene::FirstSync { .. } => {
-                hints.push(("Enter", "Start", Command::Open));
-                hints.push(("⌘K", "Commands", Command::More));
-                return hints;
-            }
-            Scene::Empty => {
-                if self.search.is_some() {
-                    hints.push(("Esc", "Inbox", Command::Back));
-                    hints.push(("/", "Search", Command::Search));
-                    return hints;
-                }
-                if self.elsewhere.is_some() {
-                    hints.push(("Esc", "Inbox", Command::Back));
-                    hints.push(("G", "Go to", Command::Go));
-                } else {
-                    hints.push(("Tab", "Next split", Command::NextSplit));
-                }
-                if self.last.is_some() {
-                    hints.push(("Z", "Undo", Command::Undo));
-                }
-                if self.mailbox.status().is_some() && !self.mailbox.signed_out() {
-                    hints.push(("⌘R", "Refresh", Command::Sync));
-                }
-                return hints;
-            }
-            Scene::Message => {}
-        }
-        let selecting = self.acts_on_selection();
-        let columns = self.columns();
-        hints.push(if self.reading {
-            let name = if columns { "List" } else { "Back" };
-            ("Esc", name, Command::Back)
-        } else if selecting {
-            ("Esc", "Clear", Command::Back)
-        } else {
-            let name = if columns { "Message" } else { "Open" };
-            ("Enter", name, Command::Open)
-        });
-        if self.is_away() && !self.reading && !selecting {
-            hints.push(("Esc", "Inbox", Command::Back));
-        }
-        let current = self.current();
-        let has_draft = current.is_some_and(|it| self.desk.has_draft(&it.key));
-        if (self.reading || columns && !selecting || has_draft) && self.can_act() {
-            let name = if has_draft { "Draft" } else { "Reply" };
-            hints.push(("R", name, Command::Write(compose::Act::Reply)));
-        }
-        let conversation = self.reading && self.in_conversation();
-        if self.can_act() {
-            hints.extend([
-                ("E", self.done_name(), Command::Done),
-                ("S", "Star", Command::Star),
-                ("L", "Label", Command::Label),
-            ]);
-            if !self.reading {
-                let unread = match selecting {
-                    true => self.selected_rows().any(|it| it.unread),
-                    false => self.current().is_some_and(|it| it.unread),
-                };
-                let name = if unread { "Read" } else { "Unread" };
-                hints.push(("U", name, Command::Unread));
-            }
-            // Over a list to choose from, the key means something else.
-            if selecting && self.overlay.is_none() {
-                hints.push(("⌘A", "All", Command::SelectAll));
-            }
-        }
-        if !selecting && settings::get(cx).suggest.helper().is_some() {
-            hints.push(("B", "Sum up", Command::Brief));
-        }
-        if conversation {
-            hints.push(("Enter", "Fold", Command::TogglePart));
-            hints.push(("O", "All", Command::Unfold));
-        }
-        if self.reading || !self.can_act() {
-            hints.push(("K", "Previous", Command::Previous));
-            hints.push(("J", "Next", Command::Next));
-        }
-        if !self.reading && self.mailbox.signed_out() {
-            hints.push(("⌘I", "Sign in", Command::SignIn));
-        }
-        hints
     }
 
     /// A key and its name on one line.
@@ -656,7 +578,7 @@ impl Mail {
                     .text_color(colors.positive)
                     .child(glyph(Glyph::Check, size::ICON, colors.positive))
                     .child(bold(news.clone()).flex_1().min_w_0().truncate())
-                    .when(self.can_take_back() && !self.is_writing(), |this| {
+                    .when(self.can_take_back(), |this| {
                         this.child(self.render_hint("undo-writing", undo, look, cx))
                     }),
             );
@@ -944,18 +866,15 @@ impl Mail {
 
     // Above the list or the message
 
-    /// The fields of what is written or searched for, the open message, or why there is no mail.
+    /// The field of what is searched for, the open message, or why there is no mail.
     /// The list itself needs nothing above it.
     pub fn render_header(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let header = header_box(look);
-        if let Some(content) = self.render_writing_line(look, cx) {
-            return Some(header.child(content).into_any_element());
-        }
-        if self.shows_settings() || self.shows_goals() {
-            return None;
-        }
-        let typed = self.render_command_line(look, cx);
-        let typed = typed.or_else(|| self.render_search_line(look));
+        let typed = {
+            // Beside a message it is above the list only.
+            let line = self.render_search_line(look, cx);
+            line.filter(|_| !(self.beside.is_some() && self.shows_columns()))
+        };
         if let Some(content) = typed.or_else(|| self.render_unsubscribe_line(look, cx)) {
             return Some(header.child(content).into_any_element());
         }
@@ -965,7 +884,7 @@ impl Mail {
             let content = self.render_panel(panel, look);
             return Some(header.child(content).into_any_element());
         };
-        if (!self.reading || self.columns()) && self.overlay.is_none() {
+        if !self.reading || self.columns() {
             return None;
         }
         Some(self.render_above_message(message, look, cx))
@@ -992,6 +911,7 @@ impl Mail {
     pub fn render_columns(
         &self,
         layout: Layout,
+        splits: bool,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1007,19 +927,28 @@ impl Mail {
             .flex_none()
             .w(px(size::LIST_W))
             .h_full()
+            .pt(px(size::TITLE_BAR_H))
             .flex()
+            .flex_col()
             .border_r_1()
             .border_color(colors.line)
-            .child(self.render_list(&Scene::Message, rows, cx));
+            .children(splits.then(|| self.render_split_tabs(rows, cx)))
+            .children(self.render_search_line(rows, cx))
+            .child(div().flex_1().min_h_0().flex().child(self.render_list(
+                &Scene::Message,
+                rows,
+                cx,
+            )));
         let look = Look { layout, ..look };
         let page = div().flex_1().min_h_0().w_full().flex();
         let reader = div()
             .flex_1()
             .min_w_0()
             .h_full()
+            .pt(px(size::TITLE_BAR_H))
             .flex()
             .flex_col()
-            .bg(colors.well)
+            .bg(colors.raised)
             .child(self.render_above_message(message, look, cx))
             .child(page.child(self.render_reader(look, cx)));
         vec![list.into_any_element(), reader.into_any_element()]
@@ -1258,7 +1187,12 @@ impl Mail {
                                 "You can start now. Older mail keeps arriving behind you.".into()
                             })
                             .mt(px(12.)),
-                        ),
+                        )
+                        .when(!self.list.has_nothing(), |this| {
+                            let start = ("Enter", "Start", Command::Open);
+                            let start = self.render_hint("start", start, look, cx);
+                            this.child(div().flex().mt(px(12.)).child(start))
+                        }),
                 }
             }
             Scene::Stuck { title, reason } => Panel {
@@ -1335,15 +1269,6 @@ impl Mail {
     // The list, or what takes its place
 
     pub fn render_body(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(editor) = self.render_writing(look, cx) {
-            return editor;
-        }
-        if let Some(goals) = self.render_goals(look, cx) {
-            return goals;
-        }
-        if let Some(results) = self.render_results(look, cx) {
-            return results;
-        }
         if let Some(results) = self.render_search_results(look, cx) {
             return results;
         }
@@ -1453,97 +1378,6 @@ impl Mail {
                         }
                     })),
             )
-    }
-
-    /// The bottom row: the keys that work here at its right end, and at the left where a link leads
-    /// or what became of a file.
-    pub fn render_foot(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let look = look.on_well();
-        let Look { colors, layout } = look;
-        let narrow = layout == Layout::Narrow;
-        // The editor has buttons, and needs the room more.
-        if self.is_writing() && narrow {
-            return None;
-        }
-        let foot = div()
-            .flex_none()
-            .h(px(size::KEY_BAR_H))
-            .overflow_hidden()
-            .bg(colors.well)
-            .border_t_1()
-            .border_color(colors.line)
-            .flex()
-            .items_center()
-            .gap(px(24.))
-            .pl(px(match layout {
-                Layout::Wide => 20.,
-                Layout::Medium => 24.,
-                Layout::Narrow => 16.,
-            }))
-            .pr(layout.margin());
-        let is_open = self.shows_message() && self.overlay.is_none() && !self.is_writing();
-        let says = self.render_says(look).filter(|_| is_open);
-        if narrow && let Some(says) = says {
-            return Some(foot.child(says));
-        }
-        let hints: Vec<AnyElement> = if let Some(hints) = self.overlay_hints(cx) {
-            let hints = hints.iter();
-            hints
-                .map(|&(key, name)| {
-                    // Two keys at once are nothing to click on, so they must not look like it.
-                    if keys::pressed(key).is_none() {
-                        return key_and_name(key, name, look).px(px(4.)).into_any_element();
-                    }
-                    let hint = hint_box(key, key, name, look);
-                    hint.on_click(press(key)).into_any_element()
-                })
-                .collect()
-        } else {
-            let mut hints = self.hints(cx);
-            if narrow {
-                // No room, and there is a button for it.
-                hints.retain(|hint| hint.0 != "⌘I");
-                if (1..5).contains(&hints.len()) && !self.types_search() {
-                    hints.push(("⌘K", "Commands", Command::More));
-                }
-            }
-            hints
-                .into_iter()
-                .map(|hint| self.render_hint(hint.0, hint, look, cx).into_any_element())
-                .collect()
-        };
-        if hints.is_empty() {
-            return None;
-        }
-        // What finds no room, as with large text, goes to a second line that nobody sees.
-        let row = div()
-            .h(px(28.))
-            .overflow_hidden()
-            .flex()
-            .flex_wrap()
-            .content_start()
-            .gap_x(px(6.))
-            .gap_y(px(12.));
-        if narrow {
-            return Some(foot.child(row.flex_1().min_w_0().justify_between().children(hints)));
-        }
-        let count = !self.list.is_empty()
-            && !self.types_search()
-            && !self.first_sync
-            && !self.is_writing()
-            && self.overlay.is_none()
-            && layout == Layout::Medium;
-        let left = says.unwrap_or_else(|| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .set(text::META)
-                .text_color(colors.muted)
-                .when(count, |this| this.child(self.count_says()))
-        });
-        let row = row.min_w_0().justify_end().children(hints);
-        Some(foot.child(left).child(row))
     }
 }
 

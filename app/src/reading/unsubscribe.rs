@@ -154,7 +154,7 @@ impl Mail {
         ways: mail_core::Result<Ways>,
         cx: &mut Context<Self>,
     ) {
-        let is_busy = self.overlay.is_some() || self.types_search() || self.is_writing();
+        let is_busy = self.overlay.is_some() || self.types_search();
         let waits = |now: &&mut Now| now.key == *key && matches!(now.step, Step::Looking);
         let Some(now) = self.unsubscribing.now.as_mut().filter(waits) else {
             return;
@@ -249,7 +249,6 @@ impl Mail {
         // Someone who went on is told, but not asked: their keys mean something else now.
         let is_here = self.current().map(|it| &it.key) == Some(key)
             && self.overlay.is_none()
-            && !self.is_writing()
             && !self.types_search();
         let next = match (done, now.page.take()) {
             (true, _) if !self.inbox_of(&now.address).is_empty() => {

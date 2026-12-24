@@ -10,7 +10,7 @@ the bottom right, and the mouse can do it all too. Website: [lens.apps.balaj.me]
 - **All your mail:** `G` and a letter goes to Starred, Sent, Drafts, All Mail, a label, Spam or Trash.
   What is on your Mac shows at once, and older mail comes from Gmail when you get near the end.
 - **Works offline:** what you change shows at once and goes to Gmail when it can be reached. `Z` takes the last change back.
-- **Write:** `R` replies, `A` replies to all, `F` forwards and `C` starts a new mail. Plain text, with
+- **Write:** `R` replies, `A` replies to all, `F` forwards and `C` starts a new mail, in a window of its own. Plain text, with
   files, address suggestions, your signature, and 10 seconds to take a sent mail back. Drafts are
   kept on your Mac and at Gmail.
 - **Help from AI, if you want it:** with Claude Code or Codex on your Mac, `R` shows a reply in grey, and
@@ -22,11 +22,12 @@ the bottom right, and the mouse can do it all too. Website: [lens.apps.balaj.me]
   It takes Gmail's words, such as `from:`, `has:attachment` and `newer_than:7d`.
 - **Many at once:** `Space` or `X`, `Shift` with the arrows, `⌘A` or `⇧X` (all from one sender) select
   conversations. One key then changes all of them, and one `Z` takes it back.
-- **Mouse:** point at a conversation for its buttons, right-click for its menu, and click any key at the
-  bottom to press it. The side button of a mouse goes back.
+- **Mouse:** point at a conversation for its buttons, right-click for its menu, and use the toolbar, where
+  each button tells its key. The side button of a mouse goes back.
 - **Quieter:** `⌘U` unsubscribes from a list, after asking you. `M` mutes a conversation, so replies
   stay out of the inbox. Gmail offers no mute to other apps, so this works only while Lens runs.
-- **At home on the Mac:** settings on `⌘,`, all keys on `?`, a menu bar, unread mail on the Dock icon, and
+- **At home on the Mac:** the toolbar, search field and sidebar of macOS, settings on `⌘,`, all commands on `⌘K`,
+  all keys on `?`, a menu bar, unread mail on the Dock icon, and
   notifications that can archive or mark as read.
 - **Private:** no scripts, and nothing loads from the web until you ask for a message's images.
 

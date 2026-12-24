@@ -40,6 +40,11 @@ fn accents(accent: Accent) -> [(u32, u32); 2] {
     }
 }
 
+/// To show what choosing it would do. In the middle between its light and its dark one.
+pub fn spot(accent: Accent) -> u32 {
+    accents(accent)[1].0
+}
+
 pub fn palette_of(accent: Accent, dark: bool) -> Palette {
     let plain = if dark { DARK } else { LIGHT };
     let (color, hover) = accents(accent)[usize::from(dark)];
@@ -122,16 +127,11 @@ mod tests {
         for &(accent, name, _) in Accent::ALL {
             for dark in [false, true] {
                 let it = palette_of(accent, dark);
-                let on_well = match dark {
-                    true => [it.muted, it.accent],
-                    // As `Colors::on_well` has it.
-                    false => [it.text_soft, it.accent_hover],
-                };
                 let mut pairs = vec![
                     ("on accent", it.on_accent, it.accent),
                     ("on accent under the mouse", it.on_accent, it.accent_hover),
                 ];
-                for ground in [it.ground, it.raised, it.hover] {
+                for ground in [it.ground, it.well, it.raised, it.hover] {
                     pairs.extend([
                         ("text", it.text, ground),
                         ("soft", it.text_soft, ground),
@@ -139,7 +139,6 @@ mod tests {
                         ("accent", it.accent, ground),
                     ]);
                 }
-                pairs.extend(on_well.map(|color| ("on well", color, it.well)));
                 for (what, color, ground) in pairs {
                     let found = contrast(color, ground);
                     assert!(

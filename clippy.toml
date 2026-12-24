@@ -5,3 +5,7 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-print-in-tests = true
 doc-valid-idents = ["AppKit", "VoiceOver", "WebKit", ".."]
+disallowed-methods = [
+    { path = "gpui::WeakEntity::update_in", reason = "it takes the last window that showed the view, which may be another one; use `update_here`" },
+    { path = "gpui::Context::subscribe_in", reason = "it takes the last window that showed the view, which may be another one" },
+]

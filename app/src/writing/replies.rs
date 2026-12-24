@@ -398,7 +398,7 @@ impl Mail {
                 .gap(px(16.))
                 .child(self.render_hint("take-offer", take, look, cx))
                 .when(count > 1, |this| {
-                    this.child(self.render_hint("next-offer", ("Down", "another", other), look, cx))
+                    this.child(self.render_hint("next-offer", ("Down", "Another", other), look, cx))
                         .child(
                             div()
                                 .set(text::KEY_NAME)
@@ -440,7 +440,7 @@ impl Mail {
             .bottom_0()
             .left_0()
             .right_0()
-            .bg(colors.raised);
+            .bg(colors.ground);
         Some(
             div()
                 .absolute()

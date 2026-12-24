@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::{
     accent,
     glass::symbol,
-    settings::{self, Accent, Appearance},
+    settings::{self, Appearance},
     tokens::{TextStyle, size, text},
 };
 
@@ -53,18 +53,6 @@ pub struct Colors {
 }
 
 impl Colors {
-    /// For text on `well`. In the light theme the usual ones are too faint there.
-    pub fn on_well(self) -> Self {
-        if self.well.l < 0.5 {
-            return self;
-        }
-        Self {
-            muted: self.text_soft,
-            accent: self.accent_hover,
-            ..self
-        }
-    }
-
     /// For what is on the accent itself, as in the row that the keys are about.
     pub fn on_accent(self) -> Self {
         let color = self.on_accent;
@@ -130,11 +118,6 @@ pub fn colors(cx: &App) -> Colors {
     }
 }
 
-/// To show what choosing it would do.
-pub fn accent_of(accent: Accent, cx: &App) -> Hsla {
-    rgb(accent::palette_of(accent, cx.theme().is_dark()).accent).into()
-}
-
 /// How the window is divided, which depends on its width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Layout {
@@ -188,11 +171,6 @@ impl Look {
             other => other,
         };
         Self { layout, ..self }
-    }
-
-    pub fn on_well(self) -> Self {
-        let colors = self.colors.on_well();
-        Self { colors, ..self }
     }
 }
 

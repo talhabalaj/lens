@@ -40,6 +40,17 @@ pub enum Appearance {
     Dark,
 }
 
+impl Appearance {
+    /// What macOS has to be told, unless it is the one of the Mac.
+    pub fn dark(self) -> Option<bool> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(false),
+            Self::Dark => Some(true),
+        }
+    }
+}
+
 impl Choice for Appearance {
     const ALL: &'static [(Self, &'static str, &'static str)] = &[
         (Self::System, "system", "System"),
@@ -232,6 +243,8 @@ pub struct Settings {
     pub appearance: Appearance,
     pub accent: Accent,
     pub columns: Columns,
+    /// The sidebar is there, if the window is wide enough.
+    pub sidebar: bool,
     pub text: TextSize,
     pub message_text: TextSize,
     /// Whether images from the web show without asking. `None` if nobody chose since this file
@@ -252,6 +265,7 @@ impl Default for Settings {
             appearance: Appearance::System,
             accent: Accent::Gold,
             columns: Columns::Three,
+            sidebar: true,
             text: TextSize::Standard,
             message_text: TextSize::Standard,
             images: None,
@@ -281,6 +295,10 @@ impl Settings {
             appearance: choice(&mut found, "appearance", usual.appearance),
             accent: choice(&mut found, "accent", usual.accent),
             columns: choice(&mut found, "columns", usual.columns),
+            sidebar: found
+                .remove("sidebar")
+                .and_then(|it| it.as_bool())
+                .unwrap_or(usual.sidebar),
             text: choice(&mut found, "text_size", usual.text),
             message_text: choice(&mut found, "message_text_size", usual.message_text),
             images: found.remove("web_images").and_then(|it| it.as_bool()),
@@ -301,6 +319,7 @@ impl Settings {
         all.insert("appearance".into(), self.appearance.id().into());
         all.insert("accent".into(), self.accent.id().into());
         all.insert("columns".into(), self.columns.id().into());
+        all.insert("sidebar".into(), self.sidebar.into());
         all.insert("text_size".into(), self.text.id().into());
         all.insert("message_text_size".into(), self.message_text.id().into());
         if let Some(images) = self.images {
@@ -412,6 +431,7 @@ mod tests {
             appearance: Appearance::Dark,
             accent: Accent::Blue,
             columns: Columns::Three,
+            sidebar: false,
             text: TextSize::Largest,
             message_text: TextSize::Small,
             images: Some(false),

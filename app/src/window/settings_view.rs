@@ -1,26 +1,22 @@
-//! The settings, in the place of the list. Each row says what it means and has its values, for the
-//! mouse and for the arrows.
+//! What there is to set, and what happens when it is. The window for it is in `panel`.
 
-use std::path::Path;
+use std::{path::Path, rc::Rc, time::Instant};
 
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mail_core::{Helper, Status};
 
 use crate::{
-    Mail,
-    command::{Choice as Chosen, Command, Entry},
-    lens::mark_current,
+    Mail, accent,
+    command::Command,
     links::logs_opens,
     mac, menu,
+    panel::{Ask, Control, Page, Panel, Row},
     replies::short,
     settings::{
         self, Accent, Appearance, Choice, Columns, Effort, HelperChoice, Notices, Settings,
         Suggest, TextSize,
     },
-    theme::{self, Layout, Look, Typeset as _, px},
-    tokens::{size, text},
+    theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,51 +44,28 @@ pub enum Item {
     Log,
 }
 
-const VALUE_KEYS: &[(&str, &str)] = &[
-    ("Up Down", "Choose"),
-    ("Left Right", "Change"),
-    ("Esc", "Close"),
-];
-const BUTTON_KEYS: &[(&str, &str)] = &[("Up Down", "Choose"), ("Enter", "Press"), ("Esc", "Close")];
-
-/// How a setting is changed.
-enum Control {
-    /// One of these, which is the one at this place now, if one was chosen.
-    Values(Vec<SharedString>, Option<usize>),
-    /// Pressing it does something. With what the list says beside the name.
-    Button(&'static str, SharedString),
-}
-
-struct Row {
-    item: Item,
-    group: &'static str,
-    name: &'static str,
-    control: Control,
-    about: SharedString,
-}
-
 fn values<T: Choice>(value: T) -> Control {
     let names = T::names().into_iter().map(Into::into);
-    Control::Values(names.collect(), Some(value.place()))
+    several(names.collect(), Some(value.place()))
 }
 
-fn either(names: [&'static str; 2], on: bool) -> Control {
-    Control::Values(names.map(Into::into).into(), Some(on.into()))
+fn several(names: Vec<SharedString>, at: Option<usize>) -> Control {
+    let colors = vec![];
+    Control::Values { names, at, colors }
 }
 
-/// The value at a place, or one step from the current one, around the end.
+fn button(name: &'static str, says: impl Into<SharedString>) -> Control {
+    let says = says.into();
+    Control::Button {
+        name,
+        says,
+        ask: None,
+    }
+}
+
+/// The value at a place.
 fn picked<T: Choice>(place: usize) -> T {
     T::ALL[place % T::ALL.len()].0
-}
-
-impl Row {
-    fn value(&self) -> SharedString {
-        match &self.control {
-            Control::Values(names, Some(at)) => names[*at].clone(),
-            Control::Values(..) => "Not chosen".into(),
-            Control::Button(_, value) => value.clone(),
-        }
-    }
 }
 
 impl Mail {
@@ -100,16 +73,16 @@ impl Mail {
     fn setting_rows(&self, cx: &App) -> Vec<Row> {
         let settings = settings::get(cx);
         let mut rows = vec![];
-        let mut add = |group, item, name, control, about: &str| {
+        let mut add = |page, item, name, control, about: &str| {
             rows.push(Row {
                 item,
-                group,
+                page,
                 name,
                 control,
                 about: about.to_owned().into(),
             });
         };
-        let look = "Look";
+        let look = Page::Look;
         add(
             look,
             Item::Appearance,
@@ -121,7 +94,11 @@ impl Mail {
             look,
             Item::Accent,
             "Accent",
-            values(settings.accent),
+            Control::Values {
+                names: Accent::names().into_iter().map(Into::into).collect(),
+                at: Some(settings.accent.place()),
+                colors: Accent::ALL.iter().map(|it| accent::spot(it.0)).collect(),
+            },
             "For what is current and what you can press. The whole window takes a little of it.",
         );
         add(
@@ -146,13 +123,13 @@ impl Mail {
             "The text of messages, together with their pictures.",
         );
         add(
-            "Privacy",
+            Page::General,
             Item::Images,
-            "Images from the web",
-            either(["Ask", "Always show"], self.always_images),
-            "They tell the sender that you opened the message. Asking keeps that from them.",
+            "Images",
+            Control::Check("Always download images from the web", self.always_images),
+            "They tell the sender that you opened the message. Otherwise Lens asks each time.",
         );
-        let new = "New mail";
+        let new = Page::General;
         add(
             new,
             Item::Notices,
@@ -164,19 +141,19 @@ impl Mail {
             add(
                 new,
                 Item::Allow,
-                "Allowed by macOS",
-                Control::Button("Open System Settings", "No".into()),
+                "",
+                button("Open System Settings…", ""),
                 "macOS does not let Lens show notifications or a number on its icon.",
             );
         }
         add(
             new,
             Item::Badge,
-            "Number on the Dock icon",
-            either(["Off", "On"], settings.badge),
-            "How many conversations in Primary are unread.",
+            "Dock icon",
+            Control::Check("Show the number of unread conversations", settings.badge),
+            "Those in Primary.",
         );
-        let replies = "Help from AI";
+        let replies = Page::Ai;
         let helper = settings.suggest.helper();
         let promise = match helper {
             None => {
@@ -190,7 +167,7 @@ impl Mail {
         add(
             replies,
             Item::Suggest,
-            "Claude or Codex",
+            "Get help from",
             values(settings.suggest),
             &promise,
         );
@@ -205,7 +182,7 @@ impl Mail {
                     Helper::Claude => "Claude on this Mac",
                     Helper::Codex => "Codex on this Mac",
                 },
-                Control::Button("Check again", state.into()),
+                button("Check Again", state),
                 &about,
             );
             let logins = self.assistant.logins();
@@ -222,15 +199,15 @@ impl Mail {
                     replies,
                     Item::Login,
                     "Login",
-                    Control::Values(logins.iter().map(|it| short(it)).collect(), at),
+                    several(logins.iter().map(|it| short(it)).collect(), at),
                     &about,
                 );
             }
             add(
                 replies,
                 Item::OtherLogin,
-                "Login in another folder",
-                Control::Button("Choose a folder", "".into()),
+                "",
+                button("Choose Another Folder…", ""),
                 match helper {
                     Helper::Claude => {
                         "The one that CLAUDE_CONFIG_DIR names when you use it in Terminal."
@@ -243,7 +220,7 @@ impl Mail {
                 replies,
                 Item::Model,
                 "Model",
-                Control::Values(names, at),
+                several(names, at),
                 match helper {
                     Helper::Claude => {
                         "Always the newest of its kind. Sonnet answers in about 3 seconds."
@@ -264,38 +241,37 @@ impl Mail {
                 replies,
                 Item::Program,
                 "Program",
-                Control::Button("Choose a file", program.map_or("Not found".into(), short)),
+                button("Choose…", program.map_or("Not found".into(), short)),
                 &format!("Lens finds {name} by itself where it is usually installed."),
             );
         }
-        let asked = self.overlay.as_ref().is_some_and(|it| it.asked);
         match self.mailbox.status() {
             // Sample mail has no account.
             None => {}
             Some(Status::SignedOut { .. } | Status::WaitingForBrowser) => add(
-                "Account",
+                Page::Account,
                 Item::Account,
-                "Account",
-                Control::Button("Sign in with Google", "Signed out".into()),
+                "Gmail",
+                button("Sign in with Google…", "Signed out"),
                 "Your browser opens for Google's own page.",
             ),
             Some(_) => add(
-                "Account",
+                Page::Account,
                 Item::Account,
-                "Account",
-                Control::Button(
-                    if asked { "Yes, sign out" } else { "Sign out" },
-                    self.mailbox.account().into(),
-                ),
-                match (asked, self.mailbox.has_unsent()) {
-                    (false, _) => {
-                        "Deletes the mail on this Mac, and none at Gmail. These settings stay."
-                    }
-                    (true, false) => "Really delete the mail on this Mac? Press Enter again.",
-                    (true, true) => {
-                        "Changes that Gmail does not have yet will be lost. Press Enter again."
-                    }
+                "Gmail",
+                Control::Button {
+                    name: "Sign Out…",
+                    says: self.mailbox.account().into(),
+                    ask: Some(Ask {
+                        question: "Sign out and delete the mail on this Mac?",
+                        about: match self.mailbox.has_unsent() {
+                            true => "Changes that Gmail does not have yet will be lost.",
+                            false => "Your mail at Gmail stays as it is, and so do these settings.",
+                        },
+                        yes: "Sign Out",
+                    }),
                 },
+                "Signing out deletes the mail on this Mac, and none at Gmail.",
             ),
         }
         if let Some((name, is_this)) = &self.mail_app {
@@ -304,25 +280,21 @@ impl Mail {
                 false => "Opens email links from other apps. macOS asks you first.",
             };
             add(
-                "This Mac",
+                Page::General,
                 Item::MailApp,
-                "Default mail app",
-                Control::Button(
-                    if *is_this {
-                        "It is Lens"
-                    } else {
-                        "Make it Lens"
-                    },
-                    name.clone().into(),
-                ),
+                "Default email app",
+                match is_this {
+                    true => several(vec!["Lens".into()], Some(0)),
+                    false => button("Use Lens…", name.clone()),
+                },
                 about,
             );
         }
         add(
-            "This Mac",
+            Page::General,
             Item::Log,
-            "Log of errors",
-            Control::Button("Show log", "".into()),
+            "Errors",
+            button("Show Log in Finder", ""),
             "A small file on this Mac, with nothing from your mail in it. Nobody gets it.",
         );
         rows
@@ -370,79 +342,6 @@ impl Mail {
         if let Some(helper) = settings::get(cx).suggest.helper() {
             settings::change(cx, |it| change(it.helper_mut(helper)));
         }
-    }
-
-    pub fn setting_entries(&self, cx: &App) -> Vec<Entry> {
-        let rows = self.setting_rows(cx).into_iter();
-        let entry = |row: Row| Entry {
-            group: row.group,
-            name: row.name.into(),
-            shortcut: "".into(),
-            checked: false,
-            note: String::new(),
-            choice: Chosen::Setting(row.item),
-        };
-        rows.map(entry).collect()
-    }
-
-    fn highlighted_item(&self, cx: &App) -> Option<Item> {
-        match self.highlighted(cx)? {
-            Chosen::Setting(item) => Some(item),
-            _ => None,
-        }
-    }
-
-    fn highlighted_setting(&self, cx: &App) -> Option<Row> {
-        let item = self.highlighted_item(cx)?;
-        self.setting_rows(cx)
-            .into_iter()
-            .find(|row| row.item == item)
-    }
-
-    pub fn setting_keys(&self, cx: &App) -> &'static [(&'static str, &'static str)] {
-        match self.highlighted_setting(cx).map(|row| row.control) {
-            Some(Control::Button(..)) => BUTTON_KEYS,
-            _ => VALUE_KEYS,
-        }
-    }
-
-    /// For the left arrow.
-    pub fn previous_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.highlighted_setting(cx)
-            && matches!(row.control, Control::Values(..))
-        {
-            self.next_value(row.item, false, window, cx);
-        }
-    }
-
-    /// For the right arrow, which presses no button.
-    pub fn following_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.highlighted_setting(cx)
-            && matches!(row.control, Control::Values(..))
-        {
-            self.next_value(row.item, true, window, cx);
-        }
-    }
-
-    pub fn next_value(
-        &mut self,
-        item: Item,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let rows = self.setting_rows(cx);
-        let Some(row) = rows.iter().find(|row| row.item == item) else {
-            return;
-        };
-        let place = match &row.control {
-            Control::Values(names, _) if names.is_empty() => return,
-            Control::Values(_, None) => 0,
-            Control::Values(names, Some(at)) if forward => (at + 1) % names.len(),
-            Control::Values(names, Some(at)) => (at + names.len() - 1) % names.len(),
-            Control::Button(..) => 0,
-        };
-        self.set_value(item, place, window, cx);
     }
 
     fn set_value(&mut self, item: Item, place: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -510,23 +409,58 @@ impl Mail {
         cx.notify();
     }
 
-    /// Signing out takes two presses, because it deletes something.
+    /// The window asks before it signs out.
     fn press_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.notify();
         if self.mailbox.signed_out() {
-            self.close_overlay(window, cx);
             return self.run(Command::SignIn, window, cx);
         }
-        let Some(overlay) = &mut self.overlay else {
-            return;
-        };
-        if !std::mem::replace(&mut overlay.asked, true) {
-            return;
-        }
-        self.close_overlay(window, cx);
-        // The question was asked here, with the same warning.
         self.sign_out_asked = Some(Instant::now());
         self.run(Command::SignOut, window, cx);
+        cx.notify();
+    }
+
+    /// Opens the window with the settings, or brings it to the front.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.look_for_helper(cx);
+        if self.panel.is_none() {
+            let (did, changes) = async_channel::unbounded();
+            self.panel = Panel::new(did).map(Rc::new);
+            cx.spawn_in(window, async move |mail, cx| {
+                while let Ok((item, place)) = changes.recv().await {
+                    let set = crate::update_here(&mail, cx, |mail, window, cx| {
+                        mail.set_value(item, place, window, cx);
+                    });
+                    if set.is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
+        self.show_settings(true, cx);
+    }
+
+    /// Something that the window shows may be different now.
+    pub fn refresh_settings(&self, cx: &Context<Self>) {
+        if self.panel.as_ref().is_some_and(|it| it.is_open()) {
+            self.show_settings(false, cx);
+        }
+    }
+
+    fn show_settings(&self, open: bool, cx: &Context<Self>) {
+        let Some(panel) = self.panel.clone() else {
+            return;
+        };
+        let rows = self.setting_rows(cx);
+        let dark = settings::get(cx).appearance.dark();
+        // macOS may call back into GPUI, which is busy now.
+        cx.spawn(async move |_, _| {
+            panel.show(rows, dark);
+            if open {
+                panel.open();
+            }
+        })
+        .detach();
     }
 
     /// macOS asks the user, and may be told no.
@@ -555,191 +489,6 @@ impl Mail {
     pub fn zoom_page(&self, cx: &App) {
         let page = self.webview.read(cx);
         let _ = page.set_zoom(Settings::page_scale(cx).into());
-    }
-
-    /// What a setting can be, to click on.
-    fn render_control(&self, row: &Row, at: usize, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = look.colors;
-        let item = row.item;
-        let button = |ix: usize, name: SharedString, on: bool| {
-            div()
-                .id(("value", ix))
-                .flex_none()
-                .px(px(10.))
-                .py(px(3.))
-                .rounded(px(size::RADIUS_BUTTON))
-                .when(on, |this| {
-                    this.bg(colors.accent).text_color(colors.on_accent)
-                })
-                .when(!on, |this| {
-                    this.bg(colors.fill())
-                        .hover(move |style| style.bg(colors.fill_hover()))
-                })
-                .cursor_pointer()
-                .set(text::BUTTON)
-                .when(item == Item::Accent, |this| {
-                    let own = theme::accent_of(picked(ix), cx);
-                    let dot = div().size(px(10.)).rounded_full();
-                    this.flex().items_center().gap(px(6.)).child(dot.bg(if on {
-                        colors.on_accent
-                    } else {
-                        own
-                    }))
-                })
-                .child(name.clone())
-                .aria_label(name)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.highlight_setting(item, cx);
-                    this.set_value(item, ix, window, cx);
-                }))
-        };
-        let controls = match &row.control {
-            Control::Values(names, chosen) => div()
-                .id(("values", at))
-                .role(Role::RadioGroup)
-                .aria_label(row.name)
-                .children(names.iter().enumerate().map(|(ix, name)| {
-                    let on = Some(ix) == *chosen;
-                    let toggled = if on { Toggled::True } else { Toggled::False };
-                    button(ix, name.clone(), on)
-                        .role(Role::RadioButton)
-                        .aria_toggled(toggled)
-                })),
-            Control::Button(name, says) => div()
-                .id(("press", at))
-                .items_center()
-                .when(!says.is_empty(), |this| {
-                    let says = div().min_w_0().truncate().child(says.clone());
-                    this.child(says.text_color(colors.muted))
-                })
-                .child(button(0, SharedString::from(*name), false).role(Role::Button)),
-        };
-        let wide = look.layout != Layout::Narrow;
-        let controls = controls.flex().flex_wrap().gap(px(6.));
-        div().child(controls.when(wide, Styled::justify_end))
-    }
-
-    fn highlight_setting(&mut self, item: Item, cx: &App) {
-        let rows = self.setting_rows(cx);
-        if let Some(at) = rows.iter().position(|row| row.item == item) {
-            self.highlight(at, cx);
-        }
-    }
-
-    /// All of them, each with what it can be.
-    pub fn render_settings(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Look { colors, layout } = look;
-        let Some(overlay) = &self.overlay else {
-            return div().into_any_element();
-        };
-        let highlighted = self.highlighted_item(cx);
-        let narrow = layout == Layout::Narrow;
-        let mut group = "";
-        let rows = self.setting_rows(cx);
-        let groups: Vec<_> = rows.iter().map(|row| row.group).collect();
-        let rows: Vec<_> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(ix, row)| {
-                let first = std::mem::replace(&mut group, row.group) != row.group;
-                let value = row.value();
-                let item = row.item;
-                let highlighted = highlighted == Some(item);
-                let last = groups.get(ix + 1) != Some(&row.group);
-                // Those that belong together are on one card.
-                let round = px(12.);
-                let line = div()
-                    .relative()
-                    .py(px(10.))
-                    .px(px(16.))
-                    .bg(colors.hover)
-                    .when(first, |this| this.rounded_t(round))
-                    .when(last, |this| this.rounded_b(round))
-                    .when(!first, |this| {
-                        let line = div().absolute().top_0().left(px(16.)).right(px(16.));
-                        this.child(line.h(gpui_kit::px(1.)).bg(colors.line))
-                    })
-                    .when(highlighted, |this| this.child(mark_current(&colors)));
-                let place = div()
-                    .id(("setting", ix))
-                    .flex_none()
-                    .w_full()
-                    .max_w(px(820.))
-                    .pl(px(if narrow { 12. } else { 20. }))
-                    .pr(px(if narrow { 12. } else { 20. }))
-                    .when(last, |this| this.pb(px(14.)))
-                    .role(Role::ListBoxOption)
-                    .aria_label(match value.is_empty() {
-                        true => row.name.into(),
-                        false => format!("{}, {value}", row.name),
-                    })
-                    .aria_description(row.about.clone())
-                    .aria_selected(highlighted)
-                    .when(highlighted, Stateful::aria_active_descendant)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.highlight_setting(item, cx);
-                        cx.notify();
-                    }));
-                let about = div()
-                    .set(text::META)
-                    .line_height(px(18.))
-                    .text_color(colors.muted)
-                    .child(row.about.clone());
-                let about = (!row.about.is_empty()).then_some(about);
-                let name = div().font_weight(FontWeight::SEMIBOLD).child(row.name);
-                let group = div()
-                    .px(px(16.))
-                    .pb(px(5.))
-                    .set(text::SECTION)
-                    .text_color(colors.muted)
-                    .child(row.group);
-                let place = place.when(first, |this| this.child(group));
-                let control = self.render_control(&row, ix, look, cx);
-                if narrow {
-                    let line = line.child(name).children(about);
-                    return place.child(line.child(control.mt(px(8.))));
-                }
-                place.child(
-                    line.flex()
-                        .items_center()
-                        .gap(px(24.))
-                        .child(div().flex_1().min_w_0().child(name).children(about))
-                        .child(control.flex_none().max_w(relative(0.64))),
-                )
-            })
-            .collect();
-        let title = div()
-            .flex_none()
-            .px(px(24.))
-            .pt(px(16.))
-            .pb(px(8.))
-            .set(text::SPLIT)
-            .child("Settings");
-        let list = div()
-            .id("settings")
-            .role(Role::ListBox)
-            .aria_label("Settings")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&overlay.scroll)
-            .children(rows);
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(title)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .vertical_scrollbar(&overlay.scroll),
-            )
-            .into_any_element()
     }
 }
 

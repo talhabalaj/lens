@@ -22,7 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_webview::WebView;
@@ -30,11 +29,11 @@ use gpui_webview::WebView;
 // So that a file is `crate::files` everywhere, whatever folder it is in.
 use list::{mail_list, places, search, selection};
 use look::{accent, motion, theme, tokens};
-use macos::{glass, mac, notify};
+use macos::{bar, glass, mac, notify, panel};
 use reading::{brief, email_view, files, links, unsubscribe};
 use samples::{fixtures, selftest};
-use window::{command, keys, lens, menu, settings_view, toolbar};
-use writing::{compose, mailto, replies};
+use window::{command, keys, lens, menu, settings_view, sidebar, toolbar};
+use writing::{compose, letter, mailto, replies};
 
 use command::{Command, Overlay};
 use compose::{Act as WriteAct, Desk};
@@ -80,8 +79,7 @@ actions!(
         ShowCommands,
         ShowKeys,
         ShowSettings,
-        PreviousValue,
-        NextValue,
+        ShowSidebar,
         Search,
         Go,
         Sync,
@@ -190,8 +188,15 @@ struct Mail {
     outside: notify::Outside,
     /// Someone can see the window, so what it shows counts as read.
     seen: bool,
+    /// The window with the list. The one for writing shows `Mail` too.
+    home: AnyWindowHandle,
     focus: FocusHandle,
-    glass: glass::Glass,
+    sidebar: Option<glass::Sidebar>,
+    bar: Option<Rc<bar::Bar>>,
+    /// What the toolbar was last told to show.
+    bar_shown: bar::Shown,
+    /// The window with the settings, once somebody opened it.
+    panel: Option<Rc<panel::Panel>>,
     webview: Entity<WebView>,
     gate: Gate,
     links: Links,
@@ -285,6 +290,8 @@ impl Mail {
             cx.observe_self(|this: &mut Self, cx| this.show_outside(cx))
                 .detach();
             let desk = Desk::new(&mailbox, window, cx);
+            let sidebar = glass::Sidebar::new(window, cx);
+            let bar = Self::make_bar(window, cx);
             let mut this = Self {
                 desk,
                 list: MailList::new(mailbox.messages()),
@@ -316,8 +323,12 @@ impl Mail {
                 mail_app: None,
                 outside: Default::default(),
                 seen: true,
+                home: window.window_handle(),
                 focus,
-                glass: glass::Glass::new(window, cx),
+                sidebar,
+                bar,
+                bar_shown: bar::Shown::default(),
+                panel: None,
                 webview,
                 gate,
                 links: Links::default(),
@@ -392,12 +403,10 @@ impl Mail {
         let (send, answers) = async_channel::unbounded::<String>();
         let receive = cx.spawn_in(window, async move |mail, cx| {
             while let Ok(answer) = answers.recv().await {
-                if mail
-                    .update_in(cx, |mail, window, cx| {
-                        mail.receive_selected(&answer, window, cx);
-                    })
-                    .is_err()
-                {
+                let heard = update_here(&mail, cx, |mail, window, cx| {
+                    mail.receive_selected(&answer, window, cx);
+                });
+                if heard.is_err() {
                     return;
                 }
             }
@@ -883,11 +892,7 @@ impl Mail {
 
     /// The page shows only with something to show and nothing else in its place.
     fn show_page(&mut self, cx: &mut Context<Self>) {
-        let show = self.shows_message()
-            && self.overlay.is_none()
-            && !self.shows_goals()
-            && !self.is_writing()
-            && self.current().is_some_and(Message::has_body);
+        let show = self.shows_message() && self.current().is_some_and(Message::has_body);
         if std::mem::replace(&mut self.page_shown, show) != show {
             self.webview
                 .update(cx, |view, _| if show { view.show() } else { view.hide() });
@@ -1192,10 +1197,10 @@ impl Mail {
             Command::Notifications => cx.open_url(&mac::notification_settings()),
             Command::Keys => self.open_overlay(command::Kind::Keys, window, cx),
             // The same key closes them.
-            Command::Settings if self.shows_settings() => self.close_overlay(window, cx),
-            Command::Settings => {
-                self.open_overlay(command::Kind::Settings, window, cx);
-                self.look_for_helper(cx);
+            Command::Settings => self.open_settings(window, cx),
+            Command::Sidebar => {
+                settings::change(cx, |it| it.sidebar = !it.sidebar);
+                cx.notify();
             }
             Command::Log => menu::show_log(cx),
             Command::Back => self.close_message(cx),
@@ -1222,16 +1227,15 @@ impl Mail {
         }
     }
 
-    /// For keys, and for the menu bar, which also works while commands or settings cover the list.
+    /// For keys, and for the menu bar, which also works while commands cover the list.
     /// They close first, so that nothing happens behind them.
     fn press(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        // Settings close on their own key.
-        let covered = self.overlay.is_some() && command != Command::Settings;
-        // What is written is saved first. Looking for new mail does not disturb it.
-        let writing = self.is_writing() && !matches!(command, Command::Write(_) | Command::Sync);
-        if covered || writing {
+        // These change nothing in the window.
+        let aside = matches!(command, Command::Settings | Command::Sidebar);
+        let covered = self.overlay.is_some() && !aside;
+        if covered {
             self.close_overlay(window, cx);
-            if command == Command::Back || self.is_writing() {
+            if command == Command::Back {
                 return;
             }
         }
@@ -1245,34 +1249,63 @@ impl Mail {
         asked.is_none_or(|at| at.elapsed() > SIGN_OUT_AGAIN)
     }
 
-    fn shows_settings(&self) -> bool {
-        let kind = self.overlay.as_ref().map(|overlay| overlay.kind);
-        kind == Some(command::Kind::Settings)
-    }
-
     fn step_split(&mut self, by: usize, cx: &mut Context<Self>) {
         self.show_split((self.list.split() + by) % self.mailbox.splits().len(), cx);
     }
 }
 
+/// Changes it with the window that the task began in. `update_in` takes the last window that showed
+/// anything of it, which for `Mail` may be the one for writing, and fails when that is closed.
+pub fn update_here<T: 'static>(
+    view: &WeakEntity<T>,
+    cx: &mut AsyncWindowContext,
+    change: impl FnOnce(&mut T, &mut Window, &mut Context<T>),
+) -> Result<()> {
+    cx.update(|window, cx| view.update(cx, |view, cx| change(view, window, cx)))?
+}
+
 impl Mail {
+    fn make_bar(window: &Window, cx: &mut Context<Self>) -> Option<Rc<bar::Bar>> {
+        let (did, heard) = async_channel::unbounded();
+        let bar = bar::Bar::new(window, bar::Use::Mail, did)?;
+        cx.spawn_in(window, async move |mail, cx| {
+            while let Ok(did) = heard.recv().await {
+                let hear = update_here(&mail, cx, |mail, window, cx| {
+                    mail.hear_bar(did, window, cx);
+                });
+                if hear.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        Some(Rc::new(bar))
+    }
+
     /// Everything beside the rail.
     fn render_pane(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
+        // Without a sidebar the splits are above the list.
+        let splits = !self.has_rail(look.layout, cx) && self.shows_splits();
         let look = look.beside_rail();
         let columns = self.beside.filter(|_| self.shows_columns());
-        let open = self.reading && self.overlay.is_none() && !self.is_writing();
+        let open = self.reading;
         let body = div().flex_1().min_h_0().w_full().flex();
         let body = body.when(open && columns.is_none(), |this| this.bg(look.colors.well));
         let body = match columns {
-            Some(layout) => body.children(self.render_columns(layout, look, cx)),
+            Some(layout) => body.children(self.render_columns(layout, splits, look, cx)),
             None => body.child(self.render_body(look, cx)),
         };
+        // Beside each other they begin at the top of the window, under the toolbar.
+        let alone = columns.is_none();
+        let above = div().flex_none().h(px(size::TITLE_BAR_H));
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
+            .children(alone.then_some(above))
+            .children((alone && splits).then(|| self.render_split_tabs(look, cx)))
             .children(self.render_header(look, cx))
             .child(body)
             .children(self.render_news(look, cx))
@@ -1291,8 +1324,11 @@ impl Render for Mail {
         let still = cx.reduce_motion();
         let width = window.viewport_size().width;
         let columns = settings::get(cx).columns == Columns::Three;
-        self.beside = (columns && Layout::of(width) == Layout::Wide)
-            .then(|| Layout::of(width - theme::px(size::RAIL_W + size::LIST_W)));
+        self.beside = (columns && Layout::of(width) == Layout::Wide).then(|| {
+            let rail = self.has_rail(Layout::Wide, cx);
+            let rail = if rail { size::RAIL_W } else { 0. };
+            Layout::of(width - theme::px(rail + size::LIST_W))
+        });
         self.leave_old_brief(window, cx);
         self.show_page(cx);
         let left = self.motion.as_ref().filter(|_| !still);
@@ -1305,6 +1341,8 @@ impl Render for Mail {
             colors: colors(cx),
             layout: Layout::of(width),
         };
+        self.show_bar(look.layout, cx);
+        self.refresh_settings(cx);
         macro_rules! command {
             ($command:expr) => {
                 cx.listener(|this, _, window, cx| this.press($command, window, cx))
@@ -1331,19 +1369,8 @@ impl Render for Mail {
                 {
                     // Has no shortcuts. These take the keys as they come.
                     "MailKeys"
-                } else if self.shows_settings() {
-                    "MailSettings"
                 } else if self.shows_brief() {
                     "MailBrief"
-                } else if self.is_suggesting() {
-                    "MailSuggest"
-                } else if let Some(several) = self.offers(window, cx) {
-                    match several {
-                        true => "MailCompose MailOffer MailOffers",
-                        false => "MailCompose MailOffer",
-                    }
-                } else if self.is_writing() {
-                    "MailCompose"
                 } else if self.overlay.is_some() {
                     "MailOverlay"
                 } else if self.types_search() {
@@ -1422,12 +1449,7 @@ impl Render for Mail {
             .on_action::<ShowCommands>(command!(Command::More))
             .on_action::<ShowKeys>(command!(Command::Keys))
             .on_action::<ShowSettings>(command!(Command::Settings))
-            .on_action::<PreviousValue>(
-                cx.listener(|this, _, window, cx| this.previous_value(window, cx)),
-            )
-            .on_action::<NextValue>(
-                cx.listener(|this, _, window, cx| this.following_value(window, cx)),
-            )
+            .on_action::<ShowSidebar>(command!(Command::Sidebar))
             .on_action::<Search>(command!(Command::Search))
             .on_action::<AskSearch>(command!(Command::AskSearch))
             .on_action::<SumUp>(command!(Command::Brief))
@@ -1445,21 +1467,6 @@ impl Render for Mail {
             .on_action::<ReplyAll>(command!(Command::Write(WriteAct::ReplyAll)))
             .on_action::<Forward>(command!(Command::Write(WriteAct::Forward)))
             .on_action::<NewMail>(command!(Command::Write(WriteAct::New)))
-            .on_action::<SendMail>(command!(Command::Write(WriteAct::Send)))
-            .on_action::<AttachFile>(command!(Command::Write(WriteAct::Attach)))
-            .on_action::<DetachFile>(command!(Command::Write(WriteAct::DetachLast)))
-            .on_action::<DiscardDraft>(command!(Command::Write(WriteAct::Discard)))
-            .on_action::<CloseDraft>(command!(Command::Write(WriteAct::Close)))
-            .on_action::<NextField>(command!(Command::Write(WriteAct::NextField)))
-            .on_action::<PreviousField>(command!(Command::Write(WriteAct::PreviousField)))
-            .on_action::<ShowCopies>(command!(Command::Write(WriteAct::Copies)))
-            .on_action::<SwitchSender>(command!(Command::Write(WriteAct::SwitchSender)))
-            .on_action::<NextSuggestion>(command!(Command::Write(WriteAct::Suggestion(true))))
-            .on_action::<PreviousSuggestion>(command!(Command::Write(WriteAct::Suggestion(false))))
-            .on_action::<AcceptSuggestion>(command!(Command::Write(WriteAct::Accept)))
-            .on_action::<TakeOffer>(command!(Command::Write(WriteAct::TakeOffer)))
-            .on_action::<NextOffer>(command!(Command::Write(WriteAct::NextOffer(true))))
-            .on_action::<PreviousOffer>(command!(Command::Write(WriteAct::NextOffer(false))))
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.quit(cx)))
             .on_action::<OverlayNext>(cx.listener(|this, _, _, cx| this.move_highlight(true, cx)))
             .on_action::<OverlayPrevious>(
@@ -1472,36 +1479,27 @@ impl Render for Mail {
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             )
             .relative()
-            .children(self.render_rail_glass(look))
+            .children(self.render_rail_ground(look, cx))
             .child(
-                // The glass would keep the mouse from what is only drawn over it.
+                // The view under it would keep the mouse from what is only drawn over it.
                 div()
                     .occlude()
                     .relative()
                     .size_full()
                     .flex()
-                    .flex_col()
-                    .child(self.render_title_bar(look, cx))
+                    .children(self.render_rail(look, cx))
                     .child(
                         div()
                             .flex_1()
-                            .min_h_0()
-                            .w_full()
+                            .min_w_0()
+                            .h_full()
                             .flex()
-                            .children(self.render_rail(look, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .child(self.render_pane(look, cx).min_h_0())
-                                    .children(self.render_foot(look, cx)),
-                            ),
+                            .flex_col()
+                            .child(self.render_pane(look, cx).min_h_0()),
                     ),
             )
-            .child(self.glass.sweep())
+            .children(self.render_palette(window, look, cx))
+            .child(glass::Sidebar::sweep(self.sidebar.as_ref()))
     }
 }
 
@@ -1515,7 +1513,6 @@ fn main() {
             settings::start(cx);
             theme::set_scale(cx);
             let clicks = notify::listen(cx);
-            let settings = Some("MailSettings");
             let brief = Some("MailBrief");
             let mail = Some("Mail");
             // Same depth as the input's own context, and bound later, so these win.
@@ -1564,17 +1561,7 @@ fn main() {
                 KeyBinding::new("cmd-k", ShowCommands, mail),
                 KeyBinding::new("?", ShowKeys, mail),
                 KeyBinding::new("cmd-,", ShowSettings, None),
-                KeyBinding::new("down", OverlayNext, settings),
-                KeyBinding::new("j", OverlayNext, settings),
-                KeyBinding::new("tab", OverlayNext, settings),
-                KeyBinding::new("up", OverlayPrevious, settings),
-                KeyBinding::new("k", OverlayPrevious, settings),
-                KeyBinding::new("shift-tab", OverlayPrevious, settings),
-                KeyBinding::new("left", PreviousValue, settings),
-                KeyBinding::new("right", NextValue, settings),
-                KeyBinding::new("enter", OverlayConfirm, settings),
-                KeyBinding::new("space", OverlayConfirm, settings),
-                KeyBinding::new("escape", OverlayClose, settings),
+                KeyBinding::new("ctrl-cmd-s", ShowSidebar, None),
                 KeyBinding::new("/", Search, mail),
                 KeyBinding::new("g", Go, mail),
                 KeyBinding::new("enter", Open, search),
@@ -1636,7 +1623,11 @@ fn main() {
             ]);
             cx.bind_keys(menu::keys());
             menu::start(cx);
-            cx.on_action(|_: &Hide, cx| cx.hide());
+            cx.on_action(|_: &Hide, cx| {
+                if !panel::close_current() {
+                    cx.hide();
+                }
+            });
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.on_app_quit(|_| {
                 log::quit();
@@ -1656,9 +1647,10 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Lens".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(20.), px(19.))),
+                    // macOS knows where they go in a window with a toolbar.
+                    traffic_light_position: None,
                 }),
-                ..TitleBar::window_options()
+                ..WindowOptions::default()
             };
             let opening = open_window(options, cx, |window, cx| {
                 // Without a window there would be nobody to notice new mail.

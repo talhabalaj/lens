@@ -674,35 +674,6 @@ impl Mail {
 
     // What it looks like
 
-    /// The name of the place in the title bar, where there is no rail.
-    pub fn render_place_title(&self, look: Look) -> Option<Div> {
-        let Look { colors, layout } = look;
-        self.elsewhere()?;
-        let count = (!self.list.is_empty()).then(|| self.count_says());
-        Some(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .gap(px(12.))
-                .pl(px(if layout == Layout::Narrow { 14. } else { 20. }))
-                .child(
-                    bold(self.place())
-                        .flex_none()
-                        .max_w(relative(0.6))
-                        .truncate(),
-                )
-                .children(count.map(|count| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(colors.muted)
-                        .child(count)
-                })),
-        )
-    }
-
     /// What to say when a place has no mail.
     pub fn empty_place(&self) -> Option<(String, String)> {
         let name = name_of(self.elsewhere()?);

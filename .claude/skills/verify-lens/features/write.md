@@ -15,18 +15,18 @@ Gmail. A mail goes out once, whatever happens on the way.
 
 ## How to get to it (user POV)
 
-- `C` or “new” at the top. `R`, `A`, `F` on a conversation. `⌘K` and the name. A `mailto:` link.
-- `⌘ Enter` or the button “Send”.
+- `C` or the pencil in the toolbar. `R`, `A`, `F` on a conversation. `⌘K` and the name. A `mailto:` link.
+- `⌘ Enter` or the round arrow at the top right of the window for writing.
 
 ## Driving it with lens
 
 Preconditions: a fresh `lens start`, with the list in the window.
 
-- **Write.** `lens do 'key c' 'wait 400' 'type "Cy <cy@x.example>"' 'key tab' 'type "Verify"' 'key tab' 'type "Hello Cy"' 'wait 300'`. `lens do
+- **Write.** `lens do 'key c' 'wait 700' 'type "Cy <cy@x.example>"' 'key tab' 'key tab' 'type "Verify"' 'key tab' 'type "Hello Cy"' 'wait 300'`. `lens do
   'find role:textinput'` has both values, `lens do 'find label:Message'` the text with the signature. `lens shot write-before`.
 - **Send.** `lens do 'key cmd-enter' 'wait 500'`. `lens shot write-waiting` shows “Sending in 10, Cy: Verify” and `Z` undo.
   `lens db "SELECT state FROM outbox"` prints `waiting`, and `lens gmail outgoing` prints nothing.
-- **Undo.** Within 10 seconds, `lens do 'key z' 'wait 500' 'find role:textinput'`: the editor is back with both values, and
+- **Undo.** Within 10 seconds, `lens do 'key z' 'wait 700' 'find role:textinput'`: the window is back with both values, and
   `lens db "SELECT count(*) FROM outbox"` prints `0`.
 - **Send for good.** `lens do 'key cmd-enter'`, then `lens wait "SELECT count(*) FROM outbox" 0 20`. `lens gmail outgoing` has the mail
   **once**, `lens gmail drafts` prints `0`, and `lens shot write-sent` shows “Sent to Cy”.
@@ -41,7 +41,7 @@ Preconditions: a fresh `lens start`, with the list in the window.
 
 ## Gotchas
 
-- A new address needs no Enter: `Tab` goes to the subject. With a known name, `Tab` takes the suggestion first.
+- A new address needs no Enter: `Tab` goes to Cc, and again to the subject. With a known name, `Tab` takes the suggestion first.
 - After a restart the 10 seconds begin again, on purpose.
 - `vanish`, `lost`, `unanswered` and `reject` and `phone` are for the next mail only.
 - “Two minutes” of waiting for a lost answer are 0.6 seconds with the made-up Gmail.

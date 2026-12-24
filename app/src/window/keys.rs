@@ -48,11 +48,6 @@ const ELSEWHERE: &[(&str, &str, &str)] = &[
     ("While writing", "Switch the sender", "⇧⌘F"),
     ("While writing", "Throw the draft away", "⇧⌘ Delete"),
     ("While writing", "Save the draft and close", "Esc"),
-    ("In settings", "Next setting", "Down"),
-    ("In settings", "Previous setting", "Up"),
-    ("In settings", "Next value", "Right"),
-    ("In settings", "Previous value", "Left"),
-    ("In settings", "Change, or press the button", "Enter"),
 ];
 const FILES: &str = "Attached files";
 const BRIEF: &str = "In a summary";

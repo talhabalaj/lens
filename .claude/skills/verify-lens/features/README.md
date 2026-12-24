@@ -15,6 +15,8 @@ changes in the same commit.
 
 - Commands are literal. Keep the quotes: `lens do 'type "two words"'`.
 - A journey starts from the state above unless it says otherwise. One that changed mail needs a new `lens start`.
+- The window is hidden, so macOS may not draw it again by itself. After `lens native 'press …'` take a picture before you
+  ask `native list` what the toolbar says now.
 - Take the picture before the state goes away: messages at the bottom stay for a few seconds.
 
 ## Proof, and what was not done
@@ -37,5 +39,5 @@ A title and one paragraph, and then exactly four sections: `Sub-features`, `How 
 - [Write and send](write.md): a new mail, taking it back, lost answers, a crash.
 - [Search](search.md): on this Mac and at Gmail.
 
-Not mapped yet: labels and other places (`G`, `L`), settings (`⌘,`), unsubscribing (`⌘U` in the list), suggested replies and
+Not mapped yet: labels and other places (`G`, `L`), settings (`⌘,`, which `lens native` can drive), unsubscribing (`⌘U` in the list), suggested replies and
 summaries, mute and spam, the mouse.

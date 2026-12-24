@@ -5,19 +5,23 @@
                           builds, starts and signs in. --keep goes on with the mail of the last run
   lens doctor             is this instance worth driving? Only looks
   lens do 'COMMAND' …     to the window: 'key cmd-enter', 'type "Hello"', 'click label:Settings',
-                          'find role:listboxoption', 'wait 300', 'resize 390 780'
+                          'find role:listboxoption', 'wait 300', 'resize 390 780'. They go to the newest
+                          window, such as the one for writing, unless one of them is 'target ID' (see 'windows')
+  lens native 'COMMAND' … to what macOS draws, the toolbar, the search field and the settings: list, 'press Reply',
+                          'choose Appearance Light', 'type SearchField room', 'press CloseButton'
   lens gmail 'LINE' …     to the made-up Gmail: '' is new mail, outgoing, changes, drafts, offline, online,
                           lost, unanswered, vanish, reject, phone, late, 'labels ID INBOX STARRED', 'draft TEXT'
   lens db 'SELECT …'      reads the mail database, never writes
   lens wait 'SELECT …' VALUE [SECONDS]   until the first value is VALUE
   lens shot NAME [WIDTH …]               a picture of the window at each width, 1240 if none. `now` instead
-                          of a width leaves the size alone, which a picture with the mouse on something needs
+                          of a width leaves the size alone, which a picture with the mouse on something needs,
+                          and `settings` takes the window of the settings
   lens crash              ends Lens at once, like a power cut. `start --keep` goes on from there
   lens stop               ends what `start` started and deletes its mail. The evidence stays
 
 --name (or LENS_RUN) tells several instances apart, also for the other commands. The default is `one`.
 """
-import json, os, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request
+import json, os, shlex, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -86,6 +90,27 @@ class Run:
             self.note(f"lens do {command!r}", answer)
         return json.loads(answer or '{"ok": false, "error": "no answer"}')
 
+    def native(self, command):
+        source, program = HERE / "native.swift", REPO / "target/verify-lens/native"
+        if not program.exists() or program.stat().st_mtime < source.stat().st_mtime:
+            program.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["xcrun", "swiftc", "-O", "-o", program, source], check=True)
+        what, _, rest = command.partition(" ")
+        # The first of two is a word, or in quotes.
+        words = shlex.split(rest) if what in ("choose", "type") else [rest][: bool(rest)]
+        if what in ("choose", "type"):
+            words = [words[0], " ".join(words[1:])]
+        done = subprocess.run([program, str(self.state["app"]["pid"]), what, *words], capture_output=True, text=True)
+        self.note(f"lens native {command!r}", done.stdout or "done")
+        time.sleep(0.5)
+        return done
+
+    def look_at_newest(self):
+        """A mail is written in a window of its own, and that is where the keys go then."""
+        windows = self.drive("windows", quiet=True).get("windows", [])
+        if windows and not windows[-1]["target"]:
+            self.drive(f"target {windows[-1]['id']}", quiet=True)
+
     def gmail(self, text):
         log = self.folder / "gmail.log"
         start = log.stat().st_size
@@ -122,8 +147,9 @@ class Run:
             time.sleep(0.1)
         return False, last
 
-    def window(self):
-        found = subprocess.run(["swift", HERE / "window-id.swift", str(self.state["app"]["pid"])], capture_output=True, text=True)
+    def window(self, *which):
+        command = ["swift", HERE / "window-id.swift", str(self.state["app"]["pid"]), *which]
+        found = subprocess.run(command, capture_output=True, text=True)
         return found.stdout.strip()
 
 
@@ -293,9 +319,7 @@ def doctor(run):
 
 def shot(run, args):
     name, widths = args[0], args[1:] or ["1240"]
-    number = run.window()
-    if not number:
-        stop_with("There is no window to take a picture of")
+    run.look_at_newest()
     run.evidence.mkdir(parents=True, exist_ok=True)
     for width in widths:
         # Twice, so that it is drawn again.
@@ -306,8 +330,12 @@ def shot(run, args):
             run.note(f"lens shot {name} now", file.name)
             print(file)
             continue
-        for command in (f"resize {int(width) + 1} 780", f"resize {width} 780", "wait 500"):
+        for command in () if width == "settings" else (f"resize {int(width) + 1} 780", f"resize {width} 780", "wait 500"):
             run.drive(command, quiet=True)
+        # So wide is the one of the settings: `WIDTH` in panel.rs.
+        number = run.window("620" if width == "settings" else width)
+        if not number:
+            stop_with("There is no window to take a picture of")
         done = subprocess.run(["screencapture", "-x", "-o", f"-l{number}", file])
         if done.returncode or not file.exists():
             stop_with("No picture. Allow Screen Recording for the program that runs this, in System Settings")
@@ -360,9 +388,18 @@ def main():
     elif what == "do" and args:
         run.need()
         for command in args:
+            if not any(it.startswith("target ") for it in args):
+                run.look_at_newest()
             answer = run.drive(command)
             print(json.dumps(answer, ensure_ascii=False))
             if not answer.get("ok"):
+                sys.exit(1)
+    elif what == "native" and args:
+        run.need()
+        for command in args:
+            done = run.native(command)
+            print(done.stdout, end="")
+            if done.returncode:
                 sys.exit(1)
     elif what == "gmail" and args:
         for line in args:

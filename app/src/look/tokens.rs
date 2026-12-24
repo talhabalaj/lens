@@ -88,13 +88,10 @@ pub mod size {
     pub const BUTTON_H_TITLE_BAR: f32 = 28.0;
     /// A key with its name, which is a button too.
     pub const HINT_H: f32 = 24.0;
-    pub const EDITOR_FOOTER_H: f32 = 58.0;
-    pub const RAIL_W: f32 = 232.0;
-    /// The glass of the sidebar keeps this far from the edges of the window.
-    pub const RAIL_GAP: f32 = 8.0;
+    pub const RAIL_W: f32 = 220.0;
+    /// The rows of the sidebar keep this far from its edges.
+    pub const RAIL_GAP: f32 = 10.0;
     pub const RAIL_ROW_H: f32 = 30.0;
-    /// A group of buttons on glass.
-    pub const GROUP_H: f32 = 36.0;
     /// The mark of the current row, and how far it keeps from the edges of the list.
     pub const RADIUS_ROW: f32 = 8.0;
     pub const ROW_GAP: f32 = 8.0;
@@ -110,7 +107,6 @@ pub mod size {
     pub const COLUMN_W: f32 = 200.0;
     pub const TIME_W: f32 = 44.0;
     pub const MESSAGE_MAX_W: f32 = 640.0;
-    pub const TRAFFIC_LIGHTS_W: f32 = 88.0;
     pub const RADIUS_BUTTON: f32 = 16.0;
     pub const RADIUS_CHECKBOX: f32 = 5.0;
     pub const RADIUS_BAR: f32 = 2.0;
@@ -139,6 +135,13 @@ pub mod text {
         line_height: 36.0,
         weight: 600,
         tracking: -0.4,
+    };
+    /// What is typed in the panel over the window.
+    pub const FIELD: TextStyle = TextStyle {
+        size: 19.0,
+        line_height: 26.0,
+        weight: 400,
+        tracking: 0.0,
     };
     pub const SPLIT: TextStyle = TextStyle {
         size: 22.0,

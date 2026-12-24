@@ -1,5 +1,5 @@
-//! What macOS itself draws in the window: Liquid Glass behind the sidebar and the buttons, and the
-//! symbols that all of Apple's apps use. GPUI lays it out and draws the words on top.
+//! What macOS itself draws behind the window: the material of the sidebar. And the symbols that all of
+//! Apple's apps use. GPUI lays it out and draws the words on top.
 //!
 //! The way to do this is from `NativeGPUI`, <https://github.com/cafekery/nativegpui>, which needs another
 //! version of GPUI. Copyright (c) 2026 Jace, MIT License, see `NATIVEGPUI-LICENSE` in this folder.
@@ -11,69 +11,46 @@ use gpui_kit::*;
 #[cfg(target_os = "macos")]
 use {
     objc2::rc::Retained,
-    objc2_app_kit::{NSBox, NSGlassEffectView, NSView},
+    objc2_app_kit::NSVisualEffectView,
     objc2_foundation::{NSPoint, NSRect, NSSize},
     std::cell::Cell,
 };
 
 use crate::theme::{Colors, px};
 
-/// The room around the glass for its edge. Sheets beside each other have twice that between them.
-const ROOM: f32 = 4.;
-
-/// The opening ends on whole pixels, and would show a line of black where the holder ends before.
+/// The opening ends on whole pixels, and would show a line of black where the view ends before.
 #[cfg(target_os = "macos")]
 const OVERLAP: f64 = 1.;
 
-/// How many groups of buttons there can be at once.
-const GROUPS: usize = 6;
-
-/// A sheet of glass. It is made once, and shown wherever it is needed in a frame.
+/// Lets through what is behind the window, as the sidebars of Apple's apps do.
 ///
 /// GPUI can show a view of macOS under its own content, but not in a window that also has a web
-/// page: there it only cuts the opening. So the opening is for an empty view, and the glass goes
+/// page: there it only cuts the opening. So the opening is for an empty view, and the material goes
 /// under it by `Pane::place`.
-struct Sheet {
+pub struct Sidebar {
     opening: NativeView,
     pane: Rc<Pane>,
 }
 
-/// All sheets of a window. Before macOS 26 there are none, and plain shapes take their place.
-#[derive(Default)]
-pub struct Glass {
-    sidebar: Option<Sheet>,
-    groups: Vec<Sheet>,
-}
-
-impl Glass {
-    pub fn new(window: &mut Window, cx: &mut App) -> Self {
-        Self {
-            sidebar: Sheet::new(window, cx),
-            groups: (0..GROUPS).filter_map(|_| Sheet::new(window, cx)).collect(),
-        }
-    }
-
+impl Sidebar {
     /// To lay under everything in the sidebar.
-    pub fn sidebar(&self, radius: Pixels, colors: &Colors) -> Div {
-        sheet(
-            self.sidebar.as_ref(),
-            radius,
-            Some(colors.accent.opacity(0.1)),
-            colors,
-        )
+    pub fn show(this: Option<&Self>, colors: &Colors) -> Div {
+        let place = div().absolute().inset_0();
+        let Some(this) = this else {
+            return place.bg(colors.hover);
+        };
+        let pane = this.pane.clone();
+        let show = move |bounds, (), _: &mut Window, _: &mut App| pane.place(bounds);
+        place
+            .child(this.opening.clone())
+            .child(canvas(|_, _, _| (), show).absolute().inset_0())
     }
 
-    /// To lay under a group of buttons. Each needs a number of its own.
-    pub fn group(&self, at: usize, radius: Pixels, colors: &Colors) -> Div {
-        sheet(self.groups.get(at), radius, None, colors)
-    }
-
-    /// Has to be the last thing in the window: takes away the glass that this frame did not use.
-    pub fn sweep(&self) -> impl IntoElement + use<> {
-        let sheets = self.sidebar.iter().chain(&self.groups);
-        let panes: Vec<_> = sheets.map(|sheet| sheet.pane.clone()).collect();
+    /// Has to be the last thing in the window: takes it away if this frame did not use it.
+    pub fn sweep(this: Option<&Self>) -> impl IntoElement + use<> {
+        let pane = this.map(|it| it.pane.clone());
         let sweep = move |_, (), _: &mut Window, _: &mut App| {
-            for pane in &panes {
+            if let Some(pane) = &pane {
                 pane.sweep();
             }
         };
@@ -81,72 +58,29 @@ impl Glass {
     }
 }
 
-fn sheet(sheet: Option<&Sheet>, radius: Pixels, tint: Option<Hsla>, colors: &Colors) -> Div {
-    let place = div().absolute();
-    let Some(sheet) = sheet else {
-        return place
-            .inset_0()
-            .rounded(radius)
-            .bg(colors.hover)
-            .border_1()
-            .border_color(colors.line);
-    };
-    sheet.pane.tell(f32::from(radius), tint, colors.ground);
-    let pane = sheet.pane.clone();
-    let show = move |bounds, (), _: &mut Window, _: &mut App| pane.place(bounds);
-    place
-        .inset(gpui_kit::px(-ROOM))
-        .child(sheet.opening.clone())
-        .child(canvas(|_, _, _| (), show).absolute().inset_0())
-}
-
 #[cfg(target_os = "macos")]
 struct Pane {
-    /// Holds the two others, and is as large as the opening.
-    holder: Retained<NSView>,
-    glass: Retained<NSGlassEffectView>,
-    /// The color of the window under the glass, which would be black otherwise.
-    under: Retained<NSBox>,
-    /// The radius of its corners, its tint and that color, as macOS was last told.
-    told: Cell<Option<(f32, Option<Hsla>, Hsla)>>,
+    /// As large as the opening.
+    view: Retained<NSVisualEffectView>,
     placed: Cell<bool>,
 }
 
 #[cfg(target_os = "macos")]
-impl Sheet {
-    fn new(window: &mut Window, cx: &mut App) -> Option<Self> {
+impl Sidebar {
+    pub fn new(window: &mut Window, cx: &mut App) -> Option<Self> {
         use std::ptr::NonNull;
 
-        use objc2::{MainThreadMarker, MainThreadOnly as _, runtime::AnyClass};
+        use objc2::MainThreadMarker;
         use objc2_app_kit::{
-            NSAutoresizingMaskOptions, NSBoxType, NSTitlePosition, NSWindowOrderingMode,
+            NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSWindowOrderingMode,
         };
 
         let main = MainThreadMarker::new()?;
-        AnyClass::get(c"NSGlassEffectView")?;
-        let room = f64::from(ROOM) + OVERLAP;
-        let side = 100.;
-        let outer = NSRect::new(NSPoint::ZERO, NSSize::new(side, side));
-        let inner = NSRect::new(
-            NSPoint::new(room, room),
-            NSSize::new(side - 2. * room, side - 2. * room),
-        );
-        let grows = NSAutoresizingMaskOptions::ViewWidthSizable
-            | NSAutoresizingMaskOptions::ViewHeightSizable;
-        let holder = NSView::initWithFrame(NSView::alloc(main), outer);
-        holder.setWantsLayer(true);
-        holder.setHidden(true);
-        let under = NSBox::initWithFrame(NSBox::alloc(main), outer);
-        under.setBoxType(NSBoxType::Custom);
-        under.setTitlePosition(NSTitlePosition::NoTitle);
-        under.setBorderWidth(0.);
-        under.setAutoresizingMask(grows);
-        holder.addSubview(&under);
-        let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(main), inner);
-        glass.setAutoresizingMask(grows);
-        holder.addSubview(&glass);
-
-        let empty = NSView::initWithFrame(NSView::alloc(main), outer);
+        let view = NSVisualEffectView::new(main);
+        view.setMaterial(NSVisualEffectMaterial::Sidebar);
+        view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        view.setHidden(true);
+        let empty = NSView::new(main);
         // SAFETY: it is a live NSView in no other window. From here on GPUI alone places it.
         let opening = unsafe { NativeView::new(NonNull::from(&*empty).cast(), window, cx) }.ok()?;
         // GPUI has put it in a view of its own, next to the one that it draws in and under that.
@@ -155,17 +89,14 @@ impl Sheet {
         // SAFETY: as above.
         let content = unsafe { neighbor.superview() }?;
         content.addSubview_positioned_relativeTo(
-            &holder,
+            &view,
             NSWindowOrderingMode::Below,
             Some(&neighbor),
         );
         Some(Self {
             opening,
             pane: Rc::new(Pane {
-                holder,
-                glass,
-                under,
-                told: Cell::default(),
+                view,
                 placed: Cell::default(),
             }),
         })
@@ -174,40 +105,11 @@ impl Sheet {
 
 #[cfg(target_os = "macos")]
 impl Pane {
-    fn tell(&self, radius: f32, tint: Option<Hsla>, ground: Hsla) {
-        use objc2_app_kit::{
-            NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua,
-            NSAppearanceNameDarkAqua, NSColor,
-        };
-
-        let all = Some((radius, tint, ground));
-        if self.told.replace(all) == all {
-            return;
-        }
-        self.glass.setCornerRadius(radius.into());
-        let color = |it: Hsla| {
-            let Rgba { r, g, b, a } = it.to_rgb();
-            NSColor::colorWithSRGBRed_green_blue_alpha(r.into(), g.into(), b.into(), a.into())
-        };
-        self.glass.setTintColor(tint.map(color).as_deref());
-        self.under.setFillColor(&color(ground));
-        // The user can choose another appearance for Lens than for the Mac.
-        // SAFETY: the names are constants of AppKit.
-        let name = unsafe {
-            match ground.l < 0.5 {
-                true => NSAppearanceNameDarkAqua,
-                false => NSAppearanceNameAqua,
-            }
-        };
-        self.holder
-            .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-    }
-
     /// Shows it in this part of the window.
     fn place(&self, bounds: Bounds<Pixels>) {
         self.placed.set(true);
         // SAFETY: the window keeps the view that holds this one, and this is the main thread.
-        let Some(content) = (unsafe { self.holder.superview() }) else {
+        let Some(content) = (unsafe { self.view.superview() }) else {
             return;
         };
         // AppKit measures from the bottom.
@@ -222,17 +124,17 @@ impl Pane {
                 f64::from(bounds.size.height) + 2. * OVERLAP,
             ),
         );
-        if self.holder.frame() != frame {
-            self.holder.setFrame(frame);
+        if self.view.frame() != frame {
+            self.view.setFrame(frame);
         }
-        if self.holder.isHidden() {
-            self.holder.setHidden(false);
+        if self.view.isHidden() {
+            self.view.setHidden(false);
         }
     }
 
     fn sweep(&self) {
-        if !self.placed.replace(false) && !self.holder.isHidden() {
-            self.holder.setHidden(true);
+        if !self.placed.replace(false) && !self.view.isHidden() {
+            self.view.setHidden(true);
         }
     }
 }
@@ -241,8 +143,8 @@ impl Pane {
 struct Pane;
 
 #[cfg(not(target_os = "macos"))]
-impl Sheet {
-    fn new(_: &mut Window, _: &mut App) -> Option<Self> {
+impl Sidebar {
+    pub fn new(_: &mut Window, _: &mut App) -> Option<Self> {
         None
     }
 }
@@ -250,7 +152,6 @@ impl Sheet {
 #[cfg(not(target_os = "macos"))]
 #[expect(clippy::unused_self, reason = "there is never one")]
 impl Pane {
-    fn tell(&self, _: f32, _: Option<Hsla>, _: Hsla) {}
     fn place(&self, _: Bounds<Pixels>) {}
     fn sweep(&self) {}
 }

@@ -54,9 +54,15 @@ lens wait "SELECT count(*) FROM outbox" 0 20                         # until it 
 
 - **Keys are the handles.** Everything in Lens has one. `?` in the app lists them, and `app/src/main.rs` binds them
   (`KeyBinding::new`). Write `cmd-enter`, `shift-tab`, `escape`, `?`.
-- Fields have labels: `Name or address`, `What it is about`, `Message`, `Search mail`. `click label:…` works for them.
+- Fields have labels: `To`, `Cc`, `Subject`, `Message`. `click label:…` works for them.
 - Rows of the list and buttons are **not** found by `find`. Which row is highlighted, and what a bar says, you see in a
   picture; what a row is, in the database.
+- **Windows.** A mail is written in a window of its own. Keys and pictures go to the newest window by themselves, so after
+  `key c` or `key r` wait 700 before you type. `lens do windows` lists them.
+- **What macOS draws** (the toolbar, its search field, the settings) does not hear `lens do`. `lens native list` says what is
+  there, and `lens native 'press Star'`, `'choose Appearance Light'`, `'type SearchField room'` use it, without the mouse. Once `lens do
+  'key cmd-,' 'wait 700'` has opened the settings, `lens shot NAME settings` takes them. `lens shot NAME now` leaves all of that out.
+  It needs Accessibility for the program that runs it (System Settings, Privacy & Security).
 - After a key that changes the window, `wait 300`. For anything that goes to disk or to Gmail, use `lens wait`.
 - The driver of GPUI Kit knows more: `move`, `drag`, `scroll`, `record start FILE.mp4`. An unknown command
   answers with what it expected.
@@ -105,7 +111,8 @@ signs in again, because the login of the made-up Gmail is only in memory.
 
 - `lens`: the command above. Needs Python 3, Xcode's `swift`, and Screen Recording for the program that runs it
   (System Settings, Privacy & Security).
-- `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window.
+- `native.swift`: used by `lens native`.
+- `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window, and with a width that of the one so wide.
 
 For what cannot be seen by driving, use the skills `verify-sending` (each order of crashes while sending) and
 `verify-texts` (each order in which a text can arrive).

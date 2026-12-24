@@ -143,6 +143,12 @@ impl Mail {
         self.search.as_ref().is_some_and(|search| search.typing)
     }
 
+    /// In place of what was found, because nothing is typed yet.
+    pub fn shows_examples(&self) -> bool {
+        let search = self.search.as_ref();
+        search.is_some_and(|it| it.typing && it.text.is_empty())
+    }
+
     /// Back to typing, if that is what something else interrupted.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(search) = self.search.as_ref().filter(|search| search.typing) else {
@@ -164,6 +170,7 @@ impl Mail {
             Command::Muted => self.search_muted(window, cx),
             Command::AskSearch if self.types_search() => self.ask_what_is_meant(window, cx),
             Command::Open if self.types_search() => self.open_first_result(cx),
+            // The toolbar has a real field, and this is what it means.
             Command::Down | Command::Next if self.types_search() => self.enter_results(cx),
             Command::Back if self.search.is_some() && !self.reading && !self.is_going() => {
                 self.leave_search(cx);
@@ -276,11 +283,9 @@ impl Mail {
 
     /// From the input back to the window, whose keys are commands.
     fn take_focus(&self, cx: &mut Context<Self>) {
-        let focus = self.focus.clone();
+        let (home, focus) = (self.home, self.focus.clone());
         cx.defer(move |cx| {
-            for window in cx.windows() {
-                let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
-            }
+            let _ = home.update(cx, |_, window, cx| focus.focus(window, cx));
         });
     }
 
@@ -591,7 +596,7 @@ impl Mail {
         let answer = cx.background_spawn(async move { setup.search_for(&input, &stop) });
         let task = cx.spawn_in(window, async move |mail, cx| {
             let answer = answer.await;
-            let _ = mail.update_in(cx, |mail, window, cx| {
+            let _ = crate::update_here(&mail, cx, |mail, window, cx| {
                 // It is gone if the user typed on, and this task with it.
                 let Some(asked) = mail.search.as_mut().and_then(|it| it.asked.as_mut()) else {
                     return;
@@ -627,28 +632,35 @@ impl Mail {
         self.search_for(text, cx);
     }
 
+    /// What the field in the toolbar has now.
+    pub fn type_search(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            self.open_search(window, cx);
+        }
+        if let Some(search) = &mut self.search {
+            search.typing = true;
+        }
+        self.set_search(text, window, cx);
+    }
+
+    pub fn search_words(&self, cx: &App) -> Option<SharedString> {
+        let search = self.search.as_ref()?;
+        Some(search.input.read(cx).value())
+    }
+
     // What it looks like
 
-    pub fn search_hints(&self, cx: &App) -> Vec<Hint> {
-        let mut hints = vec![];
-        if !self.list.is_empty() {
-            hints.push(("Enter", "Open", Command::Open));
-            hints.push(("Down", "Results", Command::Down));
-        }
-        let search = self.search.as_ref().filter(|it| !it.text.is_empty());
-        if let (Some(search), Some(helper)) = (search, settings::get(cx).suggest.helper()) {
-            let state = search.asked.as_ref().map(|it| &it.state);
-            let name = match (state, helper) {
-                (Some(Asking::Made(..)), _) => "My words",
-                (_, Helper::Claude) => "Ask Claude",
-                (_, Helper::Codex) => "Ask Codex",
-            };
-            if !matches!(state, Some(Asking::Thinking(_))) {
-                hints.push(("Tab", name, Command::AskSearch));
-            }
-        }
-        hints.push(("Esc", "Close", Command::Back));
-        hints
+    /// What Tab does with the words, if there is somebody to ask.
+    fn ask_hint(&self, cx: &App) -> Option<Hint> {
+        let search = self.search.as_ref().filter(|it| !it.text.is_empty())?;
+        let helper = settings::get(cx).suggest.helper()?;
+        let name = match (search.asked.as_ref().map(|it| &it.state), helper) {
+            (Some(Asking::Thinking(_)), _) => return None,
+            (Some(Asking::Made(..)), _) => "My words",
+            (_, Helper::Claude) => "Ask Claude",
+            (_, Helper::Codex) => "Ask Codex",
+        };
+        Some(("Tab", name, Command::AskSearch))
     }
 
     /// How much was found, and where it was looked for.
@@ -714,69 +726,37 @@ impl Mail {
         made + &state
     }
 
-    /// The words, above what they found.
-    pub fn render_search_line(&self, look: Look) -> Option<Div> {
-        let shown = (!self.reading || self.columns()) && self.overlay.is_none();
+    /// Above what was found: how much, and where it was looked for. The words are in the toolbar.
+    pub fn render_search_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = !self.reading || self.columns();
         let search = self.search.as_ref().filter(|_| shown)?;
         let Look { colors, layout } = look;
-        let muted = |content: SharedString| {
-            div()
-                .set(text::META)
-                .truncate()
-                .text_color(colors.muted)
-                .child(content)
-        };
-        let input = Input::new(&search.input)
-            .appearance(false)
-            .h(px(36.))
-            .p_0()
-            .set(text::COMMAND);
+        // It takes the keys, also when nobody sees it.
+        let input = Input::new(&search.input).appearance(false);
+        let input = div().absolute().size_0().overflow_hidden().child(input);
+        let ask = self.ask_hint(cx).filter(|_| search.typing);
+        let ask = ask.map(|hint| self.render_hint("ask", hint, look, cx));
         let state = div()
-            .text_color(colors.muted)
+            .flex_1()
+            .min_w_0()
             .line_clamp(if layout == Layout::Narrow { 3 } else { 2 })
             .child(self.search_state(search));
-        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
-        Some(match layout {
-            Layout::Wide | Layout::Medium => line
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::COLUMN_W))
-                        .pl(px(size::SENDER_LEFT))
-                        .pr(px(12.))
-                        .child(div().set(text::SENDER).child("Search"))
-                        .child(muted(self.found())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pr(px(16.))
-                        .child(input)
-                        .child(state.mt(px(14.))),
-                ),
-            Layout::Narrow => line
-                .flex_col()
-                .pl(px(size::SENDER_LEFT))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .child(div().set(text::SENDER).child("Search"))
-                        .child(muted(self.found())),
-                )
-                .child(div().mt(px(8.)).child(input))
-                .child(state.mt(px(8.))),
-        })
-    }
-
-    /// Short, for beside the word "Search".
-    pub fn found(&self) -> SharedString {
-        match self.list.len() {
-            0 => "".into(),
-            count => format!("{count} found").into(),
-        }
+        Some(
+            div()
+                .w_full()
+                .py(px(8.))
+                .pl(px(24.))
+                .pr(layout.margin())
+                .set(text::META)
+                .line_height(px(18.))
+                .text_color(colors.muted)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(input)
+                .child(state)
+                .children(ask),
+        )
     }
 
     /// Below the field while the words are typed: what they found, or what they can be.

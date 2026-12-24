@@ -264,7 +264,7 @@ fn page_colors() -> String {
             palette.text_soft,
         )
     };
-    // The same choice as `Colors::on_well`.
+    // In the light theme the usual ones are too faint there.
     let (light, dark) = (accent::palette(false), accent::palette(true));
     format!(
         ":root{{{}}}@media(prefers-color-scheme:dark){{:root{{{}}}}}",

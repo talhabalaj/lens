@@ -1,5 +1,5 @@
-//! Writing mail: the top holds who it goes to and what it is about, and the text is below it. All
-//! of it is plain text, so nothing that a stranger wrote is ever shown as more than that here.
+//! Writing mail, in a window of its own: the top holds who it goes to and what it is about, and the
+//! text is below it. All of it is plain text, so nothing that a stranger wrote is ever shown as more than that here.
 
 use std::{
     cell::OnceCell,
@@ -22,9 +22,10 @@ use crate::{
     Mail,
     command::Command,
     fixtures,
-    lens::{bold, mark_current, mark_hovered},
+    lens::bold,
+    letter,
     links::logs_opens,
-    mailbox::{Mailbox, clock, describe_size},
+    mailbox::{Mailbox, describe_size},
     replies::Offer,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
@@ -36,10 +37,9 @@ const SAVE: Duration = Duration::from_millis(250);
 const QUIT_AGAIN: Duration = Duration::from_secs(10);
 const STILL_ATTACHING: &str = "A file is still being attached. Send again when it is there.";
 const MOST_SUGGESTIONS: usize = 5;
-const COPY_H: f32 = 32.;
-/// Those that no button shows.
-const KEYS: &[(&str, &str)] = &[("Tab", "Next field"), ("Esc", "Close")];
-const OFFER_KEYS: &[(&str, &str)] = &[("Tab", "Use this"), ("Esc", "Not this")];
+/// How far everything keeps from the left edge, and how high a field is, as in Mail.
+const SIDE: f32 = 24.;
+const FIELD_H: f32 = 40.;
 
 /// What can be done about mail that is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +61,7 @@ pub enum Act {
     Close,
     NextField,
     PreviousField,
-    /// Shows the fields for copies.
+    /// Shows the field for hidden copies.
     Copies,
     SwitchSender,
     Suggestion(bool),
@@ -81,14 +81,15 @@ enum Field {
 }
 
 pub struct Compose {
+    window: AnyWindowHandle,
     /// As it was saved last, or as it began.
     draft: Draft,
     lines: [Entity<InputState>; 4],
     body: Entity<TextareaState>,
+    /// The field for hidden copies is shown.
     copies: bool,
     /// Something changed that is in no field.
     changed: bool,
-    saved_at: Option<SharedString>,
     problem: Option<SharedString>,
     suggestions: Option<Suggestions>,
     /// A reply in grey, as long as the user has written nothing.
@@ -113,6 +114,8 @@ pub struct Desk {
     store: OnceCell<Arc<Mutex<Store>>>,
     window: AnyWindowHandle,
     pub compose: Option<Compose>,
+    /// The window for it is not there yet.
+    opening: bool,
     drafts: Vec<DraftNote>,
     outbox: Vec<Outgoing>,
     /// Good news for the row below the list.
@@ -142,6 +145,7 @@ impl Desk {
             store,
             window: window.window_handle(),
             compose: None,
+            opening: false,
             drafts: vec![],
             outbox: vec![],
             news: None,
@@ -231,9 +235,10 @@ impl Compose {
     }
 
     fn fields(&self) -> Vec<Field> {
-        let copies = [Field::Cc, Field::Bcc].into_iter().filter(|_| self.copies);
-        std::iter::once(Field::To)
-            .chain(copies)
+        let hidden = self.copies.then_some(Field::Bcc);
+        [Field::To, Field::Cc]
+            .into_iter()
+            .chain(hidden)
             .chain([Field::Subject, Field::Body])
             .collect()
     }
@@ -263,22 +268,6 @@ impl Compose {
     fn is_composing(&self, cx: &App) -> bool {
         self.body.read(cx).is_composing()
             || self.lines.iter().any(|line| line.read(cx).is_composing())
-    }
-
-    fn title(&self) -> &'static str {
-        match self.draft.kind {
-            Kind::New => "New",
-            Kind::Reply => "Reply",
-            Kind::Forward => "Forward",
-        }
-    }
-
-    fn state(&self) -> SharedString {
-        match &self.saved_at {
-            Some(at) => format!("Draft saved {at}").into(),
-            None if self.draft.id.is_some() => "Draft".into(),
-            None => "Not saved yet".into(),
-        }
     }
 }
 
@@ -335,7 +324,44 @@ fn short_people(typed: &str) -> String {
 
 impl Mail {
     pub fn is_writing(&self) -> bool {
-        self.desk.compose.is_some()
+        self.desk.compose.is_some() || self.desk.opening
+    }
+
+    /// Brings the window with the mail that is written to the front.
+    fn show_letter(&self, cx: &mut Context<Self>) {
+        if let Some(window) = self.desk.compose.as_ref().map(|it| it.window) {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+    }
+
+    /// Closes that window, once nobody is busy with it.
+    fn close_letter(window: AnyWindowHandle, cx: &mut Context<Self>) {
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+
+    /// What the window is called, among others in the menu bar.
+    pub fn letter_title(&self, cx: &App) -> String {
+        let compose = self.desk.compose.as_ref();
+        let subject = compose.map(|it| it.lines[3].read(cx).value().trim().to_owned());
+        match subject {
+            Some(subject) if !subject.is_empty() => subject,
+            _ => "New Message".into(),
+        }
+    }
+
+    /// There is somebody to send it to.
+    pub fn has_recipient(&self, cx: &App) -> bool {
+        let compose = self.desk.compose.as_ref();
+        compose.is_some_and(|it| {
+            let [to, cc, bcc, _] = &it.lines;
+            [to, cc, bcc]
+                .iter()
+                .any(|line| !line.read(cx).value().trim().is_empty())
+        })
     }
 
     pub fn is_suggesting(&self) -> bool {
@@ -361,7 +387,7 @@ impl Mail {
         let Some(draft) = mail_core::from_mailto(address, &senders.unwrap_or_default()) else {
             return false;
         };
-        self.begin(draft, window, cx);
+        self.begin(draft, vec![], window, cx);
         true
     }
 
@@ -409,7 +435,7 @@ impl Mail {
                     self.detach(last, cx);
                 }
             }
-            Act::Discard => self.discard(window, cx),
+            Act::Discard => self.discard(cx),
             Act::TakeBack => self.take_back(window, cx),
             Act::Close => {
                 let Some(compose) = &mut self.desk.compose else {
@@ -420,7 +446,7 @@ impl Mail {
                 }
                 let offered = compose.offer.take_if(|it| it.reply().is_some());
                 if compose.suggestions.take().is_none() && offered.is_none() {
-                    self.close_compose(window, cx);
+                    self.close_compose(cx);
                 }
                 cx.notify();
             }
@@ -430,7 +456,7 @@ impl Mail {
             Act::Copies => {
                 if let Some(compose) = &mut self.desk.compose {
                     compose.copies = true;
-                    compose.focus(Field::Cc, window, cx);
+                    compose.focus(Field::Bcc, window, cx);
                     cx.notify();
                 }
             }
@@ -456,13 +482,16 @@ impl Mail {
     }
 
     fn start(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.mailbox.can_change() || self.is_writing() {
+        if !self.mailbox.can_change() {
             return;
+        }
+        if self.is_writing() {
+            return self.show_letter(cx);
         }
         let store = self.drafts_store();
         let senders = store.hold().senders().unwrap_or_default();
         if act == Act::New {
-            return self.begin(mail_core::new_mail(&senders), window, cx);
+            return self.begin(mail_core::new_mail(&senders), vec![], window, cx);
         }
         let Some(message) = self.current().filter(|_| !self.first_sync).cloned() else {
             return;
@@ -518,18 +547,9 @@ impl Mail {
         if draft.files.iter().map(|file| file.bytes).sum::<u64>() > MOST_BYTES {
             self.say(TOO_LARGE.into(), cx);
         }
-        self.begin(draft, window, cx);
-        if act != Act::Forward {
-            let parts = message.parts.iter();
-            let keys = parts.map(|it| it.key.clone()).collect();
-            self.ask_for_replies(keys, cx);
-        }
-    }
-
-    pub fn writing_keys(&self) -> Option<&'static [(&'static str, &'static str)]> {
-        let compose = self.desk.compose.as_ref()?;
-        let offered = compose.offer.as_ref().and_then(|it| it.reply());
-        Some(if offered.is_some() { OFFER_KEYS } else { KEYS })
+        let parts = message.parts.iter().filter(|_| act != Act::Forward);
+        let answers = parts.map(|it| it.key.clone()).collect();
+        self.begin(draft, answers, window, cx);
     }
 
     /// Whether the keyboard goes to a suggested reply, and whether there are more of them.
@@ -561,51 +581,87 @@ impl Mail {
         let store = self.drafts_store();
         let found = store.hold().draft(id);
         match found {
-            Ok(Some(draft)) => self.begin(draft, window, cx),
+            Ok(Some(draft)) => self.begin(draft, vec![], window, cx),
             Ok(None) => self.desk_changed(cx),
             Err(error) => self.say(error.to_string().into(), cx),
         }
     }
 
-    fn begin(&mut self, mut draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
-        // Also puts away what is open already.
-        self.close_overlay(window, cx);
+    /// Opens a window with this draft. A reply may be suggested, if it answers these messages.
+    fn begin(
+        &mut self,
+        draft: Draft,
+        answers: Vec<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_writing() {
-            return;
+            return self.show_letter(cx);
         }
+        self.close_overlay(window, cx);
         self.stop_letters(cx);
         self.stop_going(cx);
         self.unsubscribing.leave();
         self.unsubscribing.said = None;
         self.desk.news = None;
         self.desk.discarded = None;
+        self.desk.opening = true;
+        let mail = cx.entity();
+        // The new window draws at once, and asks this one for what is in it.
+        cx.defer(move |cx| {
+            letter::open(mail, cx, move |mail, window, cx| {
+                mail.fill(draft, window, cx);
+                if !answers.is_empty() {
+                    mail.ask_for_replies(answers, cx);
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    /// Enter in a line goes on to the next one.
+    fn leave_field(&self, cx: &mut Context<Self>) {
+        let Some(compose) = &self.desk.compose else {
+            return;
+        };
+        let (window, mail) = (compose.window, cx.entity());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                mail.update(cx, |mail, cx| mail.step_field(true, window, cx));
+            });
+        });
+    }
+
+    /// Makes the fields for this draft, in the window that is for them.
+    fn fill(&mut self, mut draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.desk.opening = false;
         let problem = draft.failure.take().map(Into::into);
         let mut typing = vec![];
-        let mut line = |field: Field, value: &str, placeholder: &'static str| {
-            let line = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-            line.update(cx, |line, cx| {
-                line.set_value(value.to_owned(), window, cx);
-                line.set_selected_range(value.len()..value.len(), cx);
-            });
-            typing.push(cx.subscribe_in(
-                &line,
-                window,
-                move |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.typed(field, cx),
-                    InputEvent::PressEnter { .. } => this.step_field(true, window, cx),
-                    InputEvent::Blur => this.forget_suggestions(field, cx),
-                    InputEvent::Focus => {}
-                },
-            ));
-            line
-        };
+        let mut line =
+            |field: Field, value: &str| {
+                let line = cx.new(|cx| InputState::new(window, cx));
+                line.update(cx, |line, cx| {
+                    line.set_value(value.to_owned(), window, cx);
+                    line.set_selected_range(value.len()..value.len(), cx);
+                });
+                typing.push(cx.subscribe(
+                    &line,
+                    move |this: &mut Self, _, event: &InputEvent, cx| match event {
+                        InputEvent::Change => this.typed(field, cx),
+                        InputEvent::PressEnter { .. } => this.leave_field(cx),
+                        InputEvent::Blur => this.forget_suggestions(field, cx),
+                        InputEvent::Focus => {}
+                    },
+                ));
+                line
+            };
         let lines = [
-            line(Field::To, &draft.to, "Name or address"),
-            line(Field::Cc, &draft.cc, ""),
-            line(Field::Bcc, &draft.bcc, "Hidden from the others"),
-            line(Field::Subject, &draft.subject, "What it is about"),
+            line(Field::To, &draft.to),
+            line(Field::Cc, &draft.cc),
+            line(Field::Bcc, &draft.bcc),
+            line(Field::Subject, &draft.subject),
         ];
-        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Write here"));
+        let body = cx.new(|cx| TextareaState::new(window, cx));
         body.update(cx, |body, cx| {
             body.set_value(draft.body.clone(), window, cx);
             let end = match draft.id {
@@ -622,11 +678,11 @@ impl Mail {
             }),
         );
         let compose = Compose {
-            copies: !draft.cc.is_empty() || !draft.bcc.is_empty(),
+            window: window.window_handle(),
+            copies: !draft.bcc.is_empty(),
             changed: false,
             lines,
             body,
-            saved_at: None,
             problem,
             suggestions: None,
             offer: None,
@@ -732,7 +788,6 @@ impl Mail {
             Ok(()) => {
                 compose.draft = draft;
                 compose.changed = false;
-                compose.saved_at = Some(clock().into());
             }
             Err(error) => compose.problem = Some(format!("Not saved: {error}").into()),
         }
@@ -742,9 +797,9 @@ impl Mail {
         is_saved
     }
 
-    /// Keeps what is written, unless nothing is.
-    pub fn close_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_writing() {
+    /// Keeps what is written, unless nothing is, and closes its window.
+    pub fn close_compose(&mut self, cx: &mut Context<Self>) {
+        if self.desk.compose.is_none() {
             return;
         }
         if !self.save_written(cx) {
@@ -753,10 +808,12 @@ impl Mail {
             return self.say(problem.unwrap_or_default(), cx);
         }
         let compose = self.desk.compose.take();
+        if let Some(compose) = &compose {
+            Self::close_letter(compose.window, cx);
+        }
         let lost = compose.as_ref().map_or(0, |it| it.attaching);
         let kept = compose.is_some_and(|it| it.draft.id.is_some());
         let _ = self.drafts_store().hold().set_open_draft(None);
-        self.focus.focus(window, cx);
         if kept {
             self.last = None;
             self.failure = None;
@@ -803,8 +860,8 @@ impl Mail {
             compose.focus(Field::To, window, cx);
             return cx.notify();
         }
+        Self::close_letter(compose.window, cx);
         self.desk.compose = None;
-        self.focus.focus(window, cx);
         // So that Z takes back the mail, and not what was done before.
         self.last = None;
         self.slip = None;
@@ -813,11 +870,11 @@ impl Mail {
         self.desk_changed(cx);
     }
 
-    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn discard(&mut self, cx: &mut Context<Self>) {
         let Some(compose) = self.desk.compose.take() else {
             return;
         };
-        self.focus.focus(window, cx);
+        Self::close_letter(compose.window, cx);
         self.last = None;
         self.failure = None;
         if let Some(id) = compose.draft.id {
@@ -1075,7 +1132,6 @@ impl Mail {
                     .attach(&mut compose.draft, &name, &bytes)
                     .map_err(|error| error.to_string())?;
                 let _ = store.set_open_draft(compose.draft.id);
-                compose.saved_at = Some(clock().into());
                 Ok(())
             });
             if let Err(why) = result {
@@ -1166,194 +1222,105 @@ impl Mail {
 
     // How it looks
 
-    fn act_button(
-        &self,
-        id: &'static str,
-        name: &'static str,
-        key: &'static str,
-        act: Act,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// All of the window: the fields, the text, and what goes with it.
+    pub fn render_writing(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let compose = self.desk.compose.as_ref()?;
         let colors = look.colors;
-        let accent = act == Act::Send;
-        div()
-            .id(id)
+        let written = compose.body.entity_id();
+        let problem = compose.problem.clone().map(|problem| {
+            div()
+                .flex_none()
+                .px(px(SIDE))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(colors.line)
+                .text_color(colors.negative)
+                .child(bold(problem))
+        });
+        let sheet = div()
+            .id("sheet")
+            .relative()
+            .size_full()
             .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(10.))
-            .h(px(size::BUTTON_H))
-            .px(px(14.))
-            .rounded(px(size::RADIUS_BUTTON))
-            .set(text::BUTTON)
-            .cursor_pointer()
-            .when(accent, |this| {
-                this.bg(colors.accent)
-                    .text_color(colors.on_accent)
-                    .hover(move |style| style.bg(colors.accent_hover))
-            })
-            .when(!accent, |this| {
-                this.bg(colors.fill())
-                    .hover(move |style| style.bg(colors.fill_hover()))
-            })
-            .child(name)
-            .when(!key.is_empty(), |this| {
-                this.child(
-                    div()
-                        .text_color(if accent {
-                            colors.on_accent.opacity(0.75)
-                        } else {
-                            colors.muted
-                        })
-                        .child(crate::keys::sign(key)),
-                )
-            })
-            .on_click(cx.listener(move |this, _, window, cx| this.write(act, window, cx)))
+            .flex_col()
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                this.attach(written, paths.paths().to_vec(), cx);
+            }))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(colors.hover))
+            .child(self.render_fields(compose, look, cx))
+            .children(problem)
+            .child(self.render_editor(compose, look, cx))
+            .children(self.render_written_files(compose, look, cx))
+            .children(self.render_suggestions(compose, look, cx));
+        Some(sheet.into_any_element())
     }
 
-    /// The fields while a mail is written.
-    pub fn render_writing_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let compose = self.desk.compose.as_ref()?;
-        let Look { colors, layout } = look;
-        let narrow = layout == Layout::Narrow;
+    /// Who it goes to, what it is about and who it is from, each on a line, under the toolbar.
+    fn render_fields(&self, compose: &Compose, look: Look, cx: &mut Context<Self>) -> Div {
+        let colors = look.colors;
+        let row = |name: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(FIELD_H))
+                .ml(px(SIDE))
+                .pr(px(16.))
+                .border_b_1()
+                .border_color(colors.line)
+                .child(div().flex_none().text_color(colors.muted).child(name))
+        };
+        let fields = compose.fields().into_iter().filter_map(|field| {
+            let name = match field {
+                Field::To => "To:",
+                Field::Cc => "Cc:",
+                Field::Bcc => "Bcc:",
+                Field::Subject => "Subject:",
+                Field::Body => return None,
+            };
+            let input = Input::new(compose.line(field)?)
+                .appearance(false)
+                .h(px(28.))
+                .p_0()
+                .set(text::ROW)
+                .aria_label(name.trim_end_matches(':'));
+            let hidden = (field == Field::Cc && !compose.copies).then(|| {
+                let hint = ("⇧⌘B", "Bcc", Command::Write(Act::Copies));
+                self.render_hint("copies", hint, look, cx)
+            });
+            let line = row(name).child(div().flex_1().min_w_0().child(input));
+            Some(line.children(hidden))
+        });
+        let fields: Vec<_> = fields.collect();
         let senders = &self.desk.senders;
         let from = sender_of(senders, compose.draft.from.as_deref()).map(|ix| &senders[ix]);
-        let address = match (from, &self.desk.account) {
+        let from = match (from, &self.desk.account) {
+            (Some(sender), _) if !sender.name.is_empty() => {
+                format!("{} – {}", sender.name, sender.address)
+            }
             (Some(sender), _) => sender.address.clone(),
             (None, Some(account)) => account.clone(),
             (None, None) => fixtures::ME.into(),
         };
-        let label = |name: &'static str| {
-            div()
-                .flex_none()
-                .w(px(if narrow { 32. } else { 52. }))
-                .text_color(colors.muted)
-                .child(name)
-        };
-        let field = |field: Field, name: &'static str| {
-            let line = compose.line(field).expect("it is not the text");
-            let input = Input::new(line)
-                .appearance(false)
-                .h(px(28.))
-                .p_0()
-                .set(text::ROW);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(28.))
-                .child(label(name))
-                .child(div().flex_1().min_w_0().child(input))
-        };
-        let muted = |content: SharedString| {
-            div()
-                .set(text::META)
-                .truncate()
-                .text_color(colors.muted)
-                .child(content)
-        };
-        let copies = (!compose.copies).then(|| {
-            let hint = ("⇧⌘B", "Cc, Bcc", Command::Write(Act::Copies));
-            let hint = if narrow { ("", hint.1, hint.2) } else { hint };
-            self.render_hint("copies", hint, look, cx)
-        });
-        let more = compose.copies.then(|| {
-            let row = |it: Div| it.mt(px(COPY_H - 28.));
-            [row(field(Field::Cc, "Cc")), row(field(Field::Bcc, "Bcc"))]
-        });
-        let subject = compose.line(Field::Subject).expect("it is not the text");
-        let style = match layout {
-            Layout::Wide | Layout::Medium => text::SUBJECT,
-            Layout::Narrow => text::SUBJECT_390,
-        };
-        let subject = Input::new(subject)
-            .appearance(false)
-            .h(px(style.line_height + 2.))
-            .p_0()
-            .set(style);
-        let to = field(Field::To, "To").children(copies);
         let switch = (senders.len() > 1).then(|| {
             let hint = ("⇧⌘F", "Switch", Command::Write(Act::SwitchSender));
-            let hint = if narrow { ("", hint.1, hint.2) } else { hint };
             self.render_hint("switch-sender", hint, look, cx)
         });
-        if narrow {
-            return Some(
-                div()
-                    .w_full()
-                    .py(px(12.))
-                    .pr(px(16.))
-                    .pl(px(24.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .justify_between()
-                            .child(div().set(text::SENDER).child(compose.title()))
-                            .child(muted(compose.state())),
-                    )
-                    .child(to.mt(px(8.)))
-                    .children(more.into_iter().flatten())
-                    .child(
-                        div()
-                            .mt(px(9.))
-                            .pt(px(9.))
-                            .border_t_1()
-                            .border_color(colors.line)
-                            .child(subject),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .child(muted(format!("From {address}").into()).min_w_0())
-                            .children(switch),
-                    ),
-            );
-        }
-        let who = div()
+        let from = row("From:")
+            .child(div().flex_1().min_w_0().truncate().child(from))
+            .children(switch);
+        div()
             .flex_none()
-            .w(px(size::COLUMN_W))
-            .pl(px(24.))
-            .pr(px(16.))
-            .child(div().set(text::SENDER).child(compose.title()))
-            .child(muted(compose.state()))
-            .child(muted("From".into()))
-            .child(muted(address.into()))
-            .children(switch.map(|it| div().flex().pt(px(6.)).child(it)));
-        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
-        Some(
-            line.child(who).child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(to)
-                    .children(more.into_iter().flatten())
-                    .child(
-                        div()
-                            .mt(px(10.))
-                            .pt(px(10.))
-                            .border_t_1()
-                            .border_color(colors.line)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(label("Subject"))
-                            .child(div().flex_1().min_w_0().child(subject)),
-                    ),
-            ),
-        )
+            .pt(px(size::TITLE_BAR_H))
+            .bg(colors.text.opacity(0.03))
+            .children(fields)
+            // The last line goes from edge to edge, where the text begins.
+            .child(from.border_b_0())
+            .border_b_1()
+            .border_color(colors.line)
     }
 
-    /// The text, and what goes with it.
-    pub fn render_writing(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let compose = self.desk.compose.as_ref()?;
-        let Look { colors, layout } = look;
-        let narrow = layout == Layout::Narrow;
-        let side = px(24.);
+    fn render_editor(&self, compose: &Compose, look: Look, cx: &mut Context<Self>) -> Div {
         let mail = cx.entity().downgrade();
         let written = compose.body.entity_id();
         let editor = Textarea::new(&compose.body)
@@ -1378,17 +1345,29 @@ impl Mail {
             let below = compose.body.read(cx).value();
             self.render_offer(offer, &below, look, cx)
         });
-        let problem = compose.problem.clone().map(|problem| {
-            div()
-                .flex_none()
-                .px(px(24.))
-                .py(px(10.))
-                .border_b_1()
-                .border_color(colors.line)
-                .text_color(colors.negative)
-                .child(bold(problem))
-        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .pt(px(14.))
+            // The text area has a margin of its own.
+            .px(px(SIDE - 10.))
+            .child(div().relative().h_full().child(editor).children(offer))
+    }
+
+    fn render_written_files(
+        &self,
+        compose: &Compose,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let Look { colors, layout } = look;
         let files = &compose.draft.files;
+        let attaching = match compose.attaching {
+            0 if files.is_empty() => return None,
+            0 => None,
+            1 => Some("Attaching a file…".to_owned()),
+            count => Some(format!("Attaching {count} files…")),
+        };
         let total: u64 = files.iter().map(|file| file.bytes).sum();
         let chips = files.iter().enumerate().map(|(ix, file)| {
             div()
@@ -1402,6 +1381,7 @@ impl Mail {
                 .rounded(px(size::RADIUS_BUTTON))
                 .bg(colors.fill())
                 .set(text::META)
+                .cursor_pointer()
                 .hover(move |style| style.bg(colors.fill_hover()))
                 .child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
                 .child(div().min_w_0().truncate().child(file.name.clone()))
@@ -1417,19 +1397,18 @@ impl Mail {
                 )
         });
         let chips: Vec<_> = chips.collect();
-        let attaching = match compose.attaching {
-            0 => None,
-            1 => Some("Attaching a file…".to_owned()),
-            count => Some(format!("Attaching {count} files…")),
-        };
-        let has_files = !chips.is_empty();
-        let files = (has_files || attaching.is_some()).then(|| {
+        let says = attaching.unwrap_or_else(|| format!("{} of 25 MB", describe_size(total)));
+        let remove = (layout != Layout::Narrow && !files.is_empty()).then(|| {
+            let remove = Command::Write(Act::DetachLast);
+            self.render_hint("remove-last", ("⇧⌘U", "Remove the last", remove), look, cx)
+        });
+        Some(
             div()
                 .id("written-files")
                 .flex_none()
                 .max_h(px(112.))
                 .overflow_y_scroll()
-                .mx(side)
+                .mx(px(SIDE))
                 .py(px(10.))
                 .flex()
                 .flex_wrap()
@@ -1438,127 +1417,56 @@ impl Mail {
                 .border_t_1()
                 .border_color(colors.line)
                 .children(chips)
-                .child(
-                    div()
-                        .set(text::META)
-                        .text_color(colors.muted)
-                        .child(match attaching {
-                            Some(says) => says,
-                            None => format!("{} of 25 MB", describe_size(total)),
-                        }),
-                )
-                .when(!narrow && has_files, |this| {
-                    let remove = Command::Write(Act::DetachLast);
-                    this.child(self.render_hint(
-                        "remove-last",
-                        ("⇧⌘U", "remove the last", remove),
-                        look,
-                        cx,
-                    ))
-                })
-        });
-        let discard = Command::Write(Act::Discard);
-        let discard = match layout {
-            Layout::Narrow => ("", "Throw away", discard),
-            _ => ("⇧⌘ Delete", "Throw away", discard),
-        };
-        let foot = div()
-            .flex_none()
-            .h(px(size::EDITOR_FOOTER_H))
-            .mx(side)
-            .border_t_1()
-            .border_color(colors.line)
-            .flex()
-            .items_center()
-            .gap(px(if narrow { 10. } else { 12. }))
-            .child(self.act_button("send", "Send", "⌘ Enter", Act::Send, look, cx))
-            .child(self.act_button(
-                "attach",
-                "Attach",
-                if narrow { "" } else { "⌘U" },
-                Act::Attach,
-                look,
-                cx,
-            ))
-            .child(div().flex_1())
-            .child(self.render_hint("discard", discard, look, cx));
-        let sheet = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(colors.raised)
-            .when(layout == Layout::Medium, |this| this.mx(px(24.)))
-            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                this.attach(written, paths.paths().to_vec(), cx);
-            }))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(colors.hover))
-            .children(problem)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .pt(px(20.))
-                    // The text area has a margin of its own.
-                    .pl(px(14.))
-                    .pr(px(14.))
-                    .child(
-                        div()
-                            .relative()
-                            .h_full()
-                            .max_w(px(size::MESSAGE_MAX_W))
-                            .child(editor)
-                            .children(offer),
-                    ),
-            )
-            .children(files)
-            .child(foot)
-            .children(self.render_suggestions(compose, look, cx));
-        Some(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .child(sheet)
-                .into_any_element(),
+                .child(div().set(text::META).text_color(colors.muted).child(says))
+                .children(remove),
         )
     }
 
+    /// Who may be meant, under the field that is typed in.
     fn render_suggestions(
         &self,
         compose: &Compose,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let Look { colors, .. } = look;
+        let colors = look.colors;
         let found = compose.suggestions.as_ref()?;
+        let line = compose.fields().iter().position(|it| *it == found.field)?;
         let rows = found.people.iter().enumerate().map(|(ix, person)| {
             let named = person.name != person.address;
+            let here = ix == found.highlighted;
+            let (color, soft) = match here {
+                true => (colors.on_accent, colors.on_accent.opacity(0.8)),
+                false => (colors.text, colors.muted),
+            };
             div()
                 .id(("suggestion", ix))
-                .h(px(size::ROW_H))
-                .px(px(24.))
+                .h(px(30.))
+                .px(px(10.))
                 .flex()
                 .items_center()
-                .gap(px(12.))
-                .relative()
-                .group("row")
-                .child(match ix == found.highlighted {
-                    true => mark_current(&colors),
-                    false => mark_hovered(&colors),
+                .gap(px(8.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_color(color)
+                .map(|this| match here {
+                    true => this.bg(colors.accent),
+                    false => this.hover(move |style| style.bg(colors.fill_hover())),
                 })
                 .when(named, |this| {
-                    this.child(bold(person.name.clone()).max_w(relative(0.5)).truncate())
+                    this.child(
+                        div()
+                            .max_w(relative(0.6))
+                            .truncate()
+                            .child(person.name.clone()),
+                    )
                 })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(colors.muted)
+                        .text_color(soft)
                         .child(person.address.clone()),
                 )
                 // Before the field loses the keyboard, and the list with it.
@@ -1573,13 +1481,17 @@ impl Mail {
         Some(
             div()
                 .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
+                .top(px(size::TITLE_BAR_H + FIELD_H * (line + 1) as f32 - 2.))
+                .left(px(SIDE + 24.))
+                .right(px(16.))
+                .max_w(px(420.))
+                .p(px(5.))
                 .occlude()
-                .bg(colors.raised)
-                .border_b_1()
-                .border_color(colors.border)
+                .rounded(px(10.))
+                .bg(colors.ground)
+                .border_1()
+                .border_color(colors.line)
+                .shadow_lg()
                 .children(rows),
         )
     }
@@ -1628,14 +1540,12 @@ impl Mail {
             };
             // The key takes back what was done last, which may be something else by now.
             let key = if self.last.is_none() { "Z" } else { "" };
-            let undo = (key, "undo", Command::Write(Act::TakeBack));
+            let undo = (key, "Undo", Command::Write(Act::TakeBack));
             return Some(
                 row()
                     .child(bold(says).flex_none().text_color(colors.positive))
                     .child(about(&mail.to, &mail.subject))
-                    .when(!self.is_writing(), |this| {
-                        this.child(self.render_hint("undo-send", undo, look, cx))
-                    }),
+                    .child(self.render_hint("undo-send", undo, look, cx)),
             );
         }
         let find = |state: Leaving| self.desk.outbox.iter().find(move |it| it.state == state);
@@ -1720,7 +1630,7 @@ impl Mail {
                         if layout == Layout::Narrow {
                             ""
                         } else {
-                            "go on"
+                            "Go on"
                         },
                         open,
                     ),

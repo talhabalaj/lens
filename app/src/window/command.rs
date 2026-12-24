@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mail_core::{Act, Place, Status};
@@ -11,12 +11,10 @@ use crate::{
     Mail, compose,
     files::{self, Act as FileAct},
     keys,
-    lens::{bold, checkbox, mark_current, mark_hovered},
+    lens::{checkbox, mark_hovered, under},
     mailbox::{Attached, Message},
     places::{GOALS, Goal},
-    selection::conversations,
-    settings_view::Item,
-    theme::{Colors, Layout, Look, Typeset as _, px},
+    theme::{Colors, Look, Typeset as _, px},
     tokens::{size, text},
 };
 
@@ -83,6 +81,7 @@ pub enum Command {
     /// What works where, with every key.
     Keys,
     Settings,
+    Sidebar,
     Log,
     /// Everything about mail that the user writes.
     Write(compose::Act),
@@ -103,7 +102,7 @@ impl Command {
     }
 
     /// Whether it is about the mail that is current or selected.
-    fn is_about_mail(self) -> bool {
+    pub fn is_about_mail(self) -> bool {
         use compose::Act;
         self.changes_mail()
             || matches!(
@@ -132,9 +131,8 @@ pub enum Kind {
     /// The labels again, to see their mail.
     Places,
     Files,
-    /// Has no words to type, and neither have the settings.
+    /// Has no words to type.
     Brief,
-    Settings,
 }
 
 pub struct Overlay {
@@ -142,14 +140,12 @@ pub struct Overlay {
     pub input: Entity<InputState>,
     /// `None` when there is nothing to highlight, or when that entry is not there any more.
     mark: Option<Mark>,
-    /// Signing out from the settings waits for a second yes.
-    pub asked: bool,
     pub scroll: ScrollHandle,
     /// All there are.
     labels: Vec<SharedString>,
     about: About,
     /// They are for the selection, and not for the current conversation.
-    for_selection: bool,
+    pub for_selection: bool,
     /// One was put on or taken off.
     labeled: bool,
     _typing: Subscription,
@@ -178,7 +174,6 @@ pub enum Choice {
     Run(Command),
     /// A key that belongs to another place than the list of mail.
     Nothing,
-    Setting(Item),
     ToggleLabel(SharedString),
     CreateLabel(SharedString),
     ShowLabel(SharedString),
@@ -218,25 +213,6 @@ fn step(from: Option<usize>, forward: bool, count: usize) -> usize {
     }
 }
 
-const COMMAND_KEYS: &[(&str, &str)] = &[
-    ("Enter", "Run"),
-    ("Up", "Previous"),
-    ("Down", "Next"),
-    ("Esc", "Close"),
-];
-const PLACE_KEYS: &[(&str, &str)] = &[
-    ("Enter", "Show"),
-    ("Up", "Previous"),
-    ("Down", "Next"),
-    ("Esc", "Close"),
-];
-const LABEL_KEYS: &[(&str, &str)] = &[
-    ("Enter", "Toggle"),
-    ("Up", "Previous"),
-    ("Down", "Next"),
-    ("Esc", "Close"),
-];
-
 impl Mail {
     /// The entries that match what is typed, and how many there are in all.
     fn entries(&self, overlay: &Overlay, cx: &App) -> (Vec<Entry>, usize) {
@@ -247,7 +223,6 @@ impl Mail {
             Kind::Places => overlay.labels.iter().map(place_entry).collect(),
             Kind::Files => self.file_entries(),
             Kind::Brief => self.fact_entries(),
-            Kind::Settings => self.setting_entries(cx),
         };
         let count = entries.len();
         let query = overlay.query(cx);
@@ -319,8 +294,6 @@ impl Mail {
         let Some(overlay) = &self.overlay else { return };
         let mark = self.entries(overlay, cx).0.get(position).map(Entry::mark);
         if let Some(overlay) = &mut self.overlay {
-            // The question was about the other one.
-            overlay.asked &= overlay.mark == mark;
             overlay.mark = mark;
         }
     }
@@ -566,6 +539,7 @@ impl Mail {
         }
         add("App", "All keys", "?", Command::Keys);
         add("App", "Settings", "⌘,", Command::Settings);
+        add("App", "Show or hide the sidebar", "⌃⌘S", Command::Sidebar);
         add("App", "Show the log", "", Command::Log);
         entries
     }
@@ -580,7 +554,7 @@ impl Mail {
         let placeholder = match kind {
             Kind::Commands => "Type a command",
             Kind::Keys => "Find a key",
-            Kind::Settings | Kind::Brief => "",
+            Kind::Brief => "",
             Kind::Labels => "Type to find or create",
             Kind::Places => "Type to find a label",
             Kind::Files => "Type to filter",
@@ -590,7 +564,7 @@ impl Mail {
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         match kind {
-            Kind::Settings | Kind::Brief => self.focus.focus(window, cx),
+            Kind::Brief => self.focus.focus(window, cx),
             _ => input.update(cx, |input, cx| input.focus(window, cx)),
         }
         let typing = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -606,7 +580,6 @@ impl Mail {
             kind,
             input,
             mark: None,
-            asked: false,
             scroll: ScrollHandle::new(),
             labels: self.mailbox.labels(),
             about: self.about(),
@@ -621,7 +594,6 @@ impl Mail {
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.stop_asking();
         self.stop_brief();
-        self.close_compose(window, cx);
         if let Some(overlay) = self.overlay.take() {
             // Several labels can go on, but after that the selection ends like with any change.
             if overlay.for_selection && overlay.labeled {
@@ -665,7 +637,7 @@ impl Mail {
         let is_about_mail = match &choice {
             Choice::Run(command) => command.is_about_mail(),
             Choice::ToggleLabel(_) | Choice::CreateLabel(_) | Choice::File(_) => true,
-            Choice::Nothing | Choice::Setting(_) | Choice::ShowLabel(_) | Choice::Fact(_) => false,
+            Choice::Nothing | Choice::ShowLabel(_) | Choice::Fact(_) => false,
         };
         // The conversation left while the list was open, such as archived elsewhere.
         if is_about_mail && overlay.about != self.about() {
@@ -678,7 +650,6 @@ impl Mail {
                 self.run(command, window, cx);
             }
             Choice::Nothing => {}
-            Choice::Setting(item) => self.next_value(item, true, window, cx),
             Choice::File(ix) => self.act_on_file(ix, FileAct::Look, window, cx),
             Choice::Fact(ix) => self.use_fact(ix, cx),
             Choice::ShowLabel(name) => {
@@ -732,109 +703,17 @@ impl Mail {
         }
     }
 
-    pub fn overlay_hints(&self, cx: &App) -> Option<&'static [(&'static str, &'static str)]> {
-        if self.unsubscribing.is_asking() {
-            return Some(&[("Y", "Yes"), ("Esc", "No")]);
+    /// The keys that nobody would guess. Arrows, Enter and Esc do what they do everywhere.
+    pub fn overlay_hints(&self) -> Option<&'static [(&'static str, &'static str)]> {
+        match self.overlay.as_ref()?.kind {
+            Kind::Files if self.files.is_asking() => Some(&[("Y", "Open"), ("Esc", "Don't")]),
+            Kind::Files => Some(files::KEYS),
+            Kind::Brief => Some(self.brief_keys()),
+            Kind::Commands | Kind::Keys | Kind::Labels | Kind::Places => None,
         }
-        if let Some(keys) = self.writing_keys() {
-            return Some(keys);
-        }
-        Some(match self.overlay.as_ref()?.kind {
-            Kind::Commands | Kind::Keys => COMMAND_KEYS,
-            Kind::Settings => self.setting_keys(cx),
-            Kind::Labels => LABEL_KEYS,
-            Kind::Places => PLACE_KEYS,
-            Kind::Files if self.files.is_asking() => &[("Y", "Open"), ("Esc", "Don't")],
-            Kind::Files => files::KEYS,
-            Kind::Brief => self.brief_keys(),
-        })
     }
 
-    /// The field while a command is typed. Choosing labels leaves the message there.
-    pub fn render_command_line(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let overlay = self.overlay.as_ref()?;
-        let (title, key, what, tip) = match overlay.kind {
-            Kind::Commands => (
-                "Command",
-                "⌘K",
-                "commands",
-                " Each one shows its key, so next time you can skip this.",
-            ),
-            Kind::Keys => ("Keys", "?", "keys", " Enter does what the key does."),
-            _ => return None,
-        };
-        let Look { colors, layout } = look;
-        let (entries, count) = self.entries(overlay, cx);
-        // Whom a command is about, and which message or how many.
-        let current = self.current();
-        let about = current.map(|message| match self.acts_on_selection() {
-            true => {
-                let count = conversations(self.list.selected());
-                (count.into(), SharedString::from("selected"))
-            }
-            false => (message.sender.clone(), message.subject.clone()),
-        });
-        let muted = |content: SharedString| {
-            div()
-                .set(text::META)
-                .truncate()
-                .text_color(colors.muted)
-                .child(content)
-        };
-        let input = Input::new(&overlay.input)
-            .appearance(false)
-            .h(px(36.))
-            .p_0()
-            .set(text::COMMAND);
-        let found = format!("{} of {count} {what}.", entries.len());
-        let line = div().w_full().py(px(14.)).flex().pr(layout.margin());
-        Some(match layout {
-            Layout::Wide | Layout::Medium => line
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(size::COLUMN_W))
-                        .pl(px(24.))
-                        .pr(px(12.))
-                        .child(div().set(text::SENDER).child(title))
-                        .when_some(about, |this, (who, _)| {
-                            this.child(muted(format!("On {who}").into()))
-                        }),
-                )
-                .child(
-                    div().flex_1().min_w_0().pr(px(16.)).child(input).child(
-                        div()
-                            .mt(px(6.))
-                            .truncate()
-                            .text_color(colors.muted)
-                            .child(format!("{found}{tip}")),
-                    ),
-                ),
-            Layout::Narrow => line
-                .flex_col()
-                .pl(px(24.))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .justify_between()
-                        .child(div().set(text::SENDER).child(title))
-                        .child(muted(key.into())),
-                )
-                .child(div().mt(px(8.)).child(input))
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .text_color(colors.muted)
-                        .when_some(about, |this, (who, _)| {
-                            this.child(div().truncate().child(format!("Acting on {who}.")))
-                        })
-                        .child(found),
-                ),
-        })
-    }
-
-    /// What can be chosen, in place of the list.
+    /// What can be chosen, below the field.
     pub fn render_results(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
         if overlay.kind == Kind::Files {
@@ -843,19 +722,14 @@ impl Mail {
         if overlay.kind == Kind::Brief {
             return self.render_brief(look, cx);
         }
-        if overlay.kind == Kind::Settings {
-            return Some(self.render_settings(look, cx));
-        }
         let Look { colors, layout } = look;
         let (entries, count) = self.entries(overlay, cx);
         let query = overlay.query(cx);
         let empty = entries.is_empty();
-        let mut group = "";
         let rows: Vec<_> = entries
             .into_iter()
             .enumerate()
             .map(|(ix, entry)| {
-                let first = std::mem::replace(&mut group, entry.group) != entry.group;
                 let (highlighted, mark) = (overlay.is_marked(&entry), entry.mark());
                 let row = div()
                     .id(("choice", ix))
@@ -867,15 +741,20 @@ impl Mail {
                     .relative()
                     .group("row")
                     .child(match highlighted {
-                        true => mark_current(&colors),
+                        true => under(colors.accent),
                         false => mark_hovered(&colors),
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose(Some(mark.clone()), window, cx);
                     }));
                 let row = named(row, &entry, highlighted);
+                let colors = match highlighted {
+                    true => colors.on_accent(),
+                    false => colors,
+                };
+                let row = row.text_color(colors.text);
                 match overlay.kind {
-                    Kind::Commands | Kind::Keys => command_row(row, &entry, first, &query, look),
+                    Kind::Commands | Kind::Keys => command_row(row, &entry, &query, &colors),
                     _ => label_row(row, &entry, &query, &colors),
                 }
             })
@@ -895,109 +774,20 @@ impl Mail {
             .overflow_y_scroll()
             .track_scroll(&overlay.scroll)
             .children(rows);
-        let none = empty.then(|| {
-            div()
-                .h(px(size::ROW_H))
-                .flex()
-                .items_center()
-                .pl(px(match (overlay.kind, layout) {
-                    (Kind::Labels | Kind::Places, _) => 20.,
-                    (_, Layout::Wide | Layout::Medium) => size::COLUMN_W,
-                    (_, Layout::Narrow) => 24.,
-                }))
-                .text_color(colors.muted)
-                .child(match count {
-                    0 if overlay.kind == Kind::Places => "You have no labels",
-                    _ => "Nothing matches",
-                })
-        });
-        if matches!(overlay.kind, Kind::Commands | Kind::Keys) {
-            return Some(if let Some(none) = none {
-                none.flex_1().into_any_element()
-            } else {
-                list.into_any_element()
-            });
+        if !empty {
+            return Some(list.into_any_element());
         }
-        let filter = div()
-            .flex_none()
+        let nothing = div()
             .h(px(size::ROW_H))
-            .mr(layout.margin())
-            .ml(px(20.))
             .flex()
             .items_center()
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                div().flex_1().min_w_0().pr(px(12.)).child(
-                    Input::new(&overlay.input)
-                        .appearance(false)
-                        .h(px(24.))
-                        .p_0()
-                        .set(text::ROW),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .set(text::META)
-                    .text_color(colors.muted)
-                    .child(match (overlay.for_selection, count) {
-                        // The only place for it on a narrow window.
-                        (true, _) => format!("for {}", conversations(self.list.selected())),
-                        (_, 1) => "1 label".into(),
-                        _ => format!("{count} labels"),
-                    }),
-            );
-        Some(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .when(layout != Layout::Narrow, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .w(px(164.))
-                            .pl(px(24.))
-                            .pr(px(12.))
-                            .pt(px(10.))
-                            .child(
-                                bold(match overlay.for_selection {
-                                    true => {
-                                        format!("Label {}", conversations(self.list.selected()))
-                                    }
-                                    false if overlay.kind == Kind::Places => "Go to a label".into(),
-                                    false => "Label this message".into(),
-                                })
-                                .text_color(colors.accent),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.))
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .text_color(colors.muted)
-                                    .child(match overlay.kind {
-                                        Kind::Places => "Enter shows the mail with that label.",
-                                        _ => "Enter adds the label, or takes it off.",
-                                    }),
-                            ),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .child(filter)
-                        .children(none)
-                        .child(list),
-                )
-                .into_any_element(),
-        )
+            .px(px(20.))
+            .text_color(colors.muted)
+            .child(match count {
+                0 if overlay.kind == Kind::Places => "You have no labels",
+                _ => "Nothing matches",
+            });
+        Some(nothing.into_any_element())
     }
 }
 
@@ -1026,54 +816,36 @@ fn named(row: Stateful<Div>, entry: &Entry, highlighted: bool) -> Stateful<Div> 
     )
 }
 
-fn command_row(
-    row: Stateful<Div>,
-    entry: &Entry,
-    first: bool,
-    query: &str,
-    look: Look,
-) -> Stateful<Div> {
-    let Look { colors, layout } = look;
-    let name = matched(&entry.name, query, &colors);
+fn command_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) -> Stateful<Div> {
     let shortcut = div()
         .set(text::KEY_NAME)
         .flex_none()
+        .min_w(px(64.))
+        .text_right()
         .text_color(colors.muted)
         .child(keys::sign(&entry.shortcut));
-    if layout == Layout::Narrow {
-        return row
-            .pl(px(24.))
-            .gap(px(8.))
-            // With large text the group gives way, and not the name.
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.7))
-                    .truncate()
-                    .child(name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .set(text::SMALL)
-                    .text_color(colors.muted)
-                    .child(entry.group),
-            )
-            .child(shortcut.min_w(px(76.)).text_right());
-    }
-    row.child(
-        div()
-            .flex_none()
-            .w(px(size::COLUMN_W))
-            .pl(px(24.))
-            .text_color(colors.muted)
-            .when(first, |this| this.child(entry.group)),
-    )
-    .child(div().flex_1().min_w_0().truncate().child(name))
-    .child(shortcut)
+    row.pl(px(20.))
+        .pr(px(18.))
+        .gap(px(8.))
+        // With large text the group gives way, and not the name.
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.7))
+                .truncate()
+                .child(matched(&entry.name, query, colors)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .set(text::SMALL)
+                .text_color(colors.muted)
+                .child(entry.group),
+        )
+        .child(shortcut)
 }
 
 fn place_entry(label: &SharedString) -> Entry {

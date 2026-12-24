@@ -8,7 +8,7 @@ use mail_core::{Place, Status};
 use crate::{
     Mail,
     command::Command,
-    glass::symbol,
+    glass::{Sidebar, symbol},
     keys,
     lens::bold,
     mailbox::Mailbox,
@@ -17,7 +17,7 @@ use crate::{
     tokens::{size, text},
 };
 
-fn icon_of_split(name: &str) -> &'static str {
+pub fn icon_of_split(name: &str) -> &'static str {
     match name {
         "Updates" => "bell",
         "Promotions" => "megaphone",
@@ -55,21 +55,29 @@ fn leads_to(goal: Goal, place: &Place) -> bool {
 }
 
 impl Mail {
-    /// The glass under it, from the top of the window to the bottom.
-    pub fn render_rail_glass(&self, look: Look) -> Option<Div> {
-        self.has_rail(look.layout).then(|| {
+    /// What is under it, from the top of the window to the bottom.
+    pub fn render_rail_ground(&self, look: Look, cx: &App) -> Option<Div> {
+        self.has_rail(look.layout, cx).then(|| {
             div()
                 .absolute()
-                .top(px(size::RAIL_GAP))
-                .bottom(px(size::RAIL_GAP))
-                .left(px(size::RAIL_GAP))
-                .w(px(size::RAIL_W - 2. * size::RAIL_GAP))
-                .child(self.glass.sidebar(px(18.), &look.colors))
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(px(size::RAIL_W))
+                .child(Sidebar::show(self.sidebar.as_ref(), &look.colors))
+                .child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .bg(look.colors.accent.opacity(0.05))
+                        .border_r_1()
+                        .border_color(look.colors.line),
+                )
         })
     }
 
     pub fn render_rail(&self, look: Look, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        if !self.has_rail(look.layout) {
+        if !self.has_rail(look.layout, cx) {
             return None;
         }
         let colors = look.colors;
@@ -121,9 +129,7 @@ impl Mail {
                 names[ix].into(),
                 here,
             )
-            .when(Some(ix) == next && !self.is_writing(), |this| {
-                this.child(key("Tab"))
-            })
+            .when(Some(ix) == next, |this| this.child(key("Tab")))
             .when(unread[ix] > 0, |this| {
                 let count = div().flex_none().min_w(px(16.)).text_right();
                 let count = count.text_size(px(12.)).text_color(colors.muted);
@@ -131,9 +137,7 @@ impl Mail {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_overlay(window, cx);
-                if !this.is_writing() {
-                    this.show_split(ix, cx);
-                }
+                this.show_split(ix, cx);
             }))
         });
         let splits: Vec<_> = splits.collect();
@@ -155,9 +159,6 @@ impl Mail {
                 .child(key(keys))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_overlay(window, cx);
-                    if this.is_writing() {
-                        return;
-                    }
                     // The place is still there, under what the search found.
                     if is_open && this.search.is_some() {
                         this.leave_search(cx);
@@ -218,9 +219,9 @@ impl Mail {
                 .flex_none()
                 .w(px(size::RAIL_W))
                 .h_full()
-                .pl(px(size::RAIL_GAP * 2.))
-                .pr(px(size::RAIL_GAP * 2.))
-                .pb(px(size::RAIL_GAP + 10.))
+                .pt(px(size::TITLE_BAR_H))
+                .px(px(size::RAIL_GAP))
+                .pb(px(14.))
                 .flex()
                 .flex_col()
                 .child(list)

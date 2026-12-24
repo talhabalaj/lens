@@ -104,7 +104,7 @@ impl Mail {
             let entries: Vec<_> = items.iter().map(entry).collect();
             let chosen = mac::menu(&entries).and_then(|at| items.get(at)?.as_ref());
             if let Some(&(command, ..)) = chosen {
-                let _ = mail.update_in(cx, |mail, window, cx| {
+                let _ = crate::update_here(&mail, cx, |mail, window, cx| {
                     mail.run_from_menu(&key, command, window, cx);
                 });
             }
@@ -124,9 +124,6 @@ impl Mail {
             return;
         };
         self.close_overlay(window, cx);
-        if self.is_writing() {
-            return;
-        }
         if self.selects_row(row) {
             return self.run(command, window, cx);
         }

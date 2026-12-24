@@ -26,8 +26,9 @@ image = { version = "0.25.10", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "block2", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSBox", "NSColor", "NSColorSpace", "NSDockTile", "NSEvent", "NSFontDescriptor", "NSGlassEffectView", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSString", "NSURL"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "block2", "NSAccessibilityProtocols", "NSAlert", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSColorSpace", "NSControl", "NSDockTile", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSGridView", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSPopUpButton", "NSResponder", "NSSearchField", "NSSearchToolbarItem", "NSSplitView", "NSSplitViewController", "NSSplitViewItem", "NSStackView", "NSText", "NSTextField", "NSToolbar", "NSToolbarItem", "NSToolbarItemGroup", "NSTrackingSeparatorToolbarItem", "NSView", "NSViewController", "NSVisualEffectView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSNotification", "NSString", "NSURL"] }
+raw-window-handle = "=0.6.2"
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationRequest", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [features]

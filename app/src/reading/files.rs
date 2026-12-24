@@ -6,7 +6,6 @@ use std::{
     sync::Arc,
 };
 
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use mail_core::files::{self, Opened, Risk};
@@ -369,112 +368,44 @@ impl Mail {
             .child(self.render_hint("files", ("D", "Files", Command::Files), look, cx))
     }
 
-    /// The list of files, in place of the list.
+    /// How many there are, or what became of the last one.
+    pub fn files_note(&self) -> SharedString {
+        match (&self.files.says, self.files.list.len()) {
+            (Some(says), _) => says.clone(),
+            (None, 1) => "1 file".into(),
+            (None, count) => format!("{count} files").into(),
+        }
+    }
+
+    /// The list of files, below the field.
     pub fn render_files(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let overlay = self.overlay.as_ref()?;
-        let Look { colors, layout } = look;
-        let narrow = layout == Layout::Narrow;
+        if let Some((ix, act)) = self.files.asked {
+            return Some(self.render_question(ix, act, look, cx).into_any_element());
+        }
         let shown = self.shown_files(cx);
-        let count = self.files.list.len();
-        let note: SharedString = match &self.files.says {
-            Some(says) => says.clone(),
-            None if count == 1 => "1 file".into(),
-            None => format!("{count} files").into(),
-        };
-        let filter = div()
-            .flex_none()
-            .h(px(size::ROW_H))
-            .mr(layout.margin())
-            .ml(px(if narrow { 24. } else { 20. }))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(colors.border)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&overlay.input)
-                        .appearance(false)
-                        .h(px(24.))
-                        .p_0()
-                        .set(text::ROW),
-                ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(relative(0.7))
-                    .truncate()
-                    .set(text::META)
-                    .text_color(colors.muted)
-                    .child(note),
-            );
         let highlighted = self.highlighted_file(cx);
         let rows = shown
             .iter()
             .map(|&ix| self.render_file(ix, highlighted == Some(ix), look, cx));
         let rows: Vec<_> = rows.collect();
-        let list = div()
-            .id("choices")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&overlay.scroll)
-            .children(rows)
-            .when(shown.is_empty(), |this| {
-                this.child(
-                    div()
-                        .py(px(10.))
-                        .pl(px(20.))
-                        .text_color(colors.muted)
-                        .child("Nothing matches"),
-                )
-            });
-        let content = match self.files.asked {
-            Some((ix, act)) => self.render_question(ix, act, look, cx),
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(filter)
-                .child(list),
-        };
-        let about = div()
-            .flex_none()
-            .w(px(164.))
-            .pl(px(24.))
-            .pr(px(12.))
-            .pt(px(10.))
-            .child(bold("Attached files").text_color(colors.accent))
-            .when(!self.files.is_asking(), |this| {
-                this.children(
-                    [
-                        ("Enter", "looks at it"),
-                        ("⌘ Enter", "opens it"),
-                        ("⌘S", "saves it in Downloads"),
-                        ("⇧⌘S", "asks where"),
-                    ]
-                    .map(|(key, does)| {
-                        div()
-                            .mt(px(4.))
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(colors.muted)
-                            .child(bold(crate::keys::sign(key)).text_color(colors.text))
-                            .child(does)
-                    }),
-                )
-            });
         Some(
             div()
+                .id("choices")
                 .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .when(!narrow, |this| this.child(about))
-                .child(content)
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&overlay.scroll)
+                .children(rows)
+                .when(shown.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .py(px(10.))
+                            .pl(px(20.))
+                            .text_color(look.colors.muted)
+                            .child("Nothing matches"),
+                    )
+                })
                 .into_any_element(),
         )
     }
