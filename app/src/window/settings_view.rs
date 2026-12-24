@@ -568,12 +568,13 @@ impl Mail {
                 .px(px(10.))
                 .py(px(3.))
                 .rounded(px(size::RADIUS_BUTTON))
-                .border_1()
-                .border_color(if on { colors.accent } else { colors.border })
                 .when(on, |this| {
                     this.bg(colors.accent).text_color(colors.on_accent)
                 })
-                .when(!on, |this| this.hover(move |style| style.bg(colors.line)))
+                .when(!on, |this| {
+                    this.bg(colors.fill())
+                        .hover(move |style| style.bg(colors.fill_hover()))
+                })
                 .cursor_pointer()
                 .set(text::BUTTON)
                 .when(item == Item::Accent, |this| {
@@ -615,7 +616,7 @@ impl Mail {
                 .child(button(0, SharedString::from(*name), false).role(Role::Button)),
         };
         let wide = look.layout != Layout::Narrow;
-        let controls = controls.flex().flex_wrap().gap(px(8.));
+        let controls = controls.flex().flex_wrap().gap(px(6.));
         div().child(controls.when(wide, Styled::justify_end))
     }
 
@@ -635,24 +636,39 @@ impl Mail {
         let highlighted = self.highlighted_item(cx);
         let narrow = layout == Layout::Narrow;
         let mut group = "";
-        let rows = self.setting_rows(cx).into_iter().enumerate();
+        let rows = self.setting_rows(cx);
+        let groups: Vec<_> = rows.iter().map(|row| row.group).collect();
         let rows: Vec<_> = rows
+            .into_iter()
+            .enumerate()
             .map(|(ix, row)| {
                 let first = std::mem::replace(&mut group, row.group) != row.group;
                 let value = row.value();
                 let item = row.item;
                 let highlighted = highlighted == Some(item);
+                let last = groups.get(ix + 1) != Some(&row.group);
+                // Those that belong together are on one card.
+                let round = px(12.);
                 let line = div()
-                    .id(("setting", ix))
                     .relative()
+                    .py(px(10.))
+                    .px(px(16.))
+                    .bg(colors.hover)
+                    .when(first, |this| this.rounded_t(round))
+                    .when(last, |this| this.rounded_b(round))
+                    .when(!first, |this| {
+                        let line = div().absolute().top_0().left(px(16.)).right(px(16.));
+                        this.child(line.h(gpui_kit::px(1.)).bg(colors.line))
+                    })
+                    .when(highlighted, |this| this.child(mark_current(&colors)));
+                let place = div()
+                    .id(("setting", ix))
                     .flex_none()
                     .w_full()
-                    .py(px(12.))
-                    .pl(px(24.))
-                    .pr(layout.margin())
-                    .when(first && ix > 0, |this| {
-                        this.border_t_1().border_color(colors.line)
-                    })
+                    .max_w(px(820.))
+                    .pl(px(if narrow { 12. } else { 20. }))
+                    .pr(px(if narrow { 12. } else { 20. }))
+                    .when(last, |this| this.pb(px(14.)))
                     .role(Role::ListBoxOption)
                     .aria_label(match value.is_empty() {
                         true => row.name.into(),
@@ -660,11 +676,7 @@ impl Mail {
                     })
                     .aria_description(row.about.clone())
                     .aria_selected(highlighted)
-                    .when(highlighted, |this| {
-                        this.bg(colors.raised)
-                            .child(mark_current(&colors))
-                            .aria_active_descendant()
-                    })
+                    .when(highlighted, Stateful::aria_active_descendant)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.highlight_setting(item, cx);
                         cx.notify();
@@ -676,25 +688,25 @@ impl Mail {
                     .child(row.about.clone());
                 let about = (!row.about.is_empty()).then_some(about);
                 let name = div().font_weight(FontWeight::SEMIBOLD).child(row.name);
-                let group = div().text_color(colors.muted).child(row.group);
+                let group = div()
+                    .px(px(16.))
+                    .pb(px(5.))
+                    .set(text::SECTION)
+                    .text_color(colors.muted)
+                    .child(row.group);
+                let place = place.when(first, |this| this.child(group));
                 let control = self.render_control(&row, ix, look, cx);
                 if narrow {
-                    return line
-                        .when(first, |this| this.child(group.set(text::META)))
-                        .child(name)
-                        .children(about)
-                        .child(control.mt(px(8.)));
+                    let line = line.child(name).children(about);
+                    return place.child(line.child(control.mt(px(8.))));
                 }
-                line.flex()
-                    .gap(px(24.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(136.))
-                            .when(first, |this| this.child(group)),
-                    )
-                    .child(div().flex_1().min_w_0().child(name).children(about))
-                    .child(control.flex_none().max_w(relative(0.5)))
+                place.child(
+                    line.flex()
+                        .items_center()
+                        .gap(px(24.))
+                        .child(div().flex_1().min_w_0().child(name).children(about))
+                        .child(control.flex_none().max_w(relative(0.64))),
+                )
             })
             .collect();
         let title = div()

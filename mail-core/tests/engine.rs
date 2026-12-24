@@ -572,6 +572,49 @@ fn asks_again_when_the_search_is_behind() {
 }
 
 #[test]
+fn reports_mail_again_that_turns_out_to_be_in_the_primary_tab() {
+    let fake = mailbox(3);
+    let run = run(&fake, &database("sorted-later"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.settle(), Status::UpToDate);
+    let update = |ix: usize| {
+        let mut message = plain(ix);
+        message["labelIds"] = serde_json::json!(["INBOX", "UNREAD", "CATEGORY_UPDATES"]);
+        message
+    };
+    let news = || {
+        run.wait_for(|event| match event {
+            Event::NewMail(new) => Some(new.into_iter().map(|new| new.id).collect::<Vec<_>>()),
+            _ => None,
+        })
+    };
+    fake.state().add(update(51));
+    fake.deliver(update(50));
+    let mut first = news();
+    first.sort();
+    assert_eq!(first, ["m50", "m51"]);
+    assert!(
+        run.store
+            .inbox()
+            .unwrap()
+            .iter()
+            .take(2)
+            .all(|it| !it.primary)
+    );
+    fake.state().messages.last_mut().unwrap()["primary"] = true.into();
+    // Nobody asks for this sync, and Gmail says nothing either.
+    assert_eq!(news(), ["m50"]);
+    // The other one stays where it is, and in the end Gmail is left alone.
+    std::thread::sleep(Duration::from_secs(4));
+    let asked = fake.state().calls["/me/messages"];
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(fake.state().calls["/me/messages"], asked);
+    while let Ok(event) = run.events.try_recv() {
+        assert!(!matches!(event, Event::NewMail(_)));
+    }
+}
+
+#[test]
 fn completes_conversations_after_a_rate_limit_without_a_sync() {
     let fake = mailbox(1);
     let mut answer = plain(2);

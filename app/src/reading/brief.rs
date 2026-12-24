@@ -9,7 +9,7 @@ use mail_core::{Brief, Fact, FactKind, Helper, Leash};
 use crate::{
     Mail,
     command::{Choice, Command, Entry, Kind},
-    lens::{bold, mark_current},
+    lens::{bold, mark_current, mark_hovered},
     links::logs_opens,
     replies, settings,
     theme::{Layout, Look, Typeset as _, px},
@@ -380,7 +380,7 @@ impl Mail {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colors.accent)
                 .cursor_pointer()
-                .hover(move |style| style.text_color(colors.text).bg(colors.line))
+                .hover(move |style| style.bg(colors.fill()))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -417,14 +417,11 @@ impl Mail {
             .role(Role::ListBoxOption)
             .aria_label(format!("{}: {}", fact.name, fact.to_copy()))
             .aria_selected(highlighted)
+            .group("row")
             .when(highlighted, |this| {
-                this.bg(colors.raised)
-                    .child(mark_current(&colors))
-                    .aria_active_descendant()
+                this.child(mark_current(&colors)).aria_active_descendant()
             })
-            .when(!highlighted, |this| {
-                this.hover(move |style| style.bg(colors.hover))
-            })
+            .when(!highlighted, |this| this.child(mark_hovered(&colors)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.highlight(ix, cx);
                 cx.notify();

@@ -25,7 +25,7 @@ Preconditions: a fresh `lens start`. `f0` is the first row.
 - **Undo.** `lens do 'key z' 'wait 800'`. `f0` is back at the top, `lens gmail changes` ends with a line that adds `INBOX` to `f0`, and
   `lens db "SELECT count(*) FROM message_labels WHERE message_id = 'f0' AND label_id = 'INBOX'"` prints `1`.
 - **Star.** `lens do 'key s' 'wait 500'`: the star in the row, and `STARRED` for `f0` in the database and in the changes.
-- **Several.** `lens do 'key home' 'key shift-down' 'key shift-down' 'wait 300'`, `lens shot triage-many` with 3 selected.
+- **Several.** `lens do 'key home' 'key shift-down' 'key shift-down' 'wait 300'`, `lens shot triage-many` with “3 selected” under the title.
   `lens do 'key e' 'wait 800'`: all three are gone. `lens do 'key z' 'wait 800'`: all three are back.
 
 ## Gotchas

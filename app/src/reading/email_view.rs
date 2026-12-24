@@ -133,7 +133,7 @@ impl Page {
 
 const TEXT_STYLE: &str = "
 :root{color-scheme:light dark}
-body{margin:0;padding:28px 40px 48px;max-width:640px;font:15px/24px ui-rounded,-apple-system,sans-serif;color:var(--text);background:var(--raised);overflow-wrap:anywhere}
+body{margin:0;padding:22px 24px 48px;max-width:640px;font:15px/24px -apple-system,sans-serif;color:var(--text);background:var(--raised);overflow-wrap:anywhere}
 p{margin:0 0 16px}a{color:inherit}
 @media(max-width:560px){body{padding:20px 24px 40px}}
 ";
@@ -221,7 +221,7 @@ const FOLDED: usize = 4;
 
 const CONVERSATION_STYLE: &str = "
 :root{color-scheme:light dark}
-body{margin:0;font:14px/20px ui-rounded,-apple-system,sans-serif;color:var(--text);background:var(--well);overflow-wrap:anywhere}
+body{margin:0;font:14px/20px -apple-system,sans-serif;color:var(--text);background:var(--well);overflow-wrap:anywhere}
 summary{list-style:none;display:flex;align-items:baseline;gap:16px;padding:10px 16px 9px 24px;border-bottom:1px solid var(--edge);cursor:default;-webkit-user-select:none}
 summary::-webkit-details-marker{display:none}
 summary:hover{background:var(--hover)}
@@ -234,11 +234,11 @@ summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 time{flex:none;font-size:12px;color:var(--muted)}
 [open]>summary>.about,[open]>summary>.full{display:block}
 [open]>summary{background:var(--raised);border-color:transparent;padding-top:18px;gap:10px}
-[open]>summary>.who{width:auto;max-width:50%;font-weight:700}
+[open]>summary>.who{width:auto;max-width:50%;font-weight:600}
 [open]>summary>.about{font-size:13px}
 [open]{border-bottom:1px solid var(--edge)}
 [open]:last-child{border:0;min-height:100vh;background:var(--raised)}
-.more>summary{color:var(--accent);font-weight:700;font-size:13px}
+.more>summary{color:var(--accent);font-weight:600;font-size:13px}
 .more[open]{border:0}
 .more[open]>summary{display:none}
 .files,.text,.missing{background:var(--raised);padding:0 40px 0 24px}
@@ -513,7 +513,7 @@ pub fn letter_links(letters: &[(&str, usize)]) -> String {
             const inside = host.attachShadow({{ mode: 'closed' }});
             const look = make('style');
             look.textContent = `b{{position:absolute;padding:0 5px;border-radius:3px;background:#{accent:06x};
-                color:#{text:06x};font:700 12px/17px ui-rounded,-apple-system,sans-serif;text-transform:uppercase;
+                color:#{text:06x};font:700 12px/17px -apple-system,sans-serif;text-transform:uppercase;
                 white-space:nowrap;box-shadow:0 0 0 1px #fff,0 1px 4px #0006}}b.off{{display:none}}`;
             inside.append(look);
             const links = self[Symbol.for('lens links')] ?? [];

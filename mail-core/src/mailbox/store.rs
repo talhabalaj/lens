@@ -601,6 +601,17 @@ impl Store {
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether the conversation of this message is in the primary tab.
+    pub(crate) fn is_primary(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM messages o JOIN primary_tab p ON p.message_id = o.id
+                 WHERE o.thread_id = (SELECT thread_id FROM messages WHERE id = ?1)",
+            )?
+            .exists([id])?)
+    }
+
     /// Those of these messages that the user should hear about.
     pub(crate) fn news(&self, ids: &[String]) -> Result<Vec<NewMail>> {
         let mut query = self.db.prepare_cached(

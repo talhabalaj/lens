@@ -12,7 +12,8 @@
 //! `outgoing` prints the mail that was sent, `drafts` how many there are, and `draft TEXT` begins one
 //! elsewhere. The next mail is `reject`ed, `vanish`es, or gets `lost`; or it is sent without an
 //! answer: `unanswered`. With `phone`, the next draft goes out from a phone as soon as it is saved,
-//! and the app does not hear that it was saved.
+//! and the app does not hear that it was saved. `late` is new mail for the primary tab that is labeled
+//! as an update, and that the search finds there only two seconds later.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -368,6 +369,20 @@ fn main() {
             }
             (answer @ ("refuse" | "accept"), _) => {
                 REFUSES.store(answer == "refuse", Ordering::Relaxed);
+                continue;
+            }
+            ("late", _) => {
+                let mut new = sample(next / 5 * 5 + 3, now(), list);
+                let id = format!("late{next}");
+                new["id"] = id.as_str().into();
+                new["threadId"] = id.as_str().into();
+                new["labelIds"] = serde_json::json!(["INBOX", "UNREAD", "CATEGORY_UPDATES"]);
+                next += 1;
+                fake.deliver(new);
+                std::thread::sleep(Duration::from_secs(2));
+                let mut state = fake.state();
+                let mut messages = state.messages.iter_mut();
+                messages.find(|it| it["id"] == *id).unwrap()["primary"] = true.into();
                 continue;
             }
             ("forget", name) => {

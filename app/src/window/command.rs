@@ -11,7 +11,7 @@ use crate::{
     Mail, compose,
     files::{self, Act as FileAct},
     keys,
-    lens::{bold, checkbox, mark_current},
+    lens::{bold, checkbox, mark_current, mark_hovered},
     mailbox::{Attached, Message},
     places::{GOALS, Goal},
     selection::conversations,
@@ -865,9 +865,10 @@ impl Mail {
                     .flex()
                     .items_center()
                     .relative()
-                    .hover(move |style| style.bg(colors.hover))
-                    .when(highlighted, |this| {
-                        this.bg(colors.raised).child(mark_current(&colors))
+                    .group("row")
+                    .child(match highlighted {
+                        true => mark_current(&colors),
+                        false => mark_hovered(&colors),
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose(Some(mark.clone()), window, cx);
@@ -1034,10 +1035,11 @@ fn command_row(
 ) -> Stateful<Div> {
     let Look { colors, layout } = look;
     let name = matched(&entry.name, query, &colors);
-    let shortcut = bold(entry.shortcut.clone())
-        .set(text::KEY)
+    let shortcut = div()
+        .set(text::KEY_NAME)
         .flex_none()
-        .text_color(colors.accent);
+        .text_color(colors.muted)
+        .child(keys::sign(&entry.shortcut));
     if layout == Layout::Narrow {
         return row
             .pl(px(24.))
@@ -1115,7 +1117,7 @@ fn label_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) ->
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .when(entry.checked, |this| this.font_weight(FontWeight::BOLD))
+                .when(entry.checked, |this| this.font_weight(FontWeight::SEMIBOLD))
                 .child(matched(&entry.name, query, colors)),
         )
         .when(!entry.note.is_empty(), |this| {
@@ -1131,7 +1133,7 @@ fn label_row(row: Stateful<Div>, entry: &Entry, query: &str, colors: &Colors) ->
 /// The name with the typed letters marked in it.
 fn matched(name: &str, query: &str, colors: &Colors) -> StyledText {
     let mark = HighlightStyle {
-        font_weight: Some(FontWeight::BOLD),
+        font_weight: Some(FontWeight::SEMIBOLD),
         underline: Some(UnderlineStyle {
             thickness: px(2.),
             color: Some(colors.accent),

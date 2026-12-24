@@ -22,7 +22,7 @@ use crate::{
     Mail,
     command::Command,
     fixtures,
-    lens::{bold, mark_current},
+    lens::{bold, mark_current, mark_hovered},
     links::logs_opens,
     mailbox::{Mailbox, clock, describe_size},
     replies::Offer,
@@ -1186,8 +1186,6 @@ impl Mail {
             .h(px(size::BUTTON_H))
             .px(px(14.))
             .rounded(px(size::RADIUS_BUTTON))
-            .border_1()
-            .border_color(if accent { colors.accent } else { colors.border })
             .set(text::BUTTON)
             .cursor_pointer()
             .when(accent, |this| {
@@ -1196,15 +1194,20 @@ impl Mail {
                     .hover(move |style| style.bg(colors.accent_hover))
             })
             .when(!accent, |this| {
-                this.hover(move |style| style.bg(colors.hover))
+                this.bg(colors.fill())
+                    .hover(move |style| style.bg(colors.fill_hover()))
             })
             .child(name)
             .when(!key.is_empty(), |this| {
-                this.child(bold(key).text_size(px(12.)).text_color(if accent {
-                    colors.on_accent
-                } else {
-                    colors.accent
-                }))
+                this.child(
+                    div()
+                        .text_color(if accent {
+                            colors.on_accent.opacity(0.75)
+                        } else {
+                            colors.muted
+                        })
+                        .child(crate::keys::sign(key)),
+                )
             })
             .on_click(cx.listener(move |this, _, window, cx| this.write(act, window, cx)))
     }
@@ -1271,7 +1274,7 @@ impl Mail {
             .set(style);
         let to = field(Field::To, "To").children(copies);
         let switch = (senders.len() > 1).then(|| {
-            let hint = ("⇧⌘F", "switch", Command::Write(Act::SwitchSender));
+            let hint = ("⇧⌘F", "Switch", Command::Write(Act::SwitchSender));
             let hint = if narrow { ("", hint.1, hint.2) } else { hint };
             self.render_hint("switch-sender", hint, look, cx)
         });
@@ -1397,10 +1400,9 @@ impl Mail {
                 .px(px(10.))
                 .max_w(px(280.))
                 .rounded(px(size::RADIUS_BUTTON))
-                .border_1()
-                .border_color(colors.border)
+                .bg(colors.fill())
                 .set(text::META)
-                .hover(move |style| style.bg(colors.hover))
+                .hover(move |style| style.bg(colors.fill_hover()))
                 .child(glyph(Glyph::Clip, size::ICON_SMALL, colors.muted))
                 .child(div().min_w_0().truncate().child(file.name.clone()))
                 .child(
@@ -1458,7 +1460,7 @@ impl Mail {
         let discard = Command::Write(Act::Discard);
         let discard = match layout {
             Layout::Narrow => ("", "Throw away", discard),
-            _ => ("⇧⌘ Delete", "throw away", discard),
+            _ => ("⇧⌘ Delete", "Throw away", discard),
         };
         let foot = div()
             .flex_none()
@@ -1543,10 +1545,11 @@ impl Mail {
                 .items_center()
                 .gap(px(12.))
                 .relative()
-                .when(ix == found.highlighted, |this| {
-                    this.bg(colors.hover).child(mark_current(&colors))
+                .group("row")
+                .child(match ix == found.highlighted {
+                    true => mark_current(&colors),
+                    false => mark_hovered(&colors),
                 })
-                .hover(move |style| style.bg(colors.hover))
                 .when(named, |this| {
                     this.child(bold(person.name.clone()).max_w(relative(0.5)).truncate())
                 })

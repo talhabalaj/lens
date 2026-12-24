@@ -6,3 +6,5 @@ pub mod lens;
 pub mod menu;
 pub mod right_click;
 pub mod settings_view;
+pub mod sidebar;
+pub mod toolbar;

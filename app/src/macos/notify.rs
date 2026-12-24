@@ -22,6 +22,8 @@ const READ: &str = "read";
 pub struct Outside {
     /// The messages with a notification of their own that may still be there.
     announced: HashSet<String>,
+    /// All that was told in this run. Mail that turns out to be in the primary tab comes twice.
+    told: HashSet<String>,
     badge: usize,
 }
 
@@ -80,16 +82,13 @@ fn senders(new: &[&NewMail]) -> String {
 impl Mail {
     pub fn announce(&mut self, new: &[NewMail], cx: &App) {
         let notices = settings::get(cx).notices;
-        let new = new.iter().filter(|new| {
-            // It may have been read on a phone, or here, since it was found.
-            let arrived = self.mailbox.arrived(&new.id);
-            arrived.is_some_and(|(message, listed)| {
-                let mut parts = message.parts.iter();
-                let unread = parts.any(|part| part.key == *new.id && part.unread);
-                is_wanted(notices, message.split, unread, listed)
-            })
-        });
+        let new = new
+            .iter()
+            .filter(|new| !self.outside.told.contains(&new.id) && self.is_news(&new.id, notices));
         let new: Vec<_> = new.collect();
+        self.outside
+            .told
+            .extend(new.iter().map(|new| new.id.clone()));
         if new.len() > SEPARATE {
             let title = format!("{} new messages", new.len());
             return show(SUMMARY, title, format!("From {}", senders(&new)), &[], cx);
@@ -104,6 +103,16 @@ impl Mail {
                 cx,
             );
         }
+    }
+
+    /// Asks the store: it may have been read on a phone, or here, since it was found.
+    fn is_news(&self, id: &str, notices: Notices) -> bool {
+        let arrived = self.mailbox.arrived(id);
+        arrived.is_some_and(|(message, listed)| {
+            let mut parts = message.parts.iter();
+            let unread = parts.any(|part| part.key == *id && part.unread);
+            is_wanted(notices, message.split, unread, listed)
+        })
     }
 
     /// Runs after everything that may have changed the mail, also while the window is hidden. The
@@ -128,7 +137,9 @@ impl Mail {
         let unread = parts.filter(|part| part.unread).map(|part| &*part.key);
         let unread: HashSet<&str> = unread.collect();
         let announced = self.outside.announced.iter();
-        let settled = announced.filter(|id| !unread.contains(id.as_str()));
+        // The list is read in the background, so new mail is in the store before it is there.
+        let settled =
+            announced.filter(|id| !unread.contains(id.as_str()) && !self.is_news(id, Notices::All));
         for id in settled.cloned().collect::<Vec<_>>() {
             self.outside.announced.remove(&id);
             if crate::links::logs_opens() {

@@ -7,7 +7,7 @@
   lens do 'COMMAND' …     to the window: 'key cmd-enter', 'type "Hello"', 'click label:Settings',
                           'find role:listboxoption', 'wait 300', 'resize 390 780'
   lens gmail 'LINE' …     to the made-up Gmail: '' is new mail, outgoing, changes, drafts, offline, online,
-                          lost, unanswered, vanish, reject, phone, 'labels ID INBOX STARRED', 'draft TEXT'
+                          lost, unanswered, vanish, reject, phone, late, 'labels ID INBOX STARRED', 'draft TEXT'
   lens db 'SELECT …'      reads the mail database, never writes
   lens wait 'SELECT …' VALUE [SECONDS]   until the first value is VALUE
   lens shot NAME [WIDTH …]               a picture of the window at each width, 1240 if none. `now` instead

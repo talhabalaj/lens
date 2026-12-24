@@ -389,7 +389,7 @@ impl Mail {
         };
         let below = below.strip_prefix('\n').unwrap_or(below);
         let below = mail_core::beginning(below, MOST_BELOW);
-        let take = ("Tab", "use this", Command::Write(Act::TakeOffer));
+        let take = ("Tab", "Use this", Command::Write(Act::TakeOffer));
         let other = Command::Write(Act::NextOffer(true));
         let hints = (count > 0).then(|| {
             div()

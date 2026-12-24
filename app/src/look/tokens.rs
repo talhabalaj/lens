@@ -32,16 +32,16 @@ pub struct Palette {
 }
 
 pub const LIGHT: Palette = Palette {
-    ground: 0xeeeeec,
-    well: 0xcfcec9,
-    well_line: 0xb9b7b1,
+    ground: 0xffffff,
+    well: 0xffffff,
+    well_line: 0xe2e2e5,
     raised: 0xffffff,
-    hover: 0xe1e0dd,
-    line: 0xd8d7d3,
-    border: 0x85817a,
-    text: 0x1c1b19,
-    text_soft: 0x45423d,
-    muted: 0x5f5c56,
+    hover: 0xf0f0f2,
+    line: 0xe2e2e5,
+    border: 0x88888d,
+    text: 0x1d1d1f,
+    text_soft: 0x46464a,
+    muted: 0x67676c,
     accent: 0x83590a,
     accent_hover: 0x6b4806,
     on_accent: 0xffffff,
@@ -56,16 +56,16 @@ pub const LIGHT: Palette = Palette {
 };
 
 pub const DARK: Palette = Palette {
-    ground: 0x151514,
-    well: 0x090908,
-    well_line: 0x30302d,
-    raised: 0x1e1e1c,
-    hover: 0x272724,
-    line: 0x30302d,
-    border: 0x76726b,
-    text: 0xebe8e2,
-    text_soft: 0xc4c0b8,
-    muted: 0x9f9b93,
+    ground: 0x1e1e20,
+    well: 0x1e1e20,
+    well_line: 0x39393c,
+    raised: 0x1e1e20,
+    hover: 0x2c2c2f,
+    line: 0x39393c,
+    border: 0x7e7e83,
+    text: 0xf2f2f4,
+    text_soft: 0xc8c8cd,
+    muted: 0xa1a1a7,
     accent: 0xd6b26a,
     accent_hover: 0xe3c587,
     on_accent: 0x151514,
@@ -80,30 +80,39 @@ pub const DARK: Palette = Palette {
 };
 
 pub mod size {
-    pub const TITLE_BAR_H: f32 = 44.0;
-    pub const ROW_H: f32 = 40.0;
-    pub const ROW_H_NARROW: f32 = 60.0;
-    pub const KEY_BAR_H: f32 = 40.0;
-    pub const BUTTON_H: f32 = 34.0;
+    pub const TITLE_BAR_H: f32 = 52.0;
+    pub const ROW_H: f32 = 36.0;
+    pub const ROW_H_NARROW: f32 = 76.0;
+    pub const KEY_BAR_H: f32 = 38.0;
+    pub const BUTTON_H: f32 = 32.0;
     pub const BUTTON_H_TITLE_BAR: f32 = 28.0;
     /// A key with its name, which is a button too.
-    pub const HINT_H: f32 = 26.0;
+    pub const HINT_H: f32 = 24.0;
     pub const EDITOR_FOOTER_H: f32 = 58.0;
-    pub const RAIL_W: f32 = 184.0;
+    pub const RAIL_W: f32 = 232.0;
+    /// The glass of the sidebar keeps this far from the edges of the window.
+    pub const RAIL_GAP: f32 = 8.0;
+    pub const RAIL_ROW_H: f32 = 30.0;
+    /// A group of buttons on glass.
+    pub const GROUP_H: f32 = 36.0;
+    /// The mark of the current row, and how far it keeps from the edges of the list.
+    pub const RADIUS_ROW: f32 = 8.0;
+    pub const ROW_GAP: f32 = 8.0;
+    pub const AVATAR: f32 = 38.0;
     /// The list, when the open message is beside it.
-    pub const LIST_W: f32 = 340.0;
+    pub const LIST_W: f32 = 344.0;
     /// Where the box and the unread dot of a row are, with room on both sides, also from the mark.
-    pub const BOX_LEFT: f32 = 14.0;
+    pub const BOX_LEFT: f32 = 17.0;
     /// Where the sender begins, after them.
-    pub const SENDER_LEFT: f32 = 40.0;
+    pub const SENDER_LEFT: f32 = 42.0;
     pub const SENDER_W: f32 = 188.0;
     /// Where the second column begins, as wide as the senders and the gap after them.
     pub const COLUMN_W: f32 = 200.0;
     pub const TIME_W: f32 = 44.0;
     pub const MESSAGE_MAX_W: f32 = 640.0;
-    pub const TRAFFIC_LIGHTS_W: f32 = 80.0;
-    pub const RADIUS_BUTTON: f32 = 4.0;
-    pub const RADIUS_CHECKBOX: f32 = 3.0;
+    pub const TRAFFIC_LIGHTS_W: f32 = 88.0;
+    pub const RADIUS_BUTTON: f32 = 16.0;
+    pub const RADIUS_CHECKBOX: f32 = 5.0;
     pub const RADIUS_BAR: f32 = 2.0;
     pub const ICON: f32 = 16.0;
     pub const ICON_SMALL: f32 = 14.0;
@@ -123,8 +132,8 @@ pub struct TextStyle {
 pub mod text {
     use super::TextStyle;
 
-    /// San Francisco with round ends. Every Mac has it, and it may not be bundled.
-    pub const FAMILY: &str = ".AppleSystemUIFontRounded";
+    /// San Francisco. Every Mac has it, and it may not be bundled.
+    pub const FAMILY: &str = ".AppleSystemUIFont";
     pub const COMMAND: TextStyle = TextStyle {
         size: 28.0,
         line_height: 36.0,
@@ -134,25 +143,25 @@ pub mod text {
     pub const SPLIT: TextStyle = TextStyle {
         size: 22.0,
         line_height: 28.0,
-        weight: 700,
+        weight: 600,
         tracking: -0.3,
     };
     pub const SUBJECT: TextStyle = TextStyle {
         size: 21.0,
         line_height: 28.0,
-        weight: 700,
+        weight: 600,
         tracking: -0.3,
     };
     pub const SUBJECT_390: TextStyle = TextStyle {
         size: 18.0,
         line_height: 24.0,
-        weight: 700,
+        weight: 600,
         tracking: -0.2,
     };
     pub const SENDER: TextStyle = TextStyle {
         size: 16.0,
         line_height: 22.0,
-        weight: 700,
+        weight: 600,
         tracking: 0.0,
     };
     pub const BODY: TextStyle = TextStyle {
@@ -162,25 +171,25 @@ pub mod text {
         tracking: 0.0,
     };
     pub const ROW: TextStyle = TextStyle {
-        size: 14.0,
+        size: 13.5,
         line_height: 20.0,
         weight: 400,
         tracking: 0.0,
     };
     pub const BUTTON: TextStyle = TextStyle {
-        size: 14.0,
+        size: 13.0,
         line_height: 20.0,
-        weight: 600,
+        weight: 500,
         tracking: 0.0,
     };
     pub const KEY: TextStyle = TextStyle {
         size: 13.0,
         line_height: 20.0,
-        weight: 700,
+        weight: 600,
         tracking: 0.0,
     };
     pub const KEY_NAME: TextStyle = TextStyle {
-        size: 13.0,
+        size: 12.0,
         line_height: 20.0,
         weight: 500,
         tracking: 0.0,
@@ -195,6 +204,20 @@ pub mod text {
         size: 12.0,
         line_height: 16.0,
         weight: 400,
+        tracking: 0.0,
+    };
+    /// The name of the list, above it.
+    pub const PLACE: TextStyle = TextStyle {
+        size: 15.0,
+        line_height: 19.0,
+        weight: 600,
+        tracking: 0.0,
+    };
+    /// Above a part of the sidebar.
+    pub const SECTION: TextStyle = TextStyle {
+        size: 11.0,
+        line_height: 16.0,
+        weight: 600,
         tracking: 0.0,
     };
     pub const LABEL: TextStyle = TextStyle {

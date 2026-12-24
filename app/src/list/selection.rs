@@ -1,15 +1,12 @@
-//! Several conversations at once. The rows are marked, the row below the list says how many there
+//! Several conversations at once. The rows are marked, the title of the list says how many there
 //! are, and every command that changes mail changes all of them.
 
-use std::collections::HashSet;
-
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
     Mail,
     command::Command,
-    lens::{bold, checkbox, unread_dot},
+    lens::{checkbox, unread_dot},
     mailbox::Message,
     theme::{Layout, Look, px},
     tokens::size,
@@ -174,65 +171,9 @@ impl Mail {
         )
     }
 
-    /// The row below the list while something is selected: how many, and from whom.
-    pub fn render_selected(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let Look { colors, layout } = look;
-        if !self.acts_on_selection() {
-            return None;
-        }
-        let count = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(10.))
-            .text_color(colors.accent)
-            .child(checkbox(true, colors.accent, &colors))
-            .child(bold(format!("{} selected", self.list.selected())));
-        Some(
-            div()
-                .flex_none()
-                .h(px(size::ROW_H))
-                .pl(px(size::BOX_LEFT))
-                .pr(layout.margin())
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .border_t_1()
-                .border_color(colors.line)
-                .child(count)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(colors.text_soft)
-                        .child(self.selected_senders()),
-                )
-                // Over a list to choose from, the key means something else.
-                .when(self.overlay.is_none() && layout != Layout::Narrow, |this| {
-                    let all = ("⌘A", "all", Command::SelectAll);
-                    this.child(self.render_hint("all", all, look, cx))
-                }),
-        )
-    }
-
-    /// From Priya Shah, Jonas Weber and 3 others.
-    fn selected_senders(&self) -> String {
-        let mut known = HashSet::new();
-        let mut names: Vec<&str> = vec![];
-        for message in self.selected_rows() {
-            if known.insert(&message.address) {
-                names.push(&message.sender);
-            }
-        }
-        match names[..] {
-            [] => String::new(),
-            [one] => format!("From {one}"),
-            [one, other] => format!("From {one} and {other}"),
-            [one, other, _] => format!("From {one}, {other} and 1 other"),
-            [one, other, ref rest @ ..] => {
-                format!("From {one}, {other} and {} others", rest.len())
-            }
-        }
+    /// How many are selected, where the title of the list is otherwise.
+    pub fn selection_says(&self) -> Option<SharedString> {
+        let selecting = self.acts_on_selection();
+        selecting.then(|| format!("{} selected", self.list.selected()).into())
     }
 }

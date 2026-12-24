@@ -251,7 +251,7 @@ impl Default for Settings {
         Self {
             appearance: Appearance::System,
             accent: Accent::Gold,
-            columns: Columns::One,
+            columns: Columns::Three,
             text: TextSize::Standard,
             message_text: TextSize::Standard,
             images: None,

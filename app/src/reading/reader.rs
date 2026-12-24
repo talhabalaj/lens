@@ -6,7 +6,6 @@ use gpui_kit::*;
 use crate::{
     Mail,
     command::Command,
-    lens::bold,
     mailbox::Message,
     theme::{Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
@@ -119,7 +118,7 @@ impl Mail {
             let (address, host) = link.shown();
             let strong = HighlightStyle {
                 color: Some(colors.text),
-                font_weight: Some(FontWeight::BOLD),
+                font_weight: Some(FontWeight::SEMIBOLD),
                 ..Default::default()
             };
             let address = StyledText::new(address).with_highlights([(host, strong)]);
@@ -157,21 +156,12 @@ impl Mail {
                     .h(px(28.))
                     .px(px(12.))
                     .rounded(px(size::RADIUS_BUTTON))
-                    .border_1()
-                    .border_color(colors.accent)
-                    .text_color(colors.accent)
+                    .bg(colors.fill())
                     .cursor_pointer()
-                    .hover(move |style| style.bg(colors.hover))
+                    .hover(move |style| style.bg(colors.fill_hover()))
                     .child(glyph(Glyph::Download, size::ICON_SMALL, colors.accent))
-                    .child(bold("Download images"))
-                    .child(
-                        bold("I")
-                            .w(px(16.))
-                            .text_center()
-                            .rounded(px(size::RADIUS_CHECKBOX))
-                            .bg(colors.accent)
-                            .text_color(colors.raised),
-                    )
+                    .child("Download images")
+                    .child(div().text_color(colors.muted).child("I"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run(Command::Images, window, cx)),
                     ),

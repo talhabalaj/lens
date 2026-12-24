@@ -14,7 +14,7 @@ use mail_core::files::{self, Opened, Risk};
 use crate::{
     Mail,
     command::{Command, Kind},
-    lens::{bold, mark_current},
+    lens::{bold, mark_current, mark_hovered},
     links::logs_opens,
     mac,
     mailbox::{Attached, describe_size},
@@ -462,7 +462,7 @@ impl Mail {
                             .text_size(px(13.))
                             .line_height(px(18.))
                             .text_color(colors.muted)
-                            .child(bold(key).text_color(colors.text))
+                            .child(bold(crate::keys::sign(key)).text_color(colors.text))
                             .child(does)
                     }),
                 )
@@ -540,9 +540,10 @@ impl Mail {
             .items_center()
             .gap(px(16.))
             .relative()
-            .hover(move |style| style.bg(colors.hover))
-            .when(highlighted, |this| {
-                this.bg(colors.raised).child(mark_current(&colors))
+            .group("row")
+            .child(match highlighted {
+                true => mark_current(&colors),
+                false => mark_hovered(&colors),
             })
             .child(
                 div()
@@ -576,12 +577,11 @@ impl Mail {
                 .h(px(size::BUTTON_H_TITLE_BAR))
                 .px(px(14.))
                 .rounded(px(size::RADIUS_BUTTON))
-                .border_1()
-                .border_color(if yes { colors.border } else { colors.accent })
+                .bg(colors.fill())
                 .cursor_pointer()
-                .hover(move |style| style.bg(colors.hover))
-                .child(bold(key).text_color(colors.accent))
+                .hover(move |style| style.bg(colors.fill_hover()))
                 .child(name)
+                .child(div().text_color(colors.muted).child(crate::keys::sign(key)))
                 .on_click(cx.listener(move |this, _, window, cx| this.answer_with(yes, window, cx)))
         };
         div()

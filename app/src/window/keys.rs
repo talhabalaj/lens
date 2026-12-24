@@ -152,6 +152,30 @@ fn shown(key: &Keystroke) -> String {
     shown
 }
 
+/// The same as Apple's menus show it, with a sign in place of a name.
+pub fn sign(written: &str) -> SharedString {
+    if let Some((one, other)) = written.split_once(' ')
+        && other.chars().count() > 1
+    {
+        return format!("{} {}", sign(one), sign(other)).into();
+    }
+    let start = written.trim_end_matches(|it: char| it.is_alphanumeric());
+    let name = written.strip_prefix(start).unwrap_or_default();
+    let sign = match name {
+        "Enter" => "↩",
+        "Tab" => "⇥",
+        "Delete" => "⌫",
+        "Esc" => "esc",
+        "Space" => "space",
+        "Up" => "↑",
+        "Down" => "↓",
+        "Left" => "←",
+        "Right" => "→",
+        _ => return written.to_owned().into(),
+    };
+    format!("{}{sign}", start.trim_end()).into()
+}
+
 /// The key that `shown` writes like this, to press it for a click. `None` for two at once.
 pub fn pressed(written: &str) -> Option<Keystroke> {
     let mut key = String::new();

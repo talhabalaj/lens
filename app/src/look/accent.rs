@@ -152,15 +152,24 @@ mod tests {
     }
 
     #[test]
-    fn a_little_of_the_accent_is_in_the_ground() {
+    fn a_little_of_the_accent_is_in_all_but_white() {
         let spread = |color: u32| {
             let parts = [color >> 16 & 0xff, color >> 8 & 0xff, color & 0xff];
             parts.iter().max().unwrap() - parts.iter().min().unwrap()
         };
         for &(accent, name, _) in Accent::ALL {
             for dark in [false, true] {
-                let Palette { ground, well, .. } = palette_of(accent, dark);
-                for color in [ground, well] {
+                let Palette {
+                    ground,
+                    well,
+                    hover,
+                    line,
+                    ..
+                } = palette_of(accent, dark);
+                for color in [ground, well, hover, line] {
+                    if color == 0x00ff_ffff {
+                        continue;
+                    }
                     match accent {
                         Accent::Graphite => assert!(spread(color) <= 1, "{color:06x}"),
                         _ => assert!((4..=13).contains(&spread(color)), "{name} {color:06x}"),

@@ -32,12 +32,16 @@ Preconditions: a fresh `lens start`. `files` is the third row.
   the list, with that row highlighted.
 - **Conversation.** From the list, `lens do 'key home' 'key down' 'key enter' 'wait 1200'` and `lens shot read-conversation`: “About the
   plan” with 4 messages.
-- **Three columns.** From the list, `lens do 'key cmd-,' 'wait 300' 'key down' 'key right' 'key escape' 'key home' 'key down' 'wait 1500'` and
+- **Three columns.** The usual layout. From the list, `lens do 'key home' 'key down' 'wait 1500'` and
   `lens shot read-columns 1240 768`: at 1240 the list with the message beside it, at 768 only the list. Down moves in the list, and a
   message counts as read after a second on it or a click. Enter gives the keys to the message, which then has the mark at its edge; Esc gives them back.
 
+- **Notifications.** Set “Primary only” in the settings. `lens gmail '' late`, `sleep 12`: `target/verify-lens/runs/one/app.log` has a `notify` for
+  each of the two, the second a few seconds late, and no `withdraw`. `lens gmail 'labels f1500 INBOX' ''`: now there is one, for `f1500`.
+
 ## Gotchas
 
-- The text of a mail is a web view. The driver's own `screenshot` leaves it out, `lens shot` has it.
+- The text of a mail is a web view. The driver's own `screenshot` leaves it out, `lens shot` has it. The same goes for the glass,
+  which is black in a `lens shot NAME now`.
 - `find` does not see what is in a mail. Its text on disk: `lens db "SELECT text FROM bodies WHERE message_id = 'files'"`.
 - Every made-up mail has a `report.html` that says 1.3 MB and is 10 bytes.

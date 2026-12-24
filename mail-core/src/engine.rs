@@ -149,7 +149,8 @@ pub enum Event {
     MailChanged,
     /// The text of these messages is here now, as HTML if `true`.
     BodiesArrived(Vec<(String, bool)>),
-    /// Unread mail arrived, newest last. Not sent for what a first sync finds.
+    /// Unread mail arrived, newest last. Not sent for what a first sync finds. Mail comes a second
+    /// time if it turns out to be in the primary tab only after it was reported.
     NewMail(Vec<NewMail>),
     /// Other drafts are here now, or they are saved.
     DraftsChanged,
@@ -468,9 +469,14 @@ impl Worker {
             let wait = self.config.retry * 2u32.pow(failures.min(5) - 1);
             return wait.min(Duration::from_secs(60));
         }
-        match &self.session {
+        let pause = match &self.session {
             Some(session) if session.is_pushed() => POLL_WITH_PUSH,
             _ => POLL,
+        };
+        // Someone may be waiting to hear about the mail that is not in its tab yet.
+        match sync::times_asked(&self.store) {
+            Some(times) => pause.min(self.config.retry * 3u32.pow(times.saturating_sub(1))),
+            None => pause,
         }
     }
 

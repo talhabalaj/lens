@@ -24,6 +24,11 @@ const COMPLETE: &str = "complete";
 /// How many more times to ask what is in the primary tab. Twice after a change, because Gmail's
 /// search can be a moment behind.
 const ASK_PRIMARY: &str = "ask_primary";
+/// The new mail that was not in the primary tab when it was reported, by the labels of Gmail one
+/// of the others. The search may say something else in a moment.
+const UNSORTED: &str = "unsorted";
+/// How many times to ask while there is such mail.
+const ASK_UNSORTED: u32 = 4;
 
 /// What a sync did.
 #[derive(Default)]
@@ -45,12 +50,19 @@ pub fn sync(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<Outc
         }
         match follow(gmail, store)? {
             Some(mut outcome) => {
-                // Not worth failing for: the mail is here, and the next sync asks again.
-                outcome.changed |= sort_primary(gmail, store).unwrap_or(false);
                 if first {
                     outcome.changed = true;
                     outcome.new.clear();
                 }
+                let mut unsorted = unsorted(store)?;
+                if !outcome.new.is_empty() {
+                    unsorted.extend(outcome.new.iter().map(|new| new.id.clone()));
+                    store.set_meta(UNSORTED, &unsorted.join(" "))?;
+                    store.set_meta(ASK_PRIMARY, &ASK_UNSORTED.to_string())?;
+                }
+                // Not worth failing for: the mail is here, and the next sync asks again.
+                outcome.changed |= sort_primary(gmail, store).unwrap_or(false);
+                outcome.new.extend(sorted(store, unsorted, &outcome.new)?);
                 return Ok(outcome);
             }
             // Gmail has forgotten our place in its history.
@@ -65,12 +77,45 @@ pub fn sync(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<Outc
     }
 }
 
+fn unsorted(store: &Store) -> Result<Vec<String>> {
+    let ids = store.meta(UNSORTED)?.unwrap_or_default();
+    Ok(ids.split_whitespace().map(Into::into).collect())
+}
+
+/// The mail among this that is in the primary tab by now, without what is reported anyway. The
+/// rest stays unsorted for as long as Gmail is asked.
+fn sorted(store: &Store, unsorted: Vec<String>, new: &[NewMail]) -> Result<Vec<NewMail>> {
+    let (mut found, mut rest) = (vec![], vec![]);
+    for id in unsorted {
+        match store.is_primary(&id)? {
+            true => found.push(id),
+            false => rest.push(id),
+        }
+    }
+    if rest.is_empty() || asks_left(store)? == 0 {
+        store.clear_meta(UNSORTED)?;
+    } else {
+        store.set_meta(UNSORTED, &rest.join(" "))?;
+    }
+    found.retain(|id| !new.iter().any(|new| new.id == *id));
+    store.news(&found)
+}
+
+/// How many times Gmail was asked about the mail that is not sorted yet. `None` if there is none.
+pub(crate) fn times_asked(store: &Store) -> Option<u32> {
+    store.meta(UNSORTED).ok()??;
+    let left = asks_left(store).ok()?;
+    Some(ASK_UNSORTED.saturating_sub(left))
+}
+
+fn asks_left(store: &Store) -> Result<u32> {
+    let left = store.meta(ASK_PRIMARY)?;
+    Ok(left.and_then(|left| left.parse().ok()).unwrap_or_default())
+}
+
 /// Asks which mail is in the primary tab, if that may have changed.
 fn sort_primary(gmail: &Gmail, store: &mut Store) -> Result<bool> {
-    let left: u32 = store
-        .meta(ASK_PRIMARY)?
-        .and_then(|left| left.parse().ok())
-        .unwrap_or_default();
+    let left = asks_left(store)?;
     if left == 0 {
         return Ok(false);
     }
@@ -224,7 +269,8 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
         followed.get(gmail, store, &elsewhere)?;
     }
     if outcome.changed {
-        store.set_meta(ASK_PRIMARY, "2")?;
+        let asks = asks_left(store)?.max(2);
+        store.set_meta(ASK_PRIMARY, &asks.to_string())?;
     }
     // Last, so that a failure above repeats the work instead of skipping it.
     store.set_meta(HISTORY, &latest)?;

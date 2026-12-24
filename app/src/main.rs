@@ -30,10 +30,10 @@ use gpui_webview::WebView;
 // So that a file is `crate::files` everywhere, whatever folder it is in.
 use list::{mail_list, places, search, selection};
 use look::{accent, motion, theme, tokens};
-use macos::{mac, notify};
+use macos::{glass, mac, notify};
 use reading::{brief, email_view, files, links, unsubscribe};
 use samples::{fixtures, selftest};
-use window::{command, keys, lens, menu, settings_view};
+use window::{command, keys, lens, menu, settings_view, toolbar};
 use writing::{compose, mailto, replies};
 
 use command::{Command, Overlay};
@@ -191,6 +191,7 @@ struct Mail {
     /// Someone can see the window, so what it shows counts as read.
     seen: bool,
     focus: FocusHandle,
+    glass: glass::Glass,
     webview: Entity<WebView>,
     gate: Gate,
     links: Links,
@@ -316,6 +317,7 @@ impl Mail {
                 outside: Default::default(),
                 seen: true,
                 focus,
+                glass: glass::Glass::new(window, cx),
                 webview,
                 gate,
                 links: Links::default(),
@@ -1256,8 +1258,6 @@ impl Mail {
 impl Mail {
     /// Everything beside the rail.
     fn render_pane(&mut self, look: Look, cx: &mut Context<Self>) -> Div {
-        // The title bar has room for the state only in a wide window.
-        let tells = look.layout != Layout::Wide;
         let look = look.beside_rail();
         let columns = self.beside.filter(|_| self.shows_columns());
         let open = self.reading && self.overlay.is_none() && !self.is_writing();
@@ -1275,24 +1275,10 @@ impl Mail {
             .flex_col()
             .children(self.render_header(look, cx))
             .child(body)
-            .children(self.render_news(tells, look, cx))
+            .children(self.render_news(look, cx))
     }
 
-    /// Over a part that does not scroll itself, the wheel scrolls what is beside it.
-    pub fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
-        let by = event.delta.pixel_delta(window.line_height()).y;
-        if self.reading && !self.columns() {
-            self.wheel_page(event, window, cx);
-        } else if self.overlay.is_none() && !self.is_writing() {
-            let list = &self.scroller.0.borrow().base_handle;
-            let at = list.offset();
-            let y = (at.y + by).clamp(-list.max_offset().y, px(0.));
-            list.set_offset(point(at.x, y));
-            cx.notify();
-        }
-    }
-
-    /// The same above the message.
+    /// The part above the message does not scroll itself, so the wheel scrolls the page.
     pub fn wheel_page(&self, event: &ScrollEvent, window: &Window, cx: &App) {
         let by = event.delta.pixel_delta(window.line_height()).y;
         let by = f32::from(by) / settings::Settings::page_scale(cx);
@@ -1485,17 +1471,37 @@ impl Render for Mail {
             .on_action::<OverlayClose>(
                 cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
             )
-            .child(self.render_title_bar(look, cx))
+            .relative()
+            .children(self.render_rail_glass(look))
             .child(
+                // The glass would keep the mouse from what is only drawn over it.
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
+                    .occlude()
+                    .relative()
+                    .size_full()
                     .flex()
-                    .children(self.render_rail(look, cx))
-                    .child(self.render_pane(look, cx)),
+                    .flex_col()
+                    .child(self.render_title_bar(look, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .children(self.render_rail(look, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.render_pane(look, cx).min_h_0())
+                                    .children(self.render_foot(look, cx)),
+                            ),
+                    ),
             )
-            .children(self.render_foot(look, cx))
+            .child(self.glass.sweep())
     }
 }
 
@@ -1650,7 +1656,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Lens".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(20.), px(15.))),
+                    traffic_light_position: Some(point(px(20.), px(19.))),
                 }),
                 ..TitleBar::window_options()
             };

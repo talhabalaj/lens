@@ -3,13 +3,14 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gpui_kit::{
-    App, FontWeight, Hsla, Pixels, Styled, Svg, WindowAppearance,
+    App, Div, FontWeight, Hsla, Pixels, Styled, WindowAppearance,
     component::{ActiveTheme as _, Theme, ThemeMode},
-    rgb, svg,
+    rgb,
 };
 
 use crate::{
     accent,
+    glass::symbol,
     settings::{self, Accent, Appearance},
     tokens::{TextStyle, size, text},
 };
@@ -62,6 +63,32 @@ impl Colors {
             accent: self.accent_hover,
             ..self
         }
+    }
+
+    /// For what is on the accent itself, as in the row that the keys are about.
+    pub fn on_accent(self) -> Self {
+        let color = self.on_accent;
+        Self {
+            text: color,
+            text_soft: color,
+            muted: color.opacity(0.84),
+            border: color.opacity(0.84),
+            accent: color,
+            accent_hover: color,
+            on_accent: self.accent,
+            labels: [color; 5],
+            ..self
+        }
+    }
+
+    /// Behind a button or a field that has no border, as Apple's have none.
+    pub fn fill(&self) -> Hsla {
+        self.text.opacity(0.065)
+    }
+
+    /// The same under the mouse.
+    pub fn fill_hover(&self) -> Hsla {
+        self.text.opacity(0.12)
     }
 
     /// Always the same color for the same label.
@@ -187,44 +214,18 @@ pub enum Glyph {
     Offline,
     Lock,
     Download,
-    Back,
 }
 
-pub fn glyph(glyph: Glyph, side: f32, color: Hsla) -> Svg {
-    macro_rules! drawing {
-        ($fill:literal, $path:literal) => {
-            concat!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill=""#,
-                $fill,
-                r#"" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d=""#,
-                $path,
-                r#""/></svg>"#
-            )
-        };
-    }
-    let data = match glyph {
-        Glyph::Check => drawing!("none", "M3 8.5l3.2 3.2L13 4.8"),
-        Glyph::Star => drawing!(
-            "black",
-            "M8 2l1.8 3.8 4.2.6-3 2.9.7 4.1L8 11.4l-3.7 2 .7-4.1-3-2.9 4.2-.6z"
-        ),
-        Glyph::Clip => drawing!(
-            "none",
-            "M12.5 7.5l-5 5a2.8 2.8 0 0 1-4-4l5.5-5.5a1.9 1.9 0 0 1 2.7 2.7l-5.3 5.3a.9.9 0 0 1-1.3-1.3l4.6-4.6"
-        ),
-        Glyph::Offline => drawing!(
-            "none",
-            "M2 2l12 12M4.5 6.2A3.2 3.2 0 0 0 4.7 12.5H11M6.3 4.2a3.8 3.8 0 0 1 5.5 2.9A2.8 2.8 0 0 1 13.6 11.3"
-        ),
-        Glyph::Lock => drawing!("none", "M4 7.5h8v5.5H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"),
-        Glyph::Download => drawing!("none", "M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.5h10"),
-        Glyph::Back => drawing!("none", "M13 8H3.5M7.5 3.8L3.3 8l4.2 4.2"),
+pub fn glyph(glyph: Glyph, side: f32, color: Hsla) -> Div {
+    let name = match glyph {
+        Glyph::Check => "checkmark",
+        Glyph::Star => "star.fill",
+        Glyph::Clip => "paperclip",
+        Glyph::Offline => "wifi.slash",
+        Glyph::Lock => "lock",
+        Glyph::Download => "arrow.down.circle",
     };
-    svg()
-        .data(data.as_bytes())
-        .flex_none()
-        .size(px(side))
-        .text_color(color)
+    symbol(name, side * 0.86, side * 1.15, color)
 }
 
 /// `None` follows the system.

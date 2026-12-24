@@ -345,12 +345,11 @@ impl Mail {
                 .h(px(size::BUTTON_H_TITLE_BAR))
                 .px(px(14.))
                 .rounded(px(size::RADIUS_BUTTON))
-                .border_1()
-                .border_color(if yes { colors.border } else { colors.accent })
+                .bg(colors.fill())
                 .cursor_pointer()
-                .hover(move |style| style.bg(colors.hover))
-                .child(bold(key).text_color(colors.accent))
+                .hover(move |style| style.bg(colors.fill_hover()))
                 .child(name)
+                .child(div().text_color(colors.muted).child(crate::keys::sign(key)))
                 .on_click(cx.listener(move |this, _, _, cx| this.decide(yes, cx)))
         };
         let narrow = layout == Layout::Narrow;

@@ -635,6 +635,14 @@ impl Mail {
         }
     }
 
+    /// The symbol of that.
+    pub fn done_icon(&self) -> &'static str {
+        match self.elsewhere() {
+            Some(Place::Spam | Place::Trash) => "tray.and.arrow.down",
+            _ => "archivebox",
+        }
+    }
+
     /// What a command does in this place, if that is not the same as in the inbox. Or why it does
     /// nothing.
     pub fn act_here(
@@ -737,7 +745,9 @@ impl Mail {
                 .pr(layout.margin())
                 .flex()
                 .items_center()
-                .hover(move |style| style.bg(colors.hover))
+                .relative()
+                .group("row")
+                .child(crate::lens::mark_hovered(&colors))
                 .child(
                     bold(key)
                         .flex_none()
