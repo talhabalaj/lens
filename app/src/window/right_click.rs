@@ -69,7 +69,7 @@ impl Mail {
                 item(Command::Label, "Label…", "L"),
                 item(Command::Mute, mute, "M"),
                 None,
-                item(Command::Trash, "Move to the Trash", "#"),
+                item(Command::Trash, "Move to the Trash", "Delete"),
                 item(Command::Spam, "Mark as Spam", "!"),
             ]);
             if !several {

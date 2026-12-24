@@ -149,7 +149,7 @@ impl Mail {
             Tool::ReplyAll => ("arrowshape.turn.up.left.2", "Reply to All", "A"),
             Tool::Forward => ("arrowshape.turn.up.right", "Forward", "F"),
             Tool::Done => (self.done_icon(), self.done_name(), "E"),
-            Tool::Trash => ("trash", "Move to the Trash", "#"),
+            Tool::Trash => ("trash", "Move to the Trash", "Delete"),
             Tool::Spam => ("xmark.bin", "Mark as Spam", "!"),
             Tool::Label => ("tag", "Label", "L"),
             Tool::Star if starred => ("star.fill", "Remove the Star", "S"),

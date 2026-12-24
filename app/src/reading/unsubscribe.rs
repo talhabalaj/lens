@@ -7,7 +7,7 @@ use mail_core::{Act, Ways};
 
 use crate::{
     Mail,
-    lens::bold,
+    lens::{bold, news_line},
     links::Link,
     mailbox::YOU,
     selection::conversations,
@@ -398,19 +398,10 @@ impl Mail {
         })
     }
 
-    /// The row below the list, on the way there and at the end.
+    /// Said at the bottom, on the way there and at the end.
     pub fn render_unsubscribe_slip(&self, look: Look) -> Option<Div> {
-        let Look { colors, layout } = look;
-        let row = div()
-            .flex_none()
-            .h(px(size::ROW_H))
-            .pl(px(24.))
-            .pr(layout.margin())
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .border_t_1()
-            .border_color(colors.line);
+        let colors = look.colors;
+        let row = news_line();
         if let Some(progress) = self.unsubscribing.progress() {
             let progress = div().min_w_0().truncate().child(progress);
             return Some(row.text_color(colors.text_soft).child(progress));

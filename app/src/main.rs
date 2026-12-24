@@ -135,7 +135,6 @@ struct Change {
     summary: SharedString,
     /// The subject, or how many there were.
     about: SharedString,
-    sender: SharedString,
     /// Those in the list, each with its place there.
     before: Vec<(usize, Message)>,
     /// The same in the inbox, when this was done to sample mail in another list.
@@ -192,6 +191,11 @@ struct Mail {
     home: AnyWindowHandle,
     focus: FocusHandle,
     sidebar: Option<glass::Sidebar>,
+    /// Under the commands, and under what the app says.
+    panel_glass: Option<glass::Sheet>,
+    slip_glass: Option<glass::Sheet>,
+    /// What covers the ends of the list.
+    covered: lens::Covered,
     bar: Option<Rc<bar::Bar>>,
     /// What the toolbar was last told to show.
     bar_shown: bar::Shown,
@@ -326,6 +330,9 @@ impl Mail {
                 home: window.window_handle(),
                 focus,
                 sidebar,
+                panel_glass: glass::Sheet::new(window),
+                slip_glass: glass::Sheet::new(window),
+                covered: lens::Covered::default(),
                 bar,
                 bar_shown: bar::Shown::default(),
                 panel: None,
@@ -942,21 +949,15 @@ impl Mail {
             true => self.change_inbox(&wanted, &act, cx),
             false => vec![],
         };
-        let (about, sender) = match (&before[..], &act) {
-            ([(_, one)], Act::Mute(true)) if keys.len() == 1 => {
-                ("Stays out while Lens runs".into(), one.sender.clone())
-            }
-            (_, Act::Mute(true)) => (
-                format!("{} stay out while Lens runs", keys.len()).into(),
-                "".into(),
-            ),
-            ([(_, one)], _) if keys.len() == 1 => (one.subject.clone(), one.sender.clone()),
-            _ => (conversations(keys.len()).into(), "".into()),
+        let about = match (&before[..], &act) {
+            ([_], Act::Mute(true)) if keys.len() == 1 => "Stays out while Lens runs".into(),
+            (_, Act::Mute(true)) => format!("{} stay out while Lens runs", keys.len()).into(),
+            ([(_, one)], _) if keys.len() == 1 => one.subject.clone(),
+            _ => conversations(keys.len()).into(),
         };
         self.last = Some(Change {
             summary,
             about,
-            sender,
             before,
             inbox,
             undo,
@@ -1289,26 +1290,53 @@ impl Mail {
         let look = look.beside_rail();
         let columns = self.beside.filter(|_| self.shows_columns());
         let open = self.reading;
+        let alone = columns.is_none();
+        let header = self.render_header(look, cx);
+        let news = self.render_news(look, cx);
+        // The list goes on under the toolbar, whose glass then has something to bend.
+        let search_line = !alone && self.render_search_line(look, cx).is_some();
+        let under_bar = !splits && !search_line && (!alone || header.is_none());
+        let rows = if alone { look.layout } else { Layout::Narrow };
+        if news.is_some() && !self.covered.bottom && self.sees_current(rows) {
+            // It would be under what the app says now.
+            let row = self.list.at();
+            self.scroller.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        self.covered = lens::Covered {
+            top: under_bar,
+            bottom: news.is_some(),
+        };
         let body = div().flex_1().min_h_0().w_full().flex();
-        let body = body.when(open && columns.is_none(), |this| this.bg(look.colors.well));
+        let body = body.when(open && alone, |this| this.bg(look.colors.well));
         let body = match columns {
             Some(layout) => body.children(self.render_columns(layout, splits, look, cx)),
             None => body.child(self.render_body(look, cx)),
         };
         // Beside each other they begin at the top of the window, under the toolbar.
-        let alone = columns.is_none();
         let above = div().flex_none().h(px(size::TITLE_BAR_H));
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .children(alone.then_some(above))
+            .children((alone && !under_bar).then_some(above))
             .children((alone && splits).then(|| self.render_split_tabs(look, cx)))
-            .children(self.render_header(look, cx))
+            .children(header)
             .child(body)
-            .children(self.render_news(look, cx))
+            .children(news)
+    }
+
+    /// Whether the current row was in the list's window, and not scrolled away.
+    fn sees_current(&self, layout: Layout) -> bool {
+        let state = self.scroller.0.borrow();
+        if state.deferred_scroll_to_item.is_some() {
+            return false;
+        }
+        let height = layout.row_height();
+        let top = height * self.list.at() + state.base_handle.offset().y;
+        top + height > px(0.) && top < state.base_handle.bounds().size.height
     }
 
     /// The part above the message does not scroll itself, so the wheel scrolls the page.
@@ -1500,6 +1528,10 @@ impl Render for Mail {
             )
             .children(self.render_palette(window, look, cx))
             .child(glass::Sidebar::sweep(self.sidebar.as_ref()))
+            .child(glass::Sheet::sweep([
+                self.panel_glass.as_ref(),
+                self.slip_glass.as_ref(),
+            ]))
     }
 }
 
@@ -1531,6 +1563,9 @@ fn main() {
                 KeyBinding::new("escape", Back, mail),
                 KeyBinding::new("e", Done, mail),
                 KeyBinding::new("#", Trash, mail),
+                KeyBinding::new("delete", Trash, mail),
+                // The last one is the one that the menu bar shows.
+                KeyBinding::new("backspace", Trash, mail),
                 KeyBinding::new("!", Spam, mail),
                 KeyBinding::new("s", Star, mail),
                 KeyBinding::new("u", Unread, mail),

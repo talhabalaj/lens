@@ -12,7 +12,7 @@ use crate::{
     Change, Mail,
     command::Command,
     compose::draft_mark,
-    glass::symbol,
+    glass::{Sheet, symbol},
     keys,
     mailbox::{Mailbox, Message},
     places::name_of,
@@ -228,6 +228,31 @@ fn avatar(name: &str, colors: &Colors) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colors.ground)
         .child(initials(name))
+}
+
+/// What covers an end of the list, which therefore begins or ends further in.
+#[derive(Clone, Copy, Default)]
+pub struct Covered {
+    /// The toolbar.
+    pub top: bool,
+    /// What the app says.
+    pub bottom: bool,
+}
+
+/// Puts a button at the end of a line. It keeps the same distance from three sides.
+pub fn with_button(line: Div, button: Stateful<Div>) -> Div {
+    line.pr(px((size::SLIP_H - size::HINT_H) / 2.))
+        .child(button)
+}
+
+/// One line of what the app says at the bottom.
+pub fn news_line() -> Div {
+    div()
+        .h(px(size::SLIP_H))
+        .px(px(18.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
 }
 
 /// Does what this key does at the moment.
@@ -476,6 +501,7 @@ impl Mail {
                 })
                 .children(sign_in.map(|name| {
                     self.render_button(name, "⌘I", size::BUTTON_H_TITLE_BAR, look, cx)
+                        .mr(px(-10.))
                         .when(!narrow, |this| this.ml(px(8.)))
                 })),
         )
@@ -514,123 +540,79 @@ impl Mail {
 
     // Below the list
 
-    /// Where the app speaks, when it has something to say: under everything else, so that nothing
-    /// moves away from under the mouse.
-    pub fn render_news(&self, look: Look, cx: &mut Context<Self>) -> Vec<Div> {
-        let Look { colors, layout } = look;
+    /// Where the app speaks, when it has something to say: a capsule of glass that floats over the
+    /// mail, with a line for each thing. The list and the page of a message end further up, so
+    /// it never hides their end.
+    pub fn render_news(&self, look: Look, cx: &mut Context<Self>) -> Option<Deferred> {
         let slip = self.render_slip(look, cx);
-        let quiet = slip.is_none();
         // A mail about to leave stays in sight, whatever else is done meanwhile.
         let leaving = self.desk.is_counting() && self.failure.is_none();
-        let outgoing = (quiet || leaving).then(|| self.render_outgoing(look, cx));
+        let outgoing = (slip.is_none() || leaving).then(|| self.render_outgoing(look, cx));
         let outgoing = outgoing.flatten();
-        // There is room for one row only.
-        let slip = slip.filter(|_| outgoing.is_none() || layout != Layout::Narrow);
-        let mut rows: Vec<_> = outgoing.into_iter().chain(slip).collect();
-        if rows.is_empty() {
-            rows.extend(self.render_notice(look, cx).map(|notice| {
-                notice
-                    .flex_none()
-                    .h(px(size::ROW_H))
-                    .pl(px(24.))
-                    .pr(layout.margin())
-                    .border_t_1()
-                    .border_color(colors.line)
-            }));
+        // There is room for one line only.
+        let slip = slip.filter(|_| outgoing.is_none() || look.layout != Layout::Narrow);
+        let mut lines: Vec<_> = outgoing.into_iter().chain(slip).collect();
+        if lines.is_empty() {
+            lines.push(news_line().child(self.render_notice(look, cx)?));
         }
-        rows
+        let glass = Sheet::show(self.slip_glass.as_ref(), size::SLIP_H / 2., &look.colors);
+        let capsule = div()
+            .id("slip")
+            .relative()
+            .occlude()
+            .min_w_0()
+            .max_w(px(size::SLIP_W))
+            .child(glass)
+            .child(div().relative().flex().flex_col().children(lines));
+        // Only what is deferred is drawn above the page of a message.
+        Some(deferred(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(size::SLIP_GAP))
+                .px(px(size::SLIP_GAP))
+                .flex()
+                .justify_center()
+                .child(capsule),
+        ))
     }
 
     /// Confirms the last change, for a while.
     fn render_slip(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let Look { colors, layout } = look;
+        let colors = look.colors;
         if let Some(slip) = self.render_unsubscribe_slip(look) {
             return Some(slip);
         }
         self.slip.as_ref()?;
+        let row = news_line();
         if let Some(failure) = &self.failure {
-            let row = div()
-                .flex_none()
-                .h(px(size::ROW_H))
-                .pl(px(size::SENDER_LEFT))
-                .pr(layout.margin())
-                .flex()
-                .items_center()
-                .border_t_1()
-                .border_color(colors.line)
-                .text_color(colors.negative);
-            let failure = bold(failure.clone()).flex_1().min_w_0().truncate();
-            return Some(row.child(failure));
+            let failure = bold(failure.clone()).min_w_0().truncate();
+            return Some(row.text_color(colors.negative).child(failure));
         }
+        let check = glyph(Glyph::Check, size::ICON, colors.positive);
         if let Some(news) = &self.desk.news {
             let undo = ("Z", "Undo", Command::Undo);
             return Some(
-                div()
-                    .flex_none()
-                    .h(px(size::ROW_H))
-                    .pl(px(size::BOX_LEFT))
-                    .pr(layout.margin())
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .border_t_1()
-                    .border_color(colors.line)
-                    .text_color(colors.positive)
-                    .child(glyph(Glyph::Check, size::ICON, colors.positive))
+                row.text_color(colors.positive)
+                    .child(check)
                     .child(bold(news.clone()).flex_1().min_w_0().truncate())
                     .when(self.can_take_back(), |this| {
-                        this.child(self.render_hint("undo-writing", undo, look, cx))
+                        with_button(this, self.render_hint("undo-writing", undo, look, cx))
                     }),
             );
         }
-        let Change {
-            summary,
-            about,
-            sender,
-            ..
-        } = self.last.as_ref()?;
-        let summary = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(10.))
-            .text_color(colors.positive)
-            .child(glyph(Glyph::Check, size::ICON, colors.positive))
-            .child(bold(summary.clone()));
-        let sender_width = match layout {
-            Layout::Narrow => px(0.),
-            _ => px(size::COLUMN_W - size::BOX_LEFT),
-        };
-        Some(
-            div()
-                .flex_none()
-                .h(px(size::ROW_H))
-                .pl(px(size::BOX_LEFT))
-                .pr(layout.margin())
-                .flex()
-                .items_center()
-                .border_t_1()
-                .border_color(colors.line)
-                .child(summary.min_w(sender_width).pr(px(12.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(colors.text_soft)
-                        .child(about.clone()),
-                )
-                .when(layout != Layout::Narrow, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .px(px(12.))
-                            .text_color(colors.muted)
-                            .child(sender.clone()),
-                    )
-                })
-                .child(self.render_hint("undo", ("Z", "Undo", Command::Undo), look, cx)),
-        )
+        let Change { summary, about, .. } = self.last.as_ref()?;
+        let summary = bold(summary.clone()).text_color(colors.positive);
+        let about = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(colors.text_soft)
+            .child(about.clone());
+        let undo = self.render_hint("undo", ("Z", "Undo", Command::Undo), look, cx);
+        let row = row.child(check).child(summary.flex_none()).child(about);
+        Some(with_button(row, undo))
     }
 
     fn render_row(&self, row: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
@@ -841,7 +823,12 @@ impl Mail {
                 ))
                 .child(action(star, "Star", "S", Command::Star))
                 .child(action("tag", "Label", "L", Command::Label))
-                .child(action("trash", "Move to the trash", "#", Command::Trash))
+                .child(action(
+                    "trash",
+                    "Move to the trash",
+                    "Delete",
+                    Command::Trash,
+                ))
         });
         line.flex()
             .items_center()
@@ -927,7 +914,7 @@ impl Mail {
             .flex_none()
             .w(px(size::LIST_W))
             .h_full()
-            .pt(px(size::TITLE_BAR_H))
+            .when(!self.covered.top, |this| this.pt(px(size::TITLE_BAR_H)))
             .flex()
             .flex_col()
             .border_r_1()
@@ -1317,13 +1304,34 @@ impl Mail {
         )
         .track_scroll(&self.scroller)
         .size_full();
+        let Covered { top, bottom } = self.covered;
+        let ground = look.colors.ground;
+        // Rows fade out toward the title, which is on them without any ground of its own.
+        let fade = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(size::TITLE_BAR_H))
+            .block_mouse_except_scroll()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(ground.opacity(0.97), 0.82),
+                linear_color_stop(ground.opacity(0.), 1.),
+            ));
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(list)
+            .child(
+                list.when(top, |this| this.pt(px(size::TITLE_BAR_H)))
+                    .when(bottom, |this| {
+                        this.pb(px(size::SLIP_H + 2. * size::SLIP_GAP))
+                    }),
+            )
             .vertical_scrollbar(&self.scroller)
+            .when(top, |this| this.child(fade))
             .into_any_element()
     }
 

@@ -401,7 +401,11 @@ pub fn menu(entries: &[Option<Entry>]) -> Option<usize> {
             false => NSEventModifierFlags::Command,
         };
         // Names of keys, such as "Enter", are not something to type.
-        let key = if key.chars().count() == 1 { key } else { "" };
+        let key = match key {
+            "Delete" => "\u{8}",
+            _ if key.chars().count() == 1 => key,
+            _ => "",
+        };
         // SAFETY: the target has this method, and lives until the menu is gone.
         unsafe {
             let item = menu.addItemWithTitle_action_keyEquivalent(

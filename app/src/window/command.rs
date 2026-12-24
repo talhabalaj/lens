@@ -460,7 +460,7 @@ impl Mail {
             add(this, unread, "U", Command::Unread);
             add(this, "Label", "L", Command::Label);
             if all || self.elsewhere() != Some(&Place::Trash) {
-                add(this, "Move to the trash", "#", Command::Trash);
+                add(this, "Move to the trash", "Delete", Command::Trash);
             }
             if all || self.elsewhere() != Some(&Place::Spam) {
                 add(this, "Mark as spam", "!", Command::Spam);

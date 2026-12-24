@@ -81,6 +81,10 @@ pub const DARK: Palette = Palette {
 
 pub mod size {
     pub const TITLE_BAR_H: f32 = 52.0;
+    /// What the app says at the bottom, floating over the mail.
+    pub const SLIP_H: f32 = 44.;
+    pub const SLIP_W: f32 = 600.;
+    pub const SLIP_GAP: f32 = 16.;
     pub const ROW_H: f32 = 36.0;
     pub const ROW_H_NARROW: f32 = 76.0;
     pub const KEY_BAR_H: f32 = 38.0;

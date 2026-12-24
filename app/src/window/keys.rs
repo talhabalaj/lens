@@ -22,6 +22,7 @@ const OTHERS: &[(&str, &str, &str)] = &[
         "End",
     ),
     ("This message", "Select, in the list", "Space"),
+    ("This message", "Move to the trash, as in Gmail", "#"),
     ("App", "Close the window", "⌘W"),
     ("App", "Quit", "⌘Q"),
     ("App", "Hide Lens", "⌘H"),
@@ -138,6 +139,8 @@ fn shown(key: &Keystroke) -> String {
     }
     match key.key.as_str() {
         "escape" => shown.push_str("Esc"),
+        // What is printed on the key of a Mac.
+        "backspace" => shown.push_str("Delete"),
         name => {
             let mut letters = name.chars();
             shown.extend(letters.next().map(|it| it.to_ascii_uppercase()));
@@ -273,6 +276,7 @@ mod tests {
             ("shift-space", "⇧ Space"),
             ("cmd-,", "⌘,"),
             ("#", "#"),
+            ("backspace", "Delete"),
         ] {
             let key = Keystroke::parse(key).unwrap();
             assert_eq!(shown(&key), wanted);

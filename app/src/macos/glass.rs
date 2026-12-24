@@ -1,5 +1,5 @@
-//! What macOS itself draws behind the window: the material of the sidebar. And the symbols that all of
-//! Apple's apps use. GPUI lays it out and draws the words on top.
+//! What macOS itself draws: the material of the sidebar, the glass under what floats, and the symbols that
+//! all of Apple's apps use. GPUI lays it out and draws the words on top.
 //!
 //! The way to do this is from `NativeGPUI`, <https://github.com/cafekery/nativegpui>, which needs another
 //! version of GPUI. Copyright (c) 2026 Jace, MIT License, see `NATIVEGPUI-LICENSE` in this folder.
@@ -11,7 +11,7 @@ use gpui_kit::*;
 #[cfg(target_os = "macos")]
 use {
     objc2::rc::Retained,
-    objc2_app_kit::NSVisualEffectView,
+    objc2_app_kit::{NSColor, NSGlassEffectView, NSView, NSVisualEffectView, NSWindowOrderingMode},
     objc2_foundation::{NSPoint, NSRect, NSSize},
     std::cell::Cell,
 };
@@ -71,9 +71,7 @@ impl Sidebar {
         use std::ptr::NonNull;
 
         use objc2::MainThreadMarker;
-        use objc2_app_kit::{
-            NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSWindowOrderingMode,
-        };
+        use objc2_app_kit::{NSVisualEffectBlendingMode, NSVisualEffectMaterial};
 
         let main = MainThreadMarker::new()?;
         let view = NSVisualEffectView::new(main);
@@ -103,6 +101,19 @@ impl Sidebar {
     }
 }
 
+/// The same place as AppKit gives it, which measures from the bottom.
+#[cfg(target_os = "macos")]
+fn in_view(content: &NSView, bounds: Bounds<Pixels>) -> NSRect {
+    let from_top = f64::from(bounds.origin.y + bounds.size.height);
+    NSRect::new(
+        NSPoint::new(
+            f64::from(bounds.origin.x),
+            content.bounds().size.height - from_top,
+        ),
+        NSSize::new(f64::from(bounds.size.width), f64::from(bounds.size.height)),
+    )
+}
+
 #[cfg(target_os = "macos")]
 impl Pane {
     /// Shows it in this part of the window.
@@ -112,18 +123,11 @@ impl Pane {
         let Some(content) = (unsafe { self.view.superview() }) else {
             return;
         };
-        // AppKit measures from the bottom.
-        let from_top = f64::from(bounds.origin.y + bounds.size.height);
-        let frame = NSRect::new(
-            NSPoint::new(
-                f64::from(bounds.origin.x) - OVERLAP,
-                content.bounds().size.height - from_top - OVERLAP,
-            ),
-            NSSize::new(
-                f64::from(bounds.size.width) + 2. * OVERLAP,
-                f64::from(bounds.size.height) + 2. * OVERLAP,
-            ),
-        );
+        let mut frame = in_view(&content, bounds);
+        frame.origin.x -= OVERLAP;
+        frame.origin.y -= OVERLAP;
+        frame.size.width += 2. * OVERLAP;
+        frame.size.height += 2. * OVERLAP;
         if self.view.frame() != frame {
             self.view.setFrame(frame);
         }
@@ -153,6 +157,176 @@ impl Sidebar {
 #[expect(clippy::unused_self, reason = "there is never one")]
 impl Pane {
     fn place(&self, _: Bounds<Pixels>) {}
+    fn sweep(&self) {}
+}
+
+/// Liquid Glass under something that floats over the mail. The mail bends at its edges.
+///
+/// GPUI draws what is `deferred` in a view of its own, above the web page. The glass goes right below
+/// that view, so it only suits what is deferred.
+#[derive(Clone)]
+pub struct Sheet(Rc<Glass>);
+
+impl Sheet {
+    /// To lay under what floats, as the first child of a box of the same size. Where macOS has no
+    /// glass it is a plain ground with a shadow.
+    pub fn show(this: Option<&Self>, radius: f32, colors: &Colors) -> Div {
+        let place = div().absolute().inset_0();
+        let radius = px(radius);
+        let Some(this) = this.filter(|it| it.0.is_ready()) else {
+            return place
+                .rounded(radius)
+                .bg(colors.ground)
+                .border_1()
+                .border_color(colors.border.opacity(0.4))
+                .shadow_xl();
+        };
+        let glass = this.0.clone();
+        let tint = tint(colors.ground);
+        let show = move |bounds, (), _: &mut Window, _: &mut App| glass.place(bounds, radius, tint);
+        place.child(canvas(|_, _, _| (), show).absolute().inset_0())
+    }
+
+    /// Takes away the ones that this frame did not use. Has to be drawn after everything deferred.
+    pub fn sweep(all: [Option<&Self>; 2]) -> Deferred {
+        let all = all.map(Option::<&Self>::cloned);
+        let sweep = move |_, (), _: &mut Window, _: &mut App| {
+            for sheet in all.iter().flatten() {
+                sheet.0.sweep();
+            }
+        };
+        deferred(canvas(|_, _, _| (), sweep).absolute().size_0()).with_priority(LAST)
+    }
+}
+
+/// How much of the window's own ground is in the glass. In the dark it takes more, or white words get
+/// lost where a white mail shines through.
+fn tint(ground: Hsla) -> Hsla {
+    ground.opacity(if ground.l < 0.5 { 0.5 } else { 0.15 })
+}
+
+/// Above the priority of everything else that is deferred.
+const LAST: usize = 1000;
+
+#[cfg(target_os = "macos")]
+struct Glass {
+    view: Retained<NSGlassEffectView>,
+    /// GPUI draws the window in it, and it holds all the other views.
+    content: Retained<NSView>,
+    placed: Cell<bool>,
+    tint: Cell<Hsla>,
+}
+
+#[cfg(target_os = "macos")]
+impl Sheet {
+    /// There is none before macOS 26.
+    pub fn new(window: &Window) -> Option<Self> {
+        use objc2::{MainThreadMarker, runtime::AnyClass};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let main = MainThreadMarker::new()?;
+        AnyClass::get(c"NSGlassEffectView")?;
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return None;
+        };
+        // SAFETY: it is the live view that GPUI draws this window in, and this is the main thread.
+        let content = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
+        let view = NSGlassEffectView::new(main);
+        view.setHidden(true);
+        Some(Self(Rc::new(Glass {
+            view,
+            content,
+            placed: Cell::default(),
+            tint: Cell::default(),
+        })))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Glass {
+    fn drop(&mut self) {
+        self.view.removeFromSuperview();
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Glass {
+    /// The view above the web page. Without it the glass would cover what lies on it.
+    fn overlay(&self) -> Option<Retained<NSView>> {
+        let mut views = self.content.subviews().to_vec().into_iter().rev();
+        views.find(|view| view.class().name() == c"GPUIOverlayView")
+    }
+
+    fn is_ready(&self) -> bool {
+        self.overlay().is_some()
+    }
+
+    /// GPUI sorts its own views again at times, and then this one is no longer where it was.
+    fn is_below(&self, overlay: &NSView) -> bool {
+        let own: &NSView = &self.view;
+        let views = self.content.subviews().to_vec().into_iter().rev();
+        let below = views.skip_while(|it| **it != *overlay);
+        // Only another sheet may be between them.
+        let mut sheets = below
+            .skip(1)
+            .take_while(|it| it.downcast_ref::<NSGlassEffectView>().is_some());
+        sheets.any(|it| *it == *own)
+    }
+
+    fn place(&self, bounds: Bounds<Pixels>, radius: Pixels, tint: Hsla) {
+        let Some(overlay) = self.overlay() else {
+            return;
+        };
+        self.placed.set(true);
+        if !self.is_below(&overlay) {
+            let below = NSWindowOrderingMode::Below;
+            self.content
+                .addSubview_positioned_relativeTo(&self.view, below, Some(&overlay));
+        }
+        let frame = in_view(&self.content, bounds);
+        if self.view.frame() != frame {
+            self.view.setFrame(frame);
+        }
+        let radius = f64::from(radius);
+        if (self.view.cornerRadius() - radius).abs() > f64::EPSILON {
+            self.view.setCornerRadius(radius);
+        }
+        if self.tint.replace(tint) != tint {
+            let Rgba { r, g, b, a } = tint.to_rgb();
+            let [r, g, b, a] = [r, g, b, a].map(f64::from);
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
+            self.view.setTintColor(Some(&color));
+        }
+        if self.view.isHidden() {
+            self.view.setHidden(false);
+        }
+    }
+
+    fn sweep(&self) {
+        if !self.placed.replace(false) && !self.view.isHidden() {
+            self.view.setHidden(true);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct Glass;
+
+#[cfg(not(target_os = "macos"))]
+impl Sheet {
+    pub fn new(_: &Window) -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[expect(clippy::unused_self, reason = "there is never one")]
+impl Glass {
+    fn is_ready(&self) -> bool {
+        false
+    }
+    fn place(&self, _: Bounds<Pixels>, _: Pixels, _: Hsla) {}
     fn sweep(&self) {}
 }
 

@@ -22,7 +22,7 @@ use crate::{
     Mail,
     command::Command,
     fixtures,
-    lens::bold,
+    lens::{bold, news_line, with_button},
     letter,
     links::logs_opens,
     mailbox::{Mailbox, describe_size},
@@ -1496,22 +1496,10 @@ impl Mail {
         )
     }
 
-    /// The row below the list, as long as there is mail that the user should know about.
+    /// Said at the bottom, as long as there is mail that the user should know about.
     pub fn render_outgoing(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let Look { colors, layout } = look;
         let narrow = layout == Layout::Narrow;
-        let row = || {
-            div()
-                .flex_none()
-                .h(px(size::ROW_H))
-                .pl(px(24.))
-                .pr(layout.margin())
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .border_t_1()
-                .border_color(colors.line)
-        };
         let about = |to: &str, subject: &str| {
             let words = match narrow {
                 true => short_people(to),
@@ -1541,17 +1529,21 @@ impl Mail {
             // The key takes back what was done last, which may be something else by now.
             let key = if self.last.is_none() { "Z" } else { "" };
             let undo = (key, "Undo", Command::Write(Act::TakeBack));
-            return Some(
-                row()
+            return Some(with_button(
+                news_line()
                     .child(bold(says).flex_none().text_color(colors.positive))
-                    .child(about(&mail.to, &mail.subject))
-                    .child(self.render_hint("undo-send", undo, look, cx)),
-            );
+                    .child(about(&mail.to, &mail.subject)),
+                self.render_hint("undo-send", undo, look, cx),
+            ));
         }
         let find = |state: Leaving| self.desk.outbox.iter().find(move |it| it.state == state);
         if let Some(mail) = find(Leaving::Sending) {
             let says = bold("Finding out whether it was sent").flex_none();
-            return Some(row().child(says).child(about(&mail.to, &mail.subject)));
+            return Some(
+                news_line()
+                    .child(says)
+                    .child(about(&mail.to, &mail.subject)),
+            );
         }
         if let Some(mail) = find(Leaving::Unclear) {
             let words = if narrow {
@@ -1561,20 +1553,20 @@ impl Mail {
             };
             let sent = Command::Write(Act::WasSent(mail.draft, true));
             let not = Command::Write(Act::WasSent(mail.draft, false));
-            return Some(
-                row()
+            return Some(with_button(
+                news_line()
                     .child(bold(words).flex_none().text_color(colors.negative))
                     .child(about(&mail.to, &mail.subject))
-                    .child(self.render_hint("was-sent", ("It was sent", "", sent), look, cx))
-                    .child(self.render_hint("not-sent", ("It was not", "", not), look, cx)),
-            );
+                    .child(self.render_hint("was-sent", ("It was sent", "", sent), look, cx)),
+                self.render_hint("not-sent", ("It was not", "", not), look, cx),
+            ));
         }
         let failed = self.desk.drafts.iter().find(|it| it.failure.is_some());
         let draft = failed.filter(|_| !self.is_writing())?;
         let why = draft.failure.clone().unwrap_or_default();
         let open = Command::Write(Act::Open(draft.id));
-        Some(
-            row()
+        Some(with_button(
+            news_line()
                 .child(bold("Not sent").flex_none().text_color(colors.negative))
                 .child(
                     div()
@@ -1582,9 +1574,9 @@ impl Mail {
                         .min_w_0()
                         .truncate()
                         .child(format!("{}: {why}", short_people(&draft.to))),
-                )
-                .child(self.render_hint("open-failed", ("Open it", "", open), look, cx)),
-        )
+                ),
+            self.render_hint("open-failed", ("Open it", "", open), look, cx),
+        ))
     }
 
     /// What is written already in this conversation, under its messages.

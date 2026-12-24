@@ -131,7 +131,9 @@ impl Page {
     }
 }
 
+/// What the app says floats over the end of the page, so that ends further up.
 const TEXT_STYLE: &str = "
+html{padding-bottom:24px}
 :root{color-scheme:light dark}
 body{margin:0;padding:22px 24px 48px;max-width:640px;font:15px/24px -apple-system,sans-serif;color:var(--text);background:var(--raised);overflow-wrap:anywhere}
 p{margin:0 0 16px}a{color:inherit}
@@ -220,6 +222,7 @@ pub enum Body {
 const FOLDED: usize = 4;
 
 const CONVERSATION_STYLE: &str = "
+html{padding-bottom:72px}
 :root{color-scheme:light dark}
 body{margin:0;font:14px/20px -apple-system,sans-serif;color:var(--text);background:var(--well);overflow-wrap:anywhere}
 summary{list-style:none;display:flex;align-items:baseline;gap:16px;padding:10px 16px 9px 24px;border-bottom:1px solid var(--edge);cursor:default;-webkit-user-select:none}
@@ -655,6 +658,7 @@ fn without_actions(html: &str) -> String {
 pub fn html_page(html: &str) -> String {
     format!(
         "<!doctype html><meta charset=utf-8><style>
+html{{padding-bottom:40px}}
 :where(body){{margin:28px 40px 48px;color:#16181d;background:#fff;font:15px/1.5 -apple-system,sans-serif}}
 :where(img){{max-width:100%}}
 @media(max-width:560px){{:where(body){{margin:20px 24px 40px}}}}

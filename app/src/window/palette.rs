@@ -8,7 +8,7 @@ use gpui_kit::*;
 use crate::{
     Mail,
     command::Kind,
-    glass::symbol,
+    glass::{Sheet, symbol},
     lens::key_hint,
     selection::conversations,
     theme::{Layout, Look, Typeset as _, px},
@@ -18,6 +18,7 @@ use crate::{
 const WIDTH: f32 = 620.;
 /// How far it keeps from the edges of a small window.
 const GAP: f32 = 12.;
+const RADIUS: f32 = 24.;
 
 impl Mail {
     /// What is chosen from at the moment, with everything around it.
@@ -34,10 +35,12 @@ impl Mail {
         let colors = look.colors;
         let narrow = look.layout == Layout::Narrow;
         // There is as much room in it as in a small window, whatever is behind it.
-        let look = Look {
+        let mut look = Look {
             layout: Layout::Narrow,
             ..look
         };
+        // What shines through the glass would swallow the faintest words.
+        look.colors.muted = colors.text_soft;
         let content = match goals {
             true => self.render_goals(look, cx),
             false => self.render_results(look, cx),
@@ -62,16 +65,11 @@ impl Mail {
             .id("palette")
             .occlude()
             .w_full()
-            .max_w(px(WIDTH))
             .max_h(height.min(px(460.)))
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(18.))
-            .bg(colors.ground)
-            .border_1()
-            .border_color(colors.border.opacity(0.4))
-            .shadow_xl()
+            .rounded(px(RADIUS))
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(self.render_palette_line(look))
             .child(
@@ -84,6 +82,14 @@ impl Mail {
                     .child(content),
             )
             .children(foot);
+        let glass = Sheet::show(self.panel_glass.as_ref(), RADIUS, &colors);
+        // The glass casts the shadow, which the panel itself would cut off.
+        let panel = div()
+            .relative()
+            .w_full()
+            .max_w(px(WIDTH))
+            .child(glass)
+            .child(panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()));
         // Only what is deferred is drawn above the page of a message.
         Some(deferred(
             div()
@@ -92,7 +98,6 @@ impl Mail {
                 .top_0()
                 .left_0()
                 .occlude()
-                .bg(black().opacity(0.12))
                 .pt(px(top))
                 .px(px(GAP))
                 .flex()
@@ -105,7 +110,7 @@ impl Mail {
                         this.close_overlay(window, cx);
                     }),
                 )
-                .child(panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
+                .child(panel),
         ))
     }
 
