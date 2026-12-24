@@ -111,8 +111,10 @@ signs in again, because the login of the made-up Gmail is only in memory.
 
 - `lens`: the command above. Needs Python 3, Xcode's `swift`, and Screen Recording for the program that runs it
   (System Settings, Privacy & Security).
+- `active.m`: `lens start` loads it into the test app, so that its windows look as if somebody used them. macOS
+  draws glass flat and grey in other windows, and a picture of that says nothing about the design.
 - `native.swift`: used by `lens native`.
-- `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window, and with a width that of the one so wide.
+- `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window, and with a width and a height that of the one with this size.
 
 For what cannot be seen by driving, use the skills `verify-sending` (each order of crashes while sending) and
 `verify-texts` (each order in which a text can arrive).

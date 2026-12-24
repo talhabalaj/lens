@@ -14,6 +14,8 @@ CONSTANTS
 Mistakes == {"list_forgets",      \* a list read before the text came takes the place of one that has it
              "silent_if_here",    \* asking for a text that is on the disk already says nothing
              "asks_once",         \* coming to a message whose page is loaded already asks for nothing
+             "results_no_page",   \* the first result is in front of the user, and the page is of another message
+             "notice_no_page",    \* a click on a notification opens the message without loading its page
              "page_stays"}        \* the page is only loaded again by the event, and only if it is news
 
 ASSUME Broken \subseteq Mistakes
@@ -30,6 +32,7 @@ VARIABLES
     row,      \* what the row of the message says: "none" there, "no" text yet, "yes"
     aside,    \* the same in the inbox, while a search is on
     looked,   \* it is the current message and can be seen
+    beside,   \* it is the first result while the user types, and the third column shows its name
     loaded,   \* what the row said when the page was loaded, "out" if the page is about another message
     page,     \* what the page shows, "no" is an empty one
     timer,    \* the window waits for the user to stay before it asks
@@ -38,10 +41,10 @@ VARIABLES
     found,    \* looking for the words, the same
     fresh     \* reading the results again, the same
 
-vars == <<disk, pre, asked, want, failed, events, changes, view, row, aside, looked, loaded, page,
+vars == <<disk, pre, asked, want, failed, events, changes, view, row, aside, looked, beside, loaded, page,
           timer, lists, stale, again, found, fresh>>
 gmail  == <<disk, pre, asked, want, failed, changes>>
-shown  == <<looked, loaded, page>>
+shown  == <<looked, beside, loaded, page>>
 reads  == <<lists, stale, again>>
 
 Found == {"none", "no", "yes"}
@@ -50,7 +53,7 @@ OnDisk == IF disk THEN "yes" ELSE "no"
 Is(mistake) == mistake \in Broken
 
 TypeOK ==
-    /\ disk \in BOOLEAN /\ want \in BOOLEAN /\ failed \in BOOLEAN /\ looked \in BOOLEAN
+    /\ disk \in BOOLEAN /\ want \in BOOLEAN /\ failed \in BOOLEAN /\ looked \in BOOLEAN /\ beside \in BOOLEAN
     /\ timer \in BOOLEAN /\ stale \in BOOLEAN /\ again \in BOOLEAN
     /\ pre \in {"idle", "has", "saved"} /\ asked \in {"idle", "has", "saved"}
     /\ view \in {"inbox", "search"} /\ row \in Found /\ aside \in Found
@@ -60,8 +63,8 @@ TypeOK ==
 Init ==
     /\ disk = FALSE /\ pre = "idle" /\ asked = "idle" /\ want = FALSE /\ failed = FALSE
     /\ events = <<>> /\ changes = 0
-    /\ view = "inbox" /\ row = "no" /\ aside = "none"
-    /\ looked = FALSE /\ loaded = "out" /\ page = "no" /\ timer = FALSE
+    /\ view = "inbox" /\ row \in {"none", "no"} /\ aside = "none"  \* "none": it came in just now
+    /\ looked = FALSE /\ beside = FALSE /\ loaded = "out" /\ page = "no" /\ timer = FALSE
     /\ lists = "off" /\ stale = FALSE /\ again = FALSE /\ found = "off" /\ fresh = "off"
 
 ----------------------------------------------------------------------------
@@ -118,7 +121,7 @@ SyncTells ==
 
 (* Mail::load_current, once the row says `now`. The page reads the text from the disk itself. *)
 LoadCurrent(now) ==
-    IF looked /\ now # "none" /\ loaded # now /\ ~Is("page_stays")
+    IF (looked \/ beside) /\ now # "none" /\ loaded # now /\ ~Is("page_stays")
     THEN loaded' = now /\ page' = OnDisk
     ELSE UNCHANGED <<loaded, page>>
 
@@ -135,8 +138,9 @@ HearsBody ==
     /\ row' = IF row = "no" THEN "yes" ELSE row
     /\ IF Is("page_stays")
        THEN IF looked /\ row = "no" THEN page' = OnDisk /\ loaded' = "yes" ELSE UNCHANGED <<loaded, page>>
+       ELSE IF beside /\ loaded = "out" THEN UNCHANGED <<loaded, page>>  \* `is_loaded`
        ELSE LoadCurrent(row')
-    /\ UNCHANGED <<gmail, view, aside, looked, timer, reads, found, fresh>>
+    /\ UNCHANGED <<gmail, view, aside, looked, beside, timer, reads, found, fresh>>
 
 HearsChanged ==
     /\ events # <<>> /\ Head(events) = "changed"
@@ -156,7 +160,7 @@ ListIsShown ==
        THEN lists' = "asked" /\ UNCHANGED <<row, aside, shown>>
        ELSE /\ lists' = IF again THEN "asked" ELSE "off"
             /\ IF view = "inbox"
-               THEN row' = Keeps(row, lists) /\ LoadCurrent(row') /\ UNCHANGED <<aside, looked>>
+               THEN row' = Keeps(row, lists) /\ LoadCurrent(row') /\ UNCHANGED <<aside, looked, beside>>
                ELSE aside' = lists /\ UNCHANGED <<row, shown>>
     /\ stale' = FALSE /\ again' = FALSE
     /\ UNCHANGED <<gmail, events, view, timer, found, fresh>>
@@ -169,7 +173,7 @@ UserChangesMail ==
 
 SearchOpens ==
     /\ view = "inbox"
-    /\ view' = "search" /\ aside' = row /\ row' = "none" /\ looked' = FALSE
+    /\ view' = "search" /\ aside' = row /\ row' = "none" /\ looked' = FALSE /\ beside' = FALSE
     /\ stale' = (lists # "off")
     /\ UNCHANGED <<gmail, events, loaded, page, timer, lists, again, found, fresh>>
 
@@ -187,9 +191,17 @@ SearchIsRead ==
 SearchIsShown ==
     /\ found \in Found
     /\ found' = "off"
-    /\ \/ ~looked /\ row' = found
-       \/ row' = IF row = "none" THEN found ELSE row
-    /\ UNCHANGED <<gmail, events, view, aside, shown, timer, reads, fresh>>
+    /\ \/ /\ ~looked /\ row' = found  \* `MailList::start`, and nothing loads the page
+          /\ beside' \in {FALSE, found # "none"}
+          /\ IF beside' /\ ~Is("results_no_page")
+             THEN loaded' = found /\ page' = OnDisk /\ timer' = TRUE
+             ELSE IF ~beside' /\ ~Is("results_no_page")
+             THEN loaded' = "out" /\ page' = "no" /\ UNCHANGED timer
+             ELSE UNCHANGED <<loaded, page, timer>>
+          /\ UNCHANGED looked
+       \/ /\ row' = IF row = "none" THEN found ELSE row
+          /\ UNCHANGED <<shown, timer>>
+    /\ UNCHANGED <<gmail, events, view, aside, reads, fresh>>
 
 ResultsAreRead ==
     /\ fresh = "asked"
@@ -201,11 +213,11 @@ ResultsAreShown ==
     /\ fresh' = "off"
     /\ row' = IF row = "none" THEN "none" ELSE Keeps(row, fresh)
     /\ LoadCurrent(row')
-    /\ UNCHANGED <<gmail, events, view, aside, looked, timer, reads, found>>
+    /\ UNCHANGED <<gmail, events, view, aside, looked, beside, timer, reads, found>>
 
 SearchCloses ==
     /\ view = "search"
-    /\ view' = "inbox" /\ row' = aside /\ aside' = "none" /\ looked' = FALSE
+    /\ view' = "inbox" /\ row' = aside /\ aside' = "none" /\ looked' = FALSE /\ beside' = FALSE
     /\ found' = "off" /\ fresh' = "off"
     /\ ReadAgain(TRUE)
     /\ UNCHANGED <<gmail, events, loaded, page, timer>>
@@ -213,7 +225,7 @@ SearchCloses ==
 (* Mail::arrive: by a key, a click, or because the one above it left *)
 UserArrives ==
     /\ row # "none"
-    /\ looked' = TRUE
+    /\ looked' = TRUE /\ beside' = FALSE
     /\ IF loaded = "out" \/ (loaded # row /\ ~Is("page_stays"))
        THEN loaded' = row /\ page' = OnDisk
        ELSE UNCHANGED <<loaded, page>>
@@ -222,12 +234,26 @@ UserArrives ==
 
 UserLeaves ==
     /\ looked
-    /\ looked' = FALSE /\ loaded' = "out" /\ page' = "no"
+    /\ looked' = FALSE /\ beside' = FALSE /\ loaded' = "out" /\ page' = "no"
     /\ UNCHANGED <<gmail, events, view, row, aside, timer, reads, found, fresh>>
+
+(* A click on a notification: Mail::open_by_key, all in one turn. It ends a search, puts the message
+   into the list if that was read before it came in, and then comes to it and opens it *)
+NotificationIsOpened ==
+    LET list == IF view = "search" THEN aside ELSE row
+        now == IF list = "none" THEN OnDisk ELSE list
+        ends == view = "search"
+    IN /\ view' = "inbox" /\ aside' = "none" /\ row' = now /\ looked' = TRUE /\ beside' = FALSE
+       /\ IF loaded # now /\ ~Is("notice_no_page") THEN loaded' = now /\ page' = OnDisk ELSE UNCHANGED <<loaded, page>>
+       /\ timer' = TRUE /\ want' = (want \/ now = "no")
+       /\ IF ends \/ list = "none" THEN ReadAgain(TRUE) ELSE UNCHANGED reads
+       /\ found' = IF ends THEN "off" ELSE found
+       /\ fresh' = IF ends THEN "off" ELSE fresh
+       /\ UNCHANGED <<disk, pre, asked, failed, changes, events>>
 
 TimerEnds ==
     /\ timer
-    /\ timer' = FALSE /\ want' = (want \/ (looked /\ row = "no"))
+    /\ timer' = FALSE /\ want' = (want \/ ((looked \/ beside) /\ row = "no"))
     /\ UNCHANGED <<disk, pre, asked, failed, events, changes, view, row, aside, shown, reads, found, fresh>>
 
 UserOpens ==
@@ -241,7 +267,7 @@ Next ==
     \/ HearsBody \/ HearsChanged \/ ListIsRead \/ ListIsShown \/ UserChangesMail
     \/ SearchOpens \/ SearchLooks \/ SearchIsRead \/ SearchIsShown
     \/ ResultsAreRead \/ ResultsAreShown \/ SearchCloses
-    \/ UserArrives \/ UserLeaves \/ TimerEnds \/ UserOpens
+    \/ UserArrives \/ UserLeaves \/ TimerEnds \/ UserOpens \/ NotificationIsOpened
 
 Spec == Init /\ [][Next]_vars
 Few == Len(events) <= MaxEvents
@@ -258,6 +284,9 @@ TextIsNoticed == Quiet /\ looked /\ disk => row = "yes"
 
 (* A message that says it has a text shows it, and not an empty page *)
 PageHasText == Quiet /\ looked /\ row = "yes" => page = "yes"
+
+(* The text below a name is the text of that mail *)
+PageIsOfThisMail == Quiet /\ beside /\ row # "none" => loaded # "out"
 
 (* A text that is missing was asked for *)
 TextIsAskedFor == Quiet /\ looked /\ ~disk => failed

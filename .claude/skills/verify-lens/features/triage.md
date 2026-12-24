@@ -12,8 +12,8 @@ change back. It shows at once and Gmail hears of it after that.
 
 ## How to get to it (user POV)
 
-- `E`, `S`, `U`, `#` on the highlighted row or in the open message. The buttons of a row under the mouse, and its menu
-  on a right click. `⌘K` and the name.
+- `E`, `S`, `U`, Delete (also `#`) on the highlighted row or in the open message. The buttons in the toolbar, and the menu of a row
+  on a right click. A row has buttons of its own under the mouse if the message is not beside the list, as at 768: done, star, label, trash. `⌘K` and the name.
 - `Space`, `X`, `⇧` with an arrow, or `⌘A` to select several.
 
 ## Driving it with lens
@@ -26,10 +26,11 @@ Preconditions: a fresh `lens start`. `f0` is the first row.
   `lens db "SELECT count(*) FROM message_labels WHERE message_id = 'f0' AND label_id = 'INBOX'"` prints `1`.
 - **Star.** `lens do 'key s' 'wait 500'`: the star in the row, and `STARRED` for `f0` in the database and in the changes.
 - **Several.** `lens do 'key home' 'key shift-down' 'key shift-down' 'wait 300'`, `lens shot triage-many` with “3 selected” under the title.
-  `lens do 'key e' 'wait 800'`: all three are gone. `lens do 'key z' 'wait 800'`: all three are back.
+  `lens do 'key e' 'wait 800'`: all three are gone, and “Done, 3 conversations” is at the bottom. `lens do 'key z' 'wait 800'`: all three are back.
 
 ## Gotchas
 
 - `lens gmail changes` lists everything since the start. Look at the last lines.
-- A conversation is changed with all of its messages in the inbox, so “About the plan” makes several changes.
+- A conversation is changed with all of its messages. Several go to Gmail as one line, `/messages/batchModify` with their `ids`.
+- After a second on an unread row beside its message, there is a line that removes `UNREAD` too.
 - `Z` right after sending takes back the mail, and not the change before it.

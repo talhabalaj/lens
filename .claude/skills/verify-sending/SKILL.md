@@ -1,6 +1,6 @@
 ---
 name: verify-sending
-description: Checks with a TLA+ model that Lens sends each mail at most once, only as asked, never loses one and never says "Sent" wrongly, for every order of crashes, lost answers, late answers and key presses. Use after any change to mail-core/src/writing/outbox.rs, mail-core/src/writing/drafts.rs, mail-core/src/writing/sent.rs or how google/gmail.rs sends, and before you claim that a change to sending, undo, drafts or the outbox is safe.
+description: Checks with a TLA+ model that Lens sends each mail at most once, only as asked, never loses one and never says "Sent" wrongly, for every order of crashes, lost answers, late answers and key presses. Use after any change to app/src/writing (how a draft is opened, saved and sent), mail-core/src/writing/outbox.rs, mail-core/src/writing/drafts.rs, mail-core/src/writing/sent.rs or how google/gmail.rs sends, and before you claim that a change to sending, undo, drafts or the outbox is safe.
 ---
 
 # Verify sending
@@ -24,14 +24,16 @@ code, `model/Sending.tla`. TLC, a model checker, walks through all of its states
 .claude/skills/verify-sending/check.py
 ```
 
-About ten seconds. Needs Java 11 or later (`brew install openjdk`) and Python 3. The first run downloads TLC
+Under a minute. Needs Java 11 or later (`brew install openjdk`) and Python 3. The first run downloads TLC
 1.7.4 to `target/model-check` and checks its checksum. All else it writes is in `target/verify-sending`. What it
 shares with `verify-texts` is in `../model_check.py`.
 
 It says first whether the covered functions are still the ones the model describes, and then runs a table:
 
-- `code-as-it-is`, also with more drafts and requests: the model of the code. It has to hold. This is the line
+- `code-as-it-is`: the model of the code. `OnlyAsAsked` fails because of the bug under “Found, not repaired”.
+- `opened-in-one-step`, also with more drafts and requests: the same without that bug. It has to hold. This is the line
   that shows a new bug.
+- `phone-edits-while-sending`: without another thing that is assumed, see below. It fails.
 - `broken-…`: a mistake put in on purpose, such as a claim that is not on disk before the request. Each rule
   fails in at least one of them, so each rule can fail.
 - `gmail-acts-later`, `gmail-search-lags`: without what is assumed about Gmail, see below. They fail.
@@ -94,6 +96,18 @@ A failure is either a bug in the code or a mistake in the model. To tell which:
 It copies `replay.rs` to `mail-core/tests` while it runs. A test that passes means that the path
 happens in the real code.
 
+## Found, not repaired
+
+`bug_opened_late` in `replay.rs` walks it with the real store and engine. Since 2892dfc, December 2026:
+
+1. The user opens a draft, and `Mail::open_draft` reads it.
+2. The window for it is made in a later turn. Only then does `Mail::fill` say with `set_open_draft` that it is open.
+3. In between, `drafts::pull` finds that a phone has edited this draft, and `import` puts the new words into the same row.
+4. The window shows the old words. The user sends without typing, so `save_written` saves nothing, and `send_draft` sends the row.
+
+A mail goes out with words that the user did not see. Before that commit both were in one turn. To repair it, say that the
+draft is open before it is read. Then remove `OpensLate` from the model, and make a normal test of the one in `replay.rs`.
+
 ## Found and repaired
 
 The first run of this model found four bugs, repaired in December 2026. Each is now a `broken-…` line, and a
@@ -109,7 +123,7 @@ test in `mail-core/tests/writing.rs` that wants the right result.
 
 ## What this does not say
 
-A pass is about the model, within these bounds: one mail, 2 texts, 2 or 3 drafts at Gmail, 2 or 3 requests to send.
+A pass is about the model, within these bounds: one mail, 2 texts from here and one from a phone, 2 or 3 drafts at Gmail, 2 or 3 requests to send.
 Any number of crashes, lost answers, take backs and tries that end before a request.
 
 Assumed:
@@ -119,10 +133,12 @@ Assumed:
   (`gmail-acts-later`), the user can take a mail back and it still goes out; `replay.sh assumption_late` shows it.
 - Gmail's search knows within seconds what a phone has just sent. Without it (`gmail-search-lags`), a mail whose
   draft was saved without an answer, and which a phone sent right then, goes out twice.
+- Nobody edits the draft on a phone between Lens's last look at it and the request to send: Gmail sends a draft as it is at
+  that moment. Without it (`phone-edits-while-sending`), the words from the phone go out.
 - What SQLite has committed survives a crash. `run` asks for `synchronous=FULL` and `fullfsync` for this.
 - The one thread “mail-outbox” does all of the sending.
 - The guess in `sent::find` by recipients and text is right when it finds something.
 
-Left out: a text that is changed and changed back while the answer to saving it is lost (it counts as new), signing out and changing the account, throwing away and bringing back, editing the draft elsewhere,
+Left out: a text that is changed and changed back while the answer to saving it is lost (it counts as new), signing out and changing the account, throwing away and bringing back, editing the draft elsewhere more than once,
 attached files, `due` and the undo time (the model may send at any moment), several mails at once, and whether
 anything ever gets done: these rules say that nothing bad happens, not that the mail leaves.

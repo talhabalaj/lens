@@ -20,11 +20,11 @@ arrives by itself, and everything goes on working without a connection.
 Preconditions: none.
 
 - **Sign in.** `lens start` presses Enter and answers the page as the user would. `lens db "SELECT value FROM meta WHERE key =
-  'account'"` prints `me@personal.example`, and `lens shot sign-in` shows the inbox with “Synced” at the bottom left.
-- **New mail.** `lens gmail ''`, then `lens wait "SELECT count(*) FROM messages WHERE id = 'f1500'" 1`. `lens shot sync-new` shows one
-  more mail at the top.
-- **Offline.** `lens gmail offline`, then `lens do 'key home' 'key s' 'wait 500'`. `lens shot sync-offline` shows “Can't reach Gmail” at
-  the top, “Offline” at the bottom left and the star. `lens gmail changes` has no line with `STARRED`.
+  'account'"` prints `me@personal.example`, and `lens shot sign-in` shows the inbox with “Synced” and the time at the bottom left.
+- **New mail.** `lens gmail ''`, then `lens wait "SELECT count(*) FROM messages WHERE id = 'f1500'" 1`. `lens shot sync-new` shows
+  “About the plan” at the top with 5 messages and no longer 4: `f1500` is a part of it.
+- **Offline.** `lens gmail offline`, then `lens do 'key home' 'key s' 'wait 8500'`. `lens shot sync-offline` shows “Can't reach Gmail”
+  in a capsule of glass at the bottom, “Offline” at the bottom left and the star. For the first 8 seconds “Starred” is in that place. `lens gmail changes` has no line with `STARRED`.
 - **Online again.** `lens gmail online`, then `lens do 'key cmd-r' 'wait 3000'`. The last line of `lens gmail changes` has
   `"addLabelIds":["STARRED"]`.
 - **After the end.** `lens crash`, then `lens start --keep`. The inbox is there at once, with the changes from before.

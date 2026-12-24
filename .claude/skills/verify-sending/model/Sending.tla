@@ -10,6 +10,8 @@ CONSTANTS
     MaxDrafts,   \* how many drafts are made at Gmail
     MaxAsks,     \* how many requests to send go out
     Late,        \* TRUE: Gmail may act on a request after the two minutes that find_out waits
+    OpensLate,   \* TRUE: a draft is read first, and only marked as open once its window is there
+    EditsAnytime, \* TRUE: a phone may edit the draft also while Lens saves or sends it
     Lags,        \* TRUE: Gmail's search may not know yet what a phone has just sent
     Broken       \* one mistake put into the code, or "nothing"
 
@@ -23,6 +25,8 @@ VARIABLES
     flying,    \* requests to send that Gmail has not acted on: <<number, draft>>
     asks,      \* how many requests to send went out
     post,      \* where the thread "mail-outbox" is, and its local variables
+    ed,        \* the window for writing: st is "closed", "opening" (Mail::begin waits for macOS) or "open",
+               \*   which is also drafts.is_open; and the text it shows, 0 if closed
     ui,        \* "idle", or "settled" with the mistake "settle_apart"
     copies,    \* how often each text went out
     may,       \* how often each text may go out. More than once only if the user was told
@@ -34,10 +38,16 @@ VARIABLES
     kept,      \* the user said that it was not sent, so the draft has to stay
     elsewhere  \* the draft was sent or deleted from another device, or Gmail lost it
 
-vars == <<row, out, quiet, gm, flying, asks, post, ui, copies, may, asked, twice, wrong, misled,
+vars == <<row, out, quiet, gm, flying, asks, post, ed, ui, copies, may, asked, twice, wrong, misled,
           saidSent, kept, elsewhere>>
 ghosts == <<copies, may, asked, twice, wrong, misled, saidSent, kept, elsewhere>>
 gmail == <<gm, flying, asks>>
+window == <<ed, ui>>
+
+\* What somebody writes into the draft on a phone. It is another text than all of those here.
+Theirs == MaxVersion + 1
+Texts == 1..Theirs
+Closed == [st |-> "closed", text |-> 0]
 
 Nowhere == <<0, 0>>
 NoRow == [here |-> TRUE, seq |-> 1, saved |-> 0, tried |-> 0, tok |-> 1, gd |-> 0, name |-> Nowhere]
@@ -49,8 +59,8 @@ Init ==
     /\ out = [state |-> "none", tries |-> 0]
     /\ quiet = FALSE
     /\ gm = <<>> /\ flying = {} /\ asks = 0
-    /\ post = Idle /\ ui = "idle"
-    /\ copies = [v \in 1..MaxVersion |-> 0] /\ may = [v \in 1..MaxVersion |-> 1]
+    /\ post = Idle /\ ui = "idle" /\ ed = [st |-> "open", text |-> 1]
+    /\ copies = [v \in Texts |-> 0] /\ may = [v \in Texts |-> 1]
     /\ asked = 0 /\ twice = FALSE /\ wrong = FALSE /\ misled = FALSE /\ saidSent = FALSE
     /\ kept = FALSE /\ elsewhere = FALSE
 
@@ -70,17 +80,36 @@ Told == may' = [may EXCEPT ![row.seq] = copies[row.seq] + 1]
 ----------------------------------------------------------------------------
 \* The user, on the main thread
 
-\* Store::save_draft. While the draft is in the outbox this makes another draft, which is not here.
+\* Mail::open_draft reads the draft with Store::draft. Mail::begin then has macOS make a window, in a
+\* later turn, and only Mail::fill calls Store::set_open_draft.
+UserOpens ==
+    /\ ui = "idle" /\ ed = Closed /\ row.here /\ out.state = "none"
+    /\ ed' = [st |-> IF OpensLate THEN "opening" ELSE "open", text |-> row.seq]
+    /\ UNCHANGED <<row, out, quiet, gmail, post, ui, ghosts>>
+
+WindowIsThere ==
+    /\ ed.st = "opening" /\ ed' = [ed EXCEPT !.st = "open"]
+    /\ UNCHANGED <<row, out, quiet, gmail, post, ui, ghosts>>
+
+\* Mail::close_compose
+UserCloses ==
+    /\ ed.st = "open" /\ ed' = Closed
+    /\ UNCHANGED <<row, out, quiet, gmail, post, ui, ghosts>>
+
+\* Store::save_draft. If the row is another one by now, or in the outbox, this makes another draft,
+\* which is not here: as far as this one goes, that is UserCloses.
 UserEdits ==
     /\ ui = "idle" /\ row.here /\ out.state = "none" /\ row.seq < MaxVersion
-    /\ row' = [row EXCEPT !.seq = @ + 1]
+    /\ ed.st = "open" /\ ed.text = row.seq
+    /\ row' = [row EXCEPT !.seq = @ + 1] /\ ed' = [ed EXCEPT !.text = @ + 1]
     /\ UNCHANGED <<out, quiet, gmail, post, ui, ghosts>>
 
-\* Store::send_draft
+\* Mail::send_written: Mail::save_written saves nothing if nothing was typed, and then
+\* Store::send_draft takes the row as it is.
 UserSends ==
-    /\ ui = "idle" /\ row.here /\ out.state = "none"
+    /\ ui = "idle" /\ row.here /\ out.state = "none" /\ ed.st = "open"
     /\ out' = [state |-> "waiting", tries |-> 0]
-    /\ asked' = row.seq /\ kept' = FALSE
+    /\ asked' = ed.text /\ kept' = FALSE /\ ed' = Closed
     /\ UNCHANGED <<row, quiet, gmail, post, ui, copies, may, twice, wrong, misled, saidSent, elsewhere>>
 
 \* Store::take_back, when it answers `true`
@@ -89,14 +118,14 @@ UserTakesBack ==
     /\ out.state \in (IF Broken = "take_back_sending" THEN {"waiting", "sending"} ELSE {"waiting"})
     /\ out' = [state |-> "none", tries |-> 0]
     /\ asked' = 0
-    /\ UNCHANGED <<row, quiet, gmail, post, ui, copies, may, twice, wrong, misled, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<row, quiet, gmail, post, window, copies, may, twice, wrong, misled, saidSent, kept, elsewhere>>
 
 \* Store::settle_unclear(id, true)
 UserSaysSent ==
     /\ ui = "idle" /\ out.state = "unclear"
     /\ out' = [state |-> "none", tries |-> 0] /\ row' = [row EXCEPT !.here = FALSE]
     /\ saidSent' = TRUE /\ asked' = 0
-    /\ UNCHANGED <<quiet, gmail, post, ui, copies, may, twice, wrong, misled, kept, elsewhere>>
+    /\ UNCHANGED <<quiet, gmail, post, window, copies, may, twice, wrong, misled, kept, elsewhere>>
 
 \* Store::settle_unclear(id, false), one transaction
 UserSaysNotSent ==
@@ -106,13 +135,13 @@ UserSaysNotSent ==
     /\ IF Broken = "settle_apart"
        THEN row' = row /\ ui' = "settled"
        ELSE row' = Detached(row) /\ ui' = "idle"
-    /\ UNCHANGED <<quiet, gmail, post, copies, twice, wrong, misled, saidSent, elsewhere>>
+    /\ UNCHANGED <<ed, quiet, gmail, post, copies, twice, wrong, misled, saidSent, elsewhere>>
 
 \* Only for that mistake
 SettleDetaches ==
     /\ ui = "settled" /\ ui' = "idle"
     /\ row' = Detached(row)
-    /\ UNCHANGED <<out, quiet, gmail, post, ghosts>>
+    /\ UNCHANGED <<ed, out, quiet, gmail, post, ghosts>>
 
 ----------------------------------------------------------------------------
 \* Gmail and the world
@@ -131,31 +160,41 @@ GmailSends(r) ==
                /\ post' = IF is_heard THEN [post EXCEPT !.ans = "sent"] ELSE post
           ELSE /\ UNCHANGED <<gm, copies, twice, wrong>>
                /\ post' = IF is_heard THEN [post EXCEPT !.ans = "missing"] ELSE post
-    /\ UNCHANGED <<row, out, quiet, asks, ui, may, asked, misled, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<row, out, quiet, asks, window, may, asked, misled, saidSent, kept, elsewhere>>
 
 RequestIsLost(r) ==
     /\ flying' = flying \ {r}
-    /\ UNCHANGED <<row, out, quiet, gm, asks, post, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gm, asks, post, window, ghosts>>
 
 \* A rate limit, or an answer for which is_refusal is true
 GmailRefuses(r, why) ==
     /\ post.pc = "asked" /\ r[1] = asks
     /\ flying' = flying \ {r}
     /\ post' = [post EXCEPT !.ans = why]
-    /\ UNCHANGED <<row, out, quiet, gm, asks, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gm, asks, window, ghosts>>
 
 SentElsewhere(d) ==
     /\ IsThere(d)
     /\ gm' = [gm EXCEPT ![d].st = "sent"]
     /\ copies' = [copies EXCEPT ![gm[d].name[2]] = @ + 1]
     /\ elsewhere' = TRUE /\ kept' = FALSE
-    /\ UNCHANGED <<row, out, quiet, flying, asks, post, ui, may, asked, twice, wrong, misled, saidSent>>
+    /\ UNCHANGED <<row, out, quiet, flying, asks, post, window, may, asked, twice, wrong, misled, saidSent>>
+
+\* Gmail sends a draft as it is at that moment. So a phone that edits it between the look at it and the
+\* request to send has its words sent. `EditsAnytime` takes away the assumption that nobody does that.
+\* Once only, because every edit is another text and there is one name for them.
+EditedElsewhere(d) ==
+    /\ IsThere(d) /\ \A other \in 1..Len(gm) : gm[other].name[2] # Theirs
+    /\ EditsAnytime \/ /\ out.state = "none" /\ flying = {}
+                       /\ post.pc \in {"idle", "pull_ask", "pull_import", "pull_delete"}
+    /\ gm' = [gm EXCEPT ![d].name = <<0, Theirs>>]
+    /\ UNCHANGED <<row, out, quiet, flying, asks, post, window, ghosts>>
 
 DeletedElsewhere(d) ==
     /\ IsThere(d)
     /\ gm' = [gm EXCEPT ![d].st = "deleted"]
     /\ elsewhere' = TRUE /\ kept' = FALSE
-    /\ UNCHANGED <<row, out, quiet, flying, asks, post, ui, copies, may, asked, twice, wrong, misled, saidSent>>
+    /\ UNCHANGED <<row, out, quiet, flying, asks, post, window, copies, may, asked, twice, wrong, misled, saidSent>>
 
 \* `is_quiet` in Post::find_out. It assumes that Gmail acts on a request within two minutes of
 \* outbox.asked or never. `Late` takes that assumption away.
@@ -163,12 +202,12 @@ TwoMinutesPass ==
     /\ out.state = "sending" /\ ~quiet
     /\ Late \/ (flying = {} /\ post.pc # "claimed")
     /\ quiet' = TRUE
-    /\ UNCHANGED <<row, out, gmail, post, ui, ghosts>>
+    /\ UNCHANGED <<row, out, gmail, post, window, ghosts>>
 
 \* Power fails, or Lens ends. What is on disk and what is under way stays.
 Crash ==
-    /\ post # Idle \/ ui # "idle"
-    /\ post' = Idle /\ ui' = "idle"
+    /\ post # Idle \/ ui # "idle" \/ ed # Closed
+    /\ post' = Idle /\ ui' = "idle" /\ ed' = Closed  \* Store::wait_again closes it
     /\ UNCHANGED <<row, out, quiet, gmail, ghosts>>
 
 ----------------------------------------------------------------------------
@@ -184,13 +223,13 @@ Rest(pc) == IF pc = "idle" THEN Idle ELSE [Idle EXCEPT !.pc = pc, !.mode = post.
 SendBegins ==
     /\ At("idle") /\ row.here /\ out.state = "waiting"
     /\ post' = [Idle EXCEPT !.pc = "check", !.mode = "send", !.t = out.tries, !.p = row]
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 \* Post::work saves a draft that has changed.
 SaveBegins ==
     /\ At("idle") /\ row.here /\ row.seq # row.saved
     /\ post' = [Idle EXCEPT !.pc = "check", !.mode = "save", !.p = row]
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 \* gmail.find_draft or gmail.draft
 UploadAsks ==
@@ -202,7 +241,7 @@ UploadAsks ==
                    ELSE 0
        IN post' = [post EXCEPT !.pc = "decide", !.seen = seen,
                                !.name = IF seen = 0 THEN Nowhere ELSE gm[seen].name]
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 \* Gmail was given the draft as it is now, nobody heard so, and it is not there.
 MaySent(p) == p.tried = p.seq /\ p.saved # p.seq /\ post.seen = 0 /\ Broken # "no_look_among_sent"
@@ -217,7 +256,7 @@ UploadLooks ==
            found == IF post.mode = "send" \/ Broken = "forgets_quietly" THEN "sent" ELSE "idle"
        IN \/ is_out /\ post' = Rest(found)
           \/ (~is_out \/ Lags) /\ Goto("decide_after")
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 UploadDecides ==
     /\ \/ At("decide") /\ ~MaySent(post.p)
@@ -235,13 +274,13 @@ UploadDecides ==
           ELSE /\ row' = now
                /\ post' = IF now.saved = now.seq THEN Rest(AfterUpload)
                           ELSE [Rest("try") EXCEPT !.p.seq = p.seq, !.p.tok = now.tok, !.p.gd = now.gd]
-    /\ UNCHANGED <<out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<out, quiet, gmail, window, ghosts>>
 
 \* tried_seq, before the request
 UploadTries ==
     /\ At("try") /\ Goto("save")
     /\ row' = [row EXCEPT !.tried = post.p.seq]
-    /\ UNCHANGED <<out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<out, quiet, gmail, window, ghosts>>
 
 \* gmail.save_draft. The answer may get lost.
 UploadSaves(heard) ==
@@ -256,19 +295,19 @@ UploadSaves(heard) ==
           /\ post' = IF heard
                       THEN [Rest("record") EXCEPT !.p.seq = p.seq, !.seen = d, !.name = name]
                       ELSE Idle
-    /\ UNCHANGED <<row, out, quiet, flying, asks, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, flying, asks, window, ghosts>>
 
 UploadRecords ==
     /\ At("record")
     /\ row' = Saved(row, post.p.seq, post.name, post.seen)
     /\ post' = IF row.seq = post.p.seq THEN Rest(AfterUpload) ELSE Idle
-    /\ UNCHANGED <<out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<out, quiet, gmail, window, ghosts>>
 
 \* Offline, or a stumble: tried again later. Post::later leaves the state as it is.
 UploadFails ==
     /\ post.pc \in {"check", "decide", "save"}
     /\ post' = Idle
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 ----------------------------------------------------------------------------
 \* The same thread: Post::send
@@ -280,7 +319,7 @@ GivenBack == out' = [state |-> "none", tries |-> 0] /\ asked' = 0 /\ post' = Idl
 SendGivesUp ==
     /\ post.mode = "send" /\ post.pc \in {"check", "decide", "save", "ready"}
     /\ GivenBack
-    /\ UNCHANGED <<row, quiet, gmail, ui, copies, may, twice, wrong, misled, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<row, quiet, gmail, window, copies, may, twice, wrong, misled, saidSent, kept, elsewhere>>
 
 \* Post::not_there: Upload::Sent, or Upload::Gone and tries is 0. Store::give_back_as_new writes it
 \* all in one transaction, and nothing if the user has taken it back, because then nobody is told.
@@ -292,12 +331,12 @@ NotThere ==
        ELSE IF out.state = "waiting"
        THEN row' = DetachedAnew(row) /\ GivenBack /\ Told
        ELSE post' = Idle /\ UNCHANGED <<row, out, asked, may>>
-    /\ UNCHANGED <<quiet, gmail, ui, copies, twice, wrong, misled, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<quiet, gmail, window, copies, twice, wrong, misled, saidSent, kept, elsewhere>>
 
 \* Only for that mistake
 NotThereLater ==
     /\ At("not_there_later") /\ GivenBack /\ Told
-    /\ UNCHANGED <<row, quiet, gmail, ui, copies, twice, wrong, misled, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<row, quiet, gmail, window, copies, twice, wrong, misled, saidSent, kept, elsewhere>>
 
 \* Upload::Gone after a try: Store::look_for, unless the user has sent it anew since.
 GoneLooks ==
@@ -306,12 +345,12 @@ GoneLooks ==
                  \/ out.state # "none" /\ Broken = "look_for_any"
               THEN [out EXCEPT !.state = "sending"] ELSE out
     /\ post' = Idle
-    /\ UNCHANGED <<row, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, quiet, gmail, window, ghosts>>
 
 SendReadsPlace ==
     /\ At("ready")
     /\ post' = IF row.gd = 0 THEN Idle ELSE [Idle EXCEPT !.pc = "claim", !.d = row.gd]
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 \* Store::claim
 Claim ==
@@ -322,44 +361,44 @@ Claim ==
             /\ out' = [state |-> IF Broken = "claim_not_on_disk" THEN "waiting" ELSE "sending",
                        tries |-> 1]
        ELSE post' = Idle /\ UNCHANGED <<out, quiet>>
-    /\ UNCHANGED <<row, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, gmail, window, ghosts>>
 
 \* gmail.send_draft(&draft)
 Ask ==
     /\ At("claimed") /\ asks < MaxAsks
     /\ asks' = asks + 1 /\ flying' = flying \cup {<<asks + 1, post.d>>}
     /\ post' = [post EXCEPT !.pc = "asked", !.ans = "none"]
-    /\ UNCHANGED <<row, out, quiet, gm, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gm, window, ghosts>>
 
 \* Error::SignedOut: there was no request
 AskHasNoLogin ==
     /\ At("claimed")
     /\ out' = [out EXCEPT !.state = "waiting"] /\ post' = Idle
-    /\ UNCHANGED <<row, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, quiet, gmail, window, ghosts>>
 
 \* Post::done
 Done ==
     /\ At("found") \/ (At("asked") /\ post.ans = "sent")
     /\ row' = [row EXCEPT !.here = FALSE] /\ out' = [state |-> "none", tries |-> 0]
     /\ asked' = 0 /\ post' = Idle /\ misled' = (misled \/ copies[row.seq] = 0)
-    /\ UNCHANGED <<quiet, gmail, ui, copies, may, twice, wrong, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<quiet, gmail, window, copies, may, twice, wrong, saidSent, kept, elsewhere>>
 
 \* Error::is_rate_limit
 HearsLimit ==
     /\ At("asked") /\ post.ans = "limit"
     /\ out' = [out EXCEPT !.state = "waiting"] /\ post' = Idle
-    /\ UNCHANGED <<row, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, quiet, gmail, window, ghosts>>
 
 \* is_refusal
 HearsRefusal ==
     /\ At("asked") /\ post.ans = "refused" /\ GivenBack
-    /\ UNCHANGED <<row, quiet, gmail, ui, copies, may, twice, wrong, misled, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<row, quiet, gmail, window, copies, may, twice, wrong, misled, saidSent, kept, elsewhere>>
 
 \* No answer, 5xx, or 404: Post::find_out_soon
 HearsNothing ==
     /\ At("asked") /\ post.ans \notin {"limit", "refused"}
     /\ post' = Idle
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 ----------------------------------------------------------------------------
 \* The same thread: Post::find_out
@@ -367,7 +406,7 @@ HearsNothing ==
 FindOutBegins ==
     /\ At("idle") /\ row.here /\ out.state = "sending"
     /\ Goto("look")
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 \* Post::find_sent: by message_id, or by the text if the draft is gone. Gmail's search may not know
 \* a new message yet, so LooksInVain is always possible too.
@@ -376,25 +415,25 @@ LooksAndFinds ==
     /\ \/ \E d \in 1..Len(gm) : gm[d].st = "sent" /\ gm[d].name = row.name
        \/ copies[row.seq] > 0 /\ ~IsThere(row.gd)
     /\ Goto("found")
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 LooksInVain ==
     /\ post.pc \in {"look", "look_again"}
     /\ post' = IF At("look_again") THEN [post EXCEPT !.pc = "unclear"]
                ELSE IF quiet \/ Broken = "no_wait" THEN [post EXCEPT !.pc = "ask_draft"]
                ELSE Idle
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 \* gmail.draft
 AsksForDraft ==
     /\ At("ask_draft")
     /\ Goto(IF IsThere(row.gd) THEN "still_there" ELSE "look_again")
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 WaitsAgain ==
     /\ At("still_there")
     /\ out' = [out EXCEPT !.state = "waiting"] /\ post' = Idle
-    /\ UNCHANGED <<row, quiet, gmail, ui, ghosts>>
+    /\ UNCHANGED <<row, quiet, gmail, window, ghosts>>
 
 IsUnclear ==
     /\ At("unclear") /\ post' = Idle
@@ -402,26 +441,42 @@ IsUnclear ==
        THEN /\ out' = [state |-> "none", tries |-> 0] /\ row' = [row EXCEPT !.here = FALSE]
             /\ misled' = (misled \/ copies[row.seq] = 0)
        ELSE /\ out' = [out EXCEPT !.state = "unclear"] /\ row' = row /\ misled' = misled
-    /\ UNCHANGED <<quiet, gmail, ui, copies, may, asked, twice, wrong, saidSent, kept, elsewhere>>
+    /\ UNCHANGED <<quiet, gmail, window, copies, may, asked, twice, wrong, saidSent, kept, elsewhere>>
 
 ----------------------------------------------------------------------------
-\* The same thread: drafts::pull, for a draft that is not in Gmail's list
+\* The same thread: drafts::pull, for a draft that is not in Gmail's list or is another one there
 
 PullReads ==
     /\ At("idle") /\ row.here /\ row.gd # 0 /\ row.seq = row.saved /\ row.tried <= row.saved
-    /\ out.state = "none"
-    /\ post' = [Idle EXCEPT !.pc = "pull_ask", !.mode = "pull", !.d = row.gd]
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ out.state = "none" /\ ed.st # "open"
+    /\ post' = [Idle EXCEPT !.pc = "pull_ask", !.mode = "pull", !.d = row.gd, !.name = row.name]
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
 
 PullAsks ==
     /\ At("pull_ask")
-    /\ post' = IF IsThere(post.d) THEN Idle ELSE [post EXCEPT !.pc = "pull_delete"]
-    /\ UNCHANGED <<row, out, quiet, gmail, ui, ghosts>>
+    /\ post' = IF ~IsThere(post.d) THEN [post EXCEPT !.pc = "pull_delete", !.name = Nowhere]
+               ELSE IF gm[post.d].name = post.name THEN Idle
+               ELSE [post EXCEPT !.pc = "pull_import", !.name = gm[post.d].name]
+    /\ UNCHANGED <<row, out, quiet, gmail, window, ghosts>>
+
+\* What both ask in the same statement or transaction as they delete
+IsUntouched == row.here /\ row.seq = row.saved /\ out.state = "none" /\ ed.st # "open"
 
 PullDeletes ==
     /\ At("pull_delete") /\ post' = Idle
-    /\ row' = IF row.seq = row.saved /\ out.state = "none" THEN [row EXCEPT !.here = FALSE] ELSE row
-    /\ UNCHANGED <<out, quiet, gmail, ui, ghosts>>
+    /\ row' = IF IsUntouched THEN [row EXCEPT !.here = FALSE] ELSE row
+    /\ UNCHANGED <<out, quiet, gmail, window, ghosts>>
+
+\* drafts::import: the same number, but other words, another seq and another token
+PullImports ==
+    /\ At("pull_import") /\ post' = Idle
+    /\ LET v == post.name[2]
+       IN row' = IF IsUntouched \/ (Broken = "imports_over_open" /\ row.here /\ row.seq = row.saved
+                                    /\ out.state = "none")
+                 THEN [here |-> TRUE, seq |-> v, saved |-> v, tried |-> v, tok |-> row.tok + 1,
+                       gd |-> post.d, name |-> post.name]
+                 ELSE row
+    /\ UNCHANGED <<out, quiet, gmail, window, ghosts>>
 
 ----------------------------------------------------------------------------
 \* Each with a name of its own, which TLC shows in a path.
@@ -430,20 +485,21 @@ RequestGetsLost == \E r \in flying : RequestIsLost(r)
 GmailLimits == \E r \in flying : GmailRefuses(r, "limit")
 GmailSaysNo == \E r \in flying : GmailRefuses(r, "refused")
 PhoneSends == \E d \in 1..Len(gm) : SentElsewhere(d)
+PhoneEdits == \E d \in 1..Len(gm) : EditedElsewhere(d)
 PhoneDeletes == \E d \in 1..Len(gm) : DeletedElsewhere(d)
 UploadIsHeard == UploadSaves(TRUE)
 UploadAnswerIsLost == UploadSaves(FALSE)
 
 Next ==
-    \/ UserEdits \/ UserSends \/ UserTakesBack \/ UserSaysSent \/ UserSaysNotSent \/ SettleDetaches
+    \/ UserOpens \/ WindowIsThere \/ UserCloses \/ UserEdits \/ UserSends \/ UserTakesBack \/ UserSaysSent \/ UserSaysNotSent \/ SettleDetaches
     \/ RequestArrives \/ RequestGetsLost \/ GmailLimits \/ GmailSaysNo
-    \/ PhoneSends \/ PhoneDeletes \/ TwoMinutesPass \/ Crash
+    \/ PhoneSends \/ PhoneEdits \/ PhoneDeletes \/ TwoMinutesPass \/ Crash
     \/ SendBegins \/ SaveBegins \/ UploadAsks \/ UploadLooks \/ UploadDecides \/ UploadTries
     \/ UploadIsHeard \/ UploadAnswerIsLost \/ UploadRecords \/ UploadFails
     \/ SendGivesUp \/ NotThere \/ NotThereLater \/ GoneLooks \/ SendReadsPlace \/ Claim \/ Ask
     \/ AskHasNoLogin \/ Done \/ HearsLimit \/ HearsRefusal \/ HearsNothing
     \/ FindOutBegins \/ LooksAndFinds \/ LooksInVain \/ AsksForDraft \/ WaitsAgain \/ IsUnclear
-    \/ PullReads \/ PullAsks \/ PullDeletes
+    \/ PullReads \/ PullAsks \/ PullDeletes \/ PullImports
 
 Spec == Init /\ [][Next]_vars
 

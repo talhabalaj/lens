@@ -1,11 +1,11 @@
 {
-  "sync_commit": "51a907026817c79680d85fd7cf09ca7f8d590fff",
+  "sync_commit": "2892dfc39e5a20afe3286355036b81b30a4b24e6",
   "sync_has_uncommitted_changes": false,
   "functions": {
     "mail-core/src/writing/outbox.rs": {
       "Store::send_draft": "UserSends",
       "Store::take_back": "UserTakesBack",
-      "Store::wait_again": "left out: only moves `due`",
+      "Store::wait_again": "Crash: no draft is open after a start. That it moves `due` is left out",
       "Store::settle_unclear": "UserSaysSent, UserSaysNotSent",
       "Store::claim": "Claim",
       "Store::move_to": "WaitsAgain, IsUnclear, HearsLimit, AskHasNoLogin",
@@ -38,8 +38,10 @@
       "is_sent": "MaySent, UploadLooks",
       "saved": "Saved",
       "unsaved": "SaveBegins",
-      "pull": "PullReads, PullAsks, PullDeletes",
-      "set_refused": "UploadLooks, when it is found while saving"
+      "pull": "PullReads, PullAsks, PullDeletes, and PullImports with `import`",
+      "set_refused": "UploadLooks, when it is found while saving",
+      "import": "PullImports",
+      "Store::set_open_draft": "WindowIsThere, UserCloses"
     },
     "mail-core/src/writing/sent.rs": {
       "find": "UploadLooks, LooksAndFinds"
@@ -47,6 +49,19 @@
     "mail-core/src/google/gmail.rs": {
       "Gmail::send_draft": "Ask, GmailSends: one request, never repeated by itself",
       "Gmail::once": "Ask, AskHasNoLogin"
+    },
+    "app/src/writing/compose.rs": {
+      "Mail::open_draft": "UserOpens",
+      "Mail::begin": "UserOpens: the window comes in a later turn",
+      "Mail::fill": "WindowIsThere",
+      "Mail::save_written": "UserEdits, and the part of UserSends that saves nothing if nothing was typed",
+      "Mail::close_compose": "UserCloses",
+      "Mail::send_written": "UserSends",
+      "Mail::take_back": "UserTakesBack then UserOpens",
+      "Mail::discard": "left out: throwing away and bringing back"
+    },
+    "app/src/writing/letter.rs": {
+      "open": "between UserOpens and WindowIsThere"
     }
   },
   "digests": {
@@ -85,8 +100,19 @@
     "mail-core/src/writing/drafts.rs unsaved": "13a462b11daf49c2",
     "mail-core/src/writing/drafts.rs pull": "1843023da6c60d61",
     "mail-core/src/writing/drafts.rs set_refused": "dcf070e05bca3801",
+    "mail-core/src/writing/drafts.rs import": "ce61a6a8cd363fec",
+    "mail-core/src/writing/drafts.rs Store::set_open_draft": "515473cfe1c1bf9c",
     "mail-core/src/writing/sent.rs find": "a1a9c56fb265c836",
     "mail-core/src/google/gmail.rs Gmail::send_draft": "13f9186cb74a495d",
-    "mail-core/src/google/gmail.rs Gmail::once": "7c4a5ec9f246d60b"
+    "mail-core/src/google/gmail.rs Gmail::once": "7c4a5ec9f246d60b",
+    "app/src/writing/compose.rs Mail::open_draft": "909a007a47940aeb",
+    "app/src/writing/compose.rs Mail::begin": "19c53df80bbd07f6",
+    "app/src/writing/compose.rs Mail::fill": "aec38f727b244787",
+    "app/src/writing/compose.rs Mail::save_written": "7f29333b45ba4111",
+    "app/src/writing/compose.rs Mail::close_compose": "37994065bf47d209",
+    "app/src/writing/compose.rs Mail::send_written": "ad1653f6aba478fa",
+    "app/src/writing/compose.rs Mail::take_back": "eb28360773458688",
+    "app/src/writing/compose.rs Mail::discard": "e216f289f5bd7dcf",
+    "app/src/writing/letter.rs open": "8c1b9e7c6c66709d"
   }
 }
