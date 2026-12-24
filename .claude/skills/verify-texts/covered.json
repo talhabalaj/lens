@@ -79,6 +79,6 @@
     "app/src/main.rs Mail::open_message": "d8fac44dd23be6b9",
     "app/src/mailbox.rs read_lists": "346eadfe18b50c32"
   },
-  "sync_commit": "b1a86266dcfad04d2f3f9e0f955bda6bdd2e3f73",
-  "sync_has_uncommitted_changes": true
+  "sync_commit": "51a907026817c79680d85fd7cf09ca7f8d590fff",
+  "sync_has_uncommitted_changes": false
 }
