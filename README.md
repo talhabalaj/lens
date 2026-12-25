@@ -1,9 +1,9 @@
 # Lens
 
-A fast Gmail client for the Mac, in Rust. Everything has a key, the keys that work now are always at
-the bottom right, and the mouse can do it all too. Website: [lens.apps.balaj.me](https://lens.apps.balaj.me).
+A fast Gmail client for the Mac, in Rust. It looks and works like Mail, everything has a key, and the mouse
+can do it all too. Website: [lens.apps.balaj.me](https://lens.apps.balaj.me).
 
-![Lens showing an inbox with sample mail](site/public/images/app.webp)
+![Lens showing a conversation with sample mail](site/public/images/conv-light.webp)
 
 - **UI:** [GPUI](https://www.gpui.rs/) (Zed's GPU-accelerated UI framework) via [GPUI Kit](https://gpui-kit.com) 1.1, with mail bodies in a locked-down webview.
 - **Local first:** your newest mail is kept in SQLite on your Mac. There is no server.

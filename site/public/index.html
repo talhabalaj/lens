@@ -2,59 +2,94 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#eeeeec" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#151514" media="(prefers-color-scheme: dark)">
-<title>Lens: Fast, keyboard-driven Gmail for Mac</title><meta name="description" content="Get through Gmail at keyboard speed. Your mail is kept on your Mac and opens offline, with no Lens server in between. Free and open source.">
-<meta property="og:title" content="Lens: Fast, keyboard-driven Gmail for Mac"><meta property="og:description" content="Get through Gmail at keyboard speed. Your mail is kept on your Mac and opens offline. Free and open source."><meta property="og:type" content="website"><meta property="og:url" content="https://lens.apps.balaj.me/"><meta property="og:image" content="https://lens.apps.balaj.me/images/app.webp">
-<link rel="canonical" href="https://lens.apps.balaj.me/"><link rel="icon" href="/icon.png" type="image/png"><link rel="stylesheet" href="/styles.css"><script type="module" src="/app.js"></script>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#191713" media="(prefers-color-scheme: dark)">
+<title>Lens: a fast Gmail app for the Mac</title><meta name="description" content="A Gmail app that feels like Mail on your Mac, only faster. The next email is there in about 5 milliseconds. Your mail is kept on your Mac. Free and open source.">
+<meta property="og:title" content="Lens: a fast Gmail app for the Mac"><meta property="og:description" content="Feels like Mail on your Mac, only faster. Free and open source."><meta property="og:type" content="website"><meta property="og:url" content="https://lens.apps.balaj.me/"><meta property="og:image" content="https://lens.apps.balaj.me/images/share.png">
+<link rel="canonical" href="https://lens.apps.balaj.me/"><link rel="icon" href="/icon.png" type="image/png"><link rel="stylesheet" href="/styles.css"><link rel="modulepreload" href="/demo.js"><link rel="modulepreload" href="/icons.js"><link rel="modulepreload" href="/mail.js"><script type="module" src="/app.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
-<header class="site-header shell"><a class="wordmark" href="/" aria-label="Lens home"><img src="/icon.png" width="34" height="34" alt=""><span>Lens</span></a><nav aria-label="Main navigation"><a href="#features">Features</a><a href="#faq">FAQ</a><a href="https://github.com/talhabalaj/lens">GitHub</a></nav></header>
+<header class="site-header"><a class="wordmark" href="/" aria-label="Lens home"><img src="/icon.png" width="28" height="28" alt=""><span>Lens</span></a><nav aria-label="Main navigation"><a href="#speed">Speed</a><a href="#faq">Questions</a><a href="https://github.com/talhabalaj/lens">GitHub</a></nav></header>
 <main id="main">
 <section class="hero" aria-labelledby="hero-title">
-<div class="lines above" aria-hidden="true">
-<p><b>Harbour Rail</b><span>Your seat for 14 January</span><time>16:10</time></p>
-<p class="new"><b>Tomás Rivera</b><span>Dinner on the 27th?</span><time>14:15</time></p>
+<div class="shell">
+<h1 id="hero-title">Feels like Mail on your Mac, only faster</h1>
+<p class="lede">Lens is a Gmail app with the sidebar, the list and the toolbar you already know. The next email is there about 5 milliseconds after you press the key.</p>
+<div class="actions"><a class="button primary" href="https://github.com/talhabalaj/lens">View on GitHub</a><a class="button" href="#run">Run it on your Mac</a></div>
+<p class="fine">Free and open source. There is no download yet, so you build it yourself.</p>
 </div>
-<div class="band"><div class="shell">
-<h1 id="hero-title">Gmail on your Mac, at keyboard speed</h1>
-<p class="lede">Open mail at once, even offline, because your messages are kept on your Mac. Every action has a key, and the mouse works everywhere too. Free and open source.</p>
-<div class="actions"><a class="button primary" href="https://github.com/talhabalaj/lens">View on GitHub</a><a class="button" href="#demo">Try the demo</a></div>
-</div></div>
-<div class="lines below" aria-hidden="true">
-<p class="new"><b>Amara Okafor</b><span>Signed copy attached</span><time>13:52</time></p>
-<p><b>Mei Tanaka</b><span>Icons are in the shared folder</span><time>12:43</time></p>
-</div>
-<p class="notice shell" role="note"><strong>Early days.</strong> Lens handles daily Gmail for one account, with plain-text writing only. There is no download yet: you build it yourself and bring your own Google client. Check the <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> to see what is still missing.</p>
-</section>
-<figure class="shot shell" id="demo"><div class="demo" data-demo tabindex="0" role="group" aria-label="Interactive preview of Lens with sample mail. J and K move, Enter opens, Escape goes back, left and right arrows change the group.">
-<noscript><img src="/images/app.webp" width="1600" height="1032" alt="Lens showing an inbox, with the current message marked and the keys at the bottom right."></noscript></div>
+<div class="demo" id="demo" data-demo tabindex="0" role="group" aria-label="A working copy of the Lens window with sample mail. J and K move, Enter opens, E archives, Z undoes, slash searches, Escape goes back."><noscript><picture><source srcset="/images/conv-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/conv-light.webp" width="1680" height="1057" alt="Lens with a sidebar, a list of mail and an open conversation."></picture></noscript></div>
 <p class="sr" aria-live="polite" data-demo-says></p>
-<figcaption>Click the sample inbox to try it. Use <kbd>J</kbd> and <kbd>K</kbd> to move, <kbd>Enter</kbd> to open a message, and <kbd>Esc</kbd> to go back.</figcaption></figure>
-<section class="features shell" id="features" aria-labelledby="features-title"><h2 id="features-title">For people who live in their inbox</h2><div class="grid">
-<article><div class="stage s-keys" aria-hidden="true"><kbd style="--d:0s">J</kbd><kbd style="--d:.8s">K</kbd><kbd style="--d:1.6s" class="wide">Enter</kbd><kbd style="--d:2.4s">↓</kbd><kbd style="--d:3.2s">↑</kbd><kbd style="--d:4s" class="wide">Esc</kbd></div><h3>Move fast by keyboard or mouse</h3><p>Work through mail with keyboard shortcuts, or click row buttons and right-click menus. The keys available right now sit in the bottom right, clickable whenever you want a reminder.</p></article>
-<article><div class="stage s-local" aria-hidden="true"><span class="net"><b class="on">Online</b><b class="off">Offline</b></span><div class="sheet"><i style="--w:38%"></i><i style="--w:82%"></i><i style="--w:74%"></i><i style="--w:56%"></i></div></div><h3>Your mail lives on your Mac</h3><p>Messages open at once, even with no connection. Lens keeps recent mail on your Mac and fetches older mail as you scroll. Offline changes sync when you reconnect.</p></article>
-<article><div class="stage s-fold" aria-hidden="true"><div class="part p1"><b>Priya</b><i></i></div><div class="part p2"><b>You</b><i></i></div><div class="part p3"><b>Priya</b><i></i><i></i><i></i></div></div><h3>Whole conversations, folded cleanly</h3><p>Jump straight to the latest reply with full context right above it. Lens groups messages the way Gmail does, including your own, folding older replies into a single line.</p></article>
-<article><div class="stage s-brief" aria-hidden="true"><div class="text"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="fact f1"><span>Train, 14 Jan, 07:48</span><b>Add to Calendar</b></div><div class="fact f2"><span>Parcel, due Tuesday</span><b>Track</b></div></div><h3>Press B for the short version</h3><p>Summarize a long conversation and pull out dates, parcels and amounts using your own Claude or Codex. It stays off by default and only runs when you press the key.</p></article>
-<article><div class="stage s-block" aria-hidden="true"><div class="mail"><i></i><i></i><span class="pic"></span></div><span class="pixel p1">1×1</span><span class="pixel p2">1×1</span><span class="pixel p3">script</span></div><h3>Read without being tracked</h3><p>Open any message without letting senders know. Scripts never run inside mail, and nothing loads from the web until you ask for a message’s images.</p></article>
-<article><div class="stage s-notify" aria-hidden="true"><div class="banner"><img src="/icon.png" alt=""><div><strong>Lena Fischer</strong><span>Release moved to Monday</span></div></div><div class="arrive"><i></i><i></i><i></i></div></div><h3>New mail arrives right away</h3><p>See incoming messages the moment Google delivers them, with no waiting for a refresh cycle. Native macOS notifications let you archive or mark mail read right from the banner.</p></article>
+<div class="under shell">
+<div class="keys" role="group" aria-label="Keys for the window above">
+<button type="button" data-key="j" data-repeat="1"><kbd>J</kbd>Next</button><button type="button" data-key="k" data-repeat="1"><kbd>K</kbd>Previous</button><button type="button" data-key="e"><kbd>E</kbd>Archive</button><button type="button" data-key="s"><kbd>S</kbd>Star</button><button type="button" data-key="z"><kbd>Z</kbd>Undo</button>
+</div>
+<fieldset class="accents"><legend>Accent</legend>
+<label class="gold"><input type="radio" name="accent" value="gold" checked><span class="sr">Gold</span></label><label class="rose"><input type="radio" name="accent" value="rose"><span class="sr">Rose</span></label><label class="purple"><input type="radio" name="accent" value="purple"><span class="sr">Purple</span></label><label class="blue"><input type="radio" name="accent" value="blue"><span class="sr">Blue</span></label><label class="green"><input type="radio" name="accent" value="green"><span class="sr">Green</span></label><label class="graphite"><input type="radio" name="accent" value="graphite"><span class="sr">Graphite</span></label>
+</fieldset>
+<p>This window works. Click it and use your keyboard, or hold <kbd>J</kbd>.</p>
+</div>
+</section>
+
+<section class="speed" id="speed" aria-labelledby="speed-title"><div class="shell">
+<h2 id="speed-title">Ready before your screen is</h2>
+<p class="lead">A usual screen shows a new picture every 17 milliseconds. Lens mostly needs less than that, because your mail is already on your Mac and nothing waits for the internet.</p>
+<div class="times" role="img" aria-label="Next email 5 milliseconds. Archive and show the next one 6. Search for a word 3. Search for a single letter, the slowest, 21. One picture of a 60 hertz screen takes 17.">
+<div class="time" style="--ms:5.2"><span>Next email</span><i></i><b>5 ms</b></div>
+<div class="time" style="--ms:6"><span>Archive, and show the next</span><i></i><b>6 ms</b></div>
+<div class="time" style="--ms:2.7"><span>Search for a word</span><i></i><b>3 ms</b></div>
+<div class="time" style="--ms:21.4"><span>Search for one letter, the slowest</span><i></i><b>21 ms</b></div>
+<div class="frame"><span>One picture on a 60 Hz screen, 17 ms</span></div>
+</div>
+<p class="fine">The middle of many tries on a Mac with an M4 Pro, with 20,000 made-up messages. Your screen then needs a moment to show it. <a href="https://github.com/talhabalaj/lens/blob/main/app/speed.sh">Measure it yourself</a> with one script.</p>
 </div></section>
-<section class="split shell" aria-labelledby="run-title"><div><h2 id="run-title">Run it on your Mac</h2>
-<p>With macOS 14 or later, Xcode and Rust installed, run this to open Lens with sample mail and no login needed.</p>
-<pre><code>git clone https://github.com/talhabalaj/lens
+
+<section class="look" aria-labelledby="look-title"><div class="shell">
+<h2 id="look-title">Nothing new to learn</h2>
+<div class="pair">
+<div class="words"><h3>Conversations on cards</h3><p>Each message has its own card, with the latest one open and the earlier ones in one line above it. Your own replies are in there too, as in Gmail.</p></div>
+<picture><source srcset="/images/conv-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/conv-light.webp" width="1680" height="1057" loading="lazy" alt="A conversation of three messages in Lens. The two earlier ones are short cards, the latest is open."></picture>
+</div>
+<div class="pair flip">
+<div class="words"><h3>Every action has a key</h3><p>Press <kbd>⌘K</kbd> to find any of them by name. The toolbar and the menus tell you the key as well, and everything works with the mouse too.</p></div>
+<picture><source srcset="/images/palette-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/palette-light.webp" width="1680" height="1057" loading="lazy" alt="The list of commands over the Lens window, each with its key."></picture>
+</div>
+<div class="pair">
+<div class="words"><h3>Write in a window of its own</h3><p>Drafts are kept on your Mac and in Gmail while you type. After you press Send, you have 10 seconds to take it back.</p></div>
+<picture><source srcset="/images/compose-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/compose-light.webp" width="1680" height="1030" loading="lazy" alt="A reply in its own window, with fields for To, Cc, Subject and From."></picture>
+</div>
+</div></section>
+
+<section class="more" aria-labelledby="more-title"><div class="shell">
+<h2 id="more-title">Made for Gmail, kept on your Mac</h2>
+<dl>
+<div><dt>Works offline</dt><dd>Read, archive and write without a connection. Lens tells Gmail when you are back.</dd></div>
+<div><dt>New mail at once</dt><dd>Google tells Lens when something arrives. You can archive it right from the notification.</dd></div>
+<div><dt>Your Gmail tabs and labels</dt><dd>Primary, Updates, Promotions and Social are in the sidebar, sorted the way Gmail sorts them.</dd></div>
+<div><dt>Senders can’t watch you</dt><dd>Scripts in mail never run. Images from the web wait until you ask for them.</dd></div>
+<div><dt>Unsubscribe with ⌘U</dt><dd>Lens asks once, then tells the sender. If they need a web page for it, Lens opens it.</dd></div>
+<div><dt>Summaries, if you want them</dt><dd>Press <kbd>B</kbd> to sum up a conversation with your own Claude or Codex. Off until you turn it on.</dd></div>
+</dl>
+</div></section>
+
+<section class="run" id="run" aria-labelledby="run-title"><div class="shell">
+<div><h2 id="run-title">Run it on your Mac</h2>
+<p>You need macOS 14 or later, Xcode and Rust. This opens Lens with sample mail, without an account.</p>
+<p>For your own Gmail you make a sign-in client in Google Cloud. The <a href="https://github.com/talhabalaj/lens#your-own-gmail">README</a> has the steps.</p></div>
+<pre tabindex="0"><code>git clone https://github.com/talhabalaj/lens
 cd lens
 MAIL_DEMO=1 cargo run -p app</code></pre>
-<p>To connect your own Gmail, create a Google OAuth client in your Google Cloud project using the steps in the <a href="https://github.com/talhabalaj/lens#your-own-gmail">README</a>.</p></div></section>
-<section class="faq shell" id="faq" aria-labelledby="faq-title"><h2 id="faq-title">Questions</h2><div class="questions">
-<details><summary>Can Lens replace Gmail today?</summary><p>For daily mail, yes. You can read, search, write, bulk-triage, unsubscribe from lists and undo changes, with 10 seconds to unsend. Limitations for now: plain-text writing only, one account, and mute only works while Lens is running. Check the <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> for what comes next.</p></details>
-<details><summary>Where is my mail stored?</summary><p>Lens keeps its copy only on your Mac, in <code>~/Library/Application Support/mail-client</code>. Your Google login stays in the macOS keychain. There is no Lens server anywhere in the middle: the app talks straight to Google.</p></details>
-<details><summary>Why do I need my own Google client?</summary><p>Google reviews every public app that asks for Gmail access, and Lens has not gone through that process yet. Creating an OAuth client in your own Google Cloud project lets you run Lens today while keeping full control of your own access.</p></details>
-<details><summary>Does it use AI?</summary><p>Only if you turn it on. With your own Claude or Codex, a keypress can suggest a reply, summarize a conversation or turn plain words into a search. What you ask about goes to Anthropic or OpenAI, and AI never sends or changes mail. See the <a href="/privacy">privacy policy</a>.</p></details>
-<details><summary>Is it made by Google?</summary><p>No. Lens is an independent project built by one person and is not affiliated with Google.</p></details>
-<details><summary>What does my Mac need?</summary><p>macOS 14 or later, plus Xcode and Rust to build from source today. Windows and Linux are planned for later.</p></details>
-<details><summary>Is it free?</summary><p>Yes. Lens is free and open source under the MIT license, so you can read every line and build it yourself.</p></details>
 </div></section>
-<section class="closing" aria-labelledby="closing-title"><div class="band"><div class="shell"><img src="/icon.png" width="96" height="96" alt="" loading="lazy"><h2 id="closing-title">See how fast Gmail can feel</h2><a class="button primary" href="https://github.com/talhabalaj/lens">View on GitHub</a></div></div></section>
+
+<section class="faq" id="faq" aria-labelledby="faq-title"><div class="shell"><h2 id="faq-title">Questions</h2><div class="questions">
+<details><summary>Can Lens replace Gmail today?</summary><p>For daily mail, yes. You can read, search, write, clear many conversations at once, unsubscribe and undo. It is early, though: you write in plain text, it knows one account, and mute only works while Lens is running. The <a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">roadmap</a> says what comes next.</p></details>
+<details><summary>Does it work with iCloud, Outlook or other mail?</summary><p>No. Lens is only for Gmail and Google Workspace addresses.</p></details>
+<details><summary>Where is my mail stored?</summary><p>Only on your Mac, in <code>~/Library/Application Support/mail-client</code>. Your Google login stays in the macOS keychain. There is no Lens server: the app talks straight to Google.</p></details>
+<details><summary>Why do I need my own Google client?</summary><p>Google reviews every public app that asks for Gmail access, and Lens has not been through that yet. With a client in your own Google Cloud project you can use Lens today.</p></details>
+<details><summary>Does it use AI?</summary><p>Only if you turn it on. With your own Claude or Codex, a key can suggest a reply, sum up a conversation or turn plain words into a search. What you ask about goes to Anthropic or OpenAI. AI never sends or changes mail. See the <a href="/privacy">privacy policy</a>.</p></details>
+<details><summary>Is it made by Apple or Google?</summary><p>No. Lens is an independent project by one person.</p></details>
+<details><summary>Is it free?</summary><p>Yes. Lens is open source under the MIT license, so you can read every line and build it yourself.</p></details>
+</div></div></section>
 </main>
-<footer class="site-footer shell"><span class="wordmark">Lens</span><a href="https://github.com/talhabalaj/lens">Source on GitHub</a><a href="/privacy">Privacy</a><p class="legal">Gmail is a trademark of Google LLC. Lens is not affiliated with, endorsed by or sponsored by Google.</p></footer>
+<footer class="site-footer"><div class="shell"><a class="wordmark" href="/"><img src="/icon.png" width="28" height="28" alt=""><span>Lens</span></a><nav aria-label="Footer"><a href="https://github.com/talhabalaj/lens">GitHub</a><a href="https://github.com/talhabalaj/lens/blob/main/ROADMAP.md">Roadmap</a><a href="/privacy">Privacy</a></nav><p class="legal">Gmail is a trademark of Google LLC. Mac and macOS are trademarks of Apple Inc. Lens is not affiliated with, endorsed by or sponsored by either.</p></div></footer>
 </body></html>
