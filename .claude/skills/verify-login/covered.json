@@ -1,0 +1,68 @@
+{
+  "functions": {
+    "mail-core/src/engine.rs": {
+      "Worker::run": "LensEnds, Syncs",
+      "Worker::connect": "Connects",
+      "Worker::disconnect": "SignsOut, LoginEnds",
+      "Worker::end_login": "LoginEnds",
+      "Worker::sign_out": "SignsOut, Revokes, ForgetsLogin, ClearsMail",
+      "Worker::sign_in": "SignsIn",
+      "Worker::log_in": "SignsIn, MakesRoom, KeepsLogin, Connects",
+      "Worker::learn_labels": "Syncs"
+    },
+    "mail-core/src/mailbox/store.rs": {
+      "Store::save_from": "Saves",
+      "Store::set_label_names": "Saves",
+      "Store::clear": "ClearsMail, MakesRoom",
+      "is_mailbox_of": "Saves"
+    },
+    "mail-core/src/mailbox/sync.rs": {
+      "learn_labels": "Asks, Saves",
+      "complete": "Asks, Saves"
+    },
+    "mail-core/src/mailbox/places.rs": {
+      "get": "Asks, Saves"
+    },
+    "mail-core/src/mailbox/search.rs": {
+      "ask_gmail": "Asks, Saves",
+      "answer": "Asks"
+    },
+    "mail-core/src/session.rs": {
+      "Session::start": "Asks"
+    },
+    "mail-core/src/writing/drafts.rs": {
+      "Store::set_senders": "Saves",
+      "pull": "Asks, Saves"
+    },
+    "mail-core/src/writing/outbox.rs": {
+      "run": "Asks, Saves",
+      "Post::work": "Asks, Saves"
+    }
+  },
+  "digests": {
+    "mail-core/src/engine.rs Worker::run": "078e50941b2ec84d",
+    "mail-core/src/engine.rs Worker::connect": "e477aaef8bed18db",
+    "mail-core/src/engine.rs Worker::disconnect": "ae0e34deb9b3ac6b",
+    "mail-core/src/engine.rs Worker::end_login": "018c2d40631fab51",
+    "mail-core/src/engine.rs Worker::sign_out": "7b0d780c96e3db89",
+    "mail-core/src/engine.rs Worker::sign_in": "a0797c998735c2cc",
+    "mail-core/src/engine.rs Worker::log_in": "47a313ca600d4f62",
+    "mail-core/src/engine.rs Worker::learn_labels": "824eba9f2f285071",
+    "mail-core/src/mailbox/store.rs Store::save_from": "2598390ebbc4a2a8",
+    "mail-core/src/mailbox/store.rs Store::set_label_names": "8a297f9e2f1a5296",
+    "mail-core/src/mailbox/store.rs Store::clear": "3e27e1c9e2ae09ee",
+    "mail-core/src/mailbox/store.rs is_mailbox_of": "a886d3c8e374ca30",
+    "mail-core/src/mailbox/sync.rs learn_labels": "b836d83cb64d95a7",
+    "mail-core/src/mailbox/sync.rs complete": "41f6a998f3e29b48",
+    "mail-core/src/mailbox/places.rs get": "d6d1decc4f9ad374",
+    "mail-core/src/mailbox/search.rs ask_gmail": "04db3a9c26f470c4",
+    "mail-core/src/mailbox/search.rs answer": "4f96db3a9357ece3",
+    "mail-core/src/session.rs Session::start": "b08b7a144ec9e280",
+    "mail-core/src/writing/drafts.rs Store::set_senders": "89be239b81c1c33e",
+    "mail-core/src/writing/drafts.rs pull": "1843023da6c60d61",
+    "mail-core/src/writing/outbox.rs run": "1a3de1da4d233094",
+    "mail-core/src/writing/outbox.rs Post::work": "e0b341c643972f57"
+  },
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_has_uncommitted_changes": true
+}

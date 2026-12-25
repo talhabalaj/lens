@@ -134,5 +134,7 @@ signs in again, because the login of the made-up Gmail is only in memory.
 - `native.swift`: used by `lens native`.
 - `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window, and with a width and a height that of the one with this size.
 
-For what cannot be seen by driving, use the skills `verify-sending` (each order of crashes while sending) and
-`verify-texts` (each order in which a text can arrive).
+For what cannot be seen by driving, use the skills that try each order of events in a model: `verify-sending` (crashes
+while sending), `verify-texts` (texts that arrive), `verify-changes` (archive, star, undo and the sync), `verify-login`
+(signing out and in), `verify-notices` (notifications), `verify-search` (results) and `verify-helpers` (answers of Claude
+or Codex).

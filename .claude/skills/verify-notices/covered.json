@@ -1,0 +1,46 @@
+{
+  "functions": {
+    "mail-core/src/mailbox/sync.rs": {
+      "sync": "SyncAsks, SyncRemembers",
+      "follow": "SyncAsks, SyncSaves, SyncFails, SyncNotes",
+      "sorted": "SyncSorts",
+      "sort_primary": "AsksForTab",
+      "times_asked": "SyncAsks"
+    },
+    "mail-core/src/mailbox/store.rs": {
+      "Store::news": "SyncSaves, SyncSorts",
+      "Store::set_primary": "AsksForTab"
+    },
+    "mail-core/src/engine.rs": {
+      "Worker::sync": "SyncReports",
+      "Worker::pause": "SyncAsks"
+    },
+    "app/src/macos/notify.rs": {
+      "is_wanted": "IsWanted",
+      "Mail::announce": "Announces",
+      "Mail::is_news": "IsWanted, Withdraws",
+      "Mail::show_outside": "Withdraws",
+      "Mail::find_announced": "LensEnds",
+      "Outside::are_there": "LensEnds"
+    }
+  },
+  "digests": {
+    "mail-core/src/mailbox/sync.rs sync": "010af279d777f4e9",
+    "mail-core/src/mailbox/sync.rs follow": "356b8005c33e0b9c",
+    "mail-core/src/mailbox/sync.rs sorted": "7f82577a2536bac7",
+    "mail-core/src/mailbox/sync.rs sort_primary": "f7fe9a2e9864d32d",
+    "mail-core/src/mailbox/sync.rs times_asked": "e37cd545a5a3500d",
+    "mail-core/src/mailbox/store.rs Store::news": "671e459de788e567",
+    "mail-core/src/mailbox/store.rs Store::set_primary": "48b695db7c9b90b9",
+    "mail-core/src/engine.rs Worker::sync": "d625106e8f2e12fc",
+    "mail-core/src/engine.rs Worker::pause": "0ded9c0137a253e3",
+    "app/src/macos/notify.rs is_wanted": "199234fd1e0667d6",
+    "app/src/macos/notify.rs Mail::announce": "4b4cd5f977afe8ec",
+    "app/src/macos/notify.rs Mail::is_news": "3f443cff99b72c0d",
+    "app/src/macos/notify.rs Mail::show_outside": "5ba531cd9ab9ae9e",
+    "app/src/macos/notify.rs Mail::find_announced": "bdeea7012e1a9ded",
+    "app/src/macos/notify.rs Outside::are_there": "6870859e78f93e54"
+  },
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_has_uncommitted_changes": true
+}

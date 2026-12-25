@@ -1,0 +1,52 @@
+{
+  "functions": {
+    "app/src/writing/replies.rs": {
+      "setup": "Asks",
+      "Mail::ask_for_replies": "Asks, Answers",
+      "Mail::offer": "Asks",
+      "Mail::stop_helpers": "TurnsOff"
+    },
+    "app/src/writing/compose.rs": {
+      "Mail::take_offer": "Takes",
+      "Mail::typed": "Writes",
+      "Mail::begin": "Asks"
+    },
+    "app/src/reading/brief.rs": {
+      "Mail::sum_up": "Asks, OpensAgain",
+      "Mail::ask_for_brief": "Asks, Answers",
+      "Mail::stop_brief": "Closes",
+      "Mail::leave_old_brief": "Moves",
+      "Mail::give_up_brief": "TurnsOff"
+    },
+    "app/src/list/search.rs": {
+      "Mail::ask_what_is_meant": "Asks, Answers",
+      "Mail::search_for": "Writes",
+      "Mail::show_results": "Closes",
+      "Mail::stop_asking_what_is_meant": "TurnsOff"
+    },
+    "app/src/window/settings_view.rs": {
+      "Mail::set_value": "TurnsOff"
+    }
+  },
+  "digests": {
+    "app/src/writing/replies.rs setup": "14bfe6325af3f6e5",
+    "app/src/writing/replies.rs Mail::ask_for_replies": "f513c8cd02b6ba63",
+    "app/src/writing/replies.rs Mail::offer": "b8c76aa2400ee390",
+    "app/src/writing/replies.rs Mail::stop_helpers": "b0c4c0ea49e62edf",
+    "app/src/writing/compose.rs Mail::take_offer": "f68c2c4f35c30470",
+    "app/src/writing/compose.rs Mail::typed": "adb123c4597e5ad5",
+    "app/src/writing/compose.rs Mail::begin": "19c53df80bbd07f6",
+    "app/src/reading/brief.rs Mail::sum_up": "1f67cb8f892d1c66",
+    "app/src/reading/brief.rs Mail::ask_for_brief": "3971466061e194aa",
+    "app/src/reading/brief.rs Mail::stop_brief": "c81c923b8dd7e46f",
+    "app/src/reading/brief.rs Mail::leave_old_brief": "e01f932d727b008c",
+    "app/src/reading/brief.rs Mail::give_up_brief": "8299cb1e9eadb4d0",
+    "app/src/list/search.rs Mail::ask_what_is_meant": "b1a20816117bbd8b",
+    "app/src/list/search.rs Mail::search_for": "54c2a68f2c6cf929",
+    "app/src/list/search.rs Mail::show_results": "c32363e6460e4b4c",
+    "app/src/list/search.rs Mail::stop_asking_what_is_meant": "37c692d81720929b",
+    "app/src/window/settings_view.rs Mail::set_value": "ddff287ccff8e201"
+  },
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_has_uncommitted_changes": true
+}

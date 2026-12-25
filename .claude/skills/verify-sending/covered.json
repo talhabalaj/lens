@@ -1,5 +1,5 @@
 {
-  "sync_commit": "2f31a1497918932d24f320252751bbcc36f34fa2",
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
   "sync_has_uncommitted_changes": true,
   "functions": {
     "mail-core/src/writing/outbox.rs": {
@@ -78,8 +78,8 @@
     "mail-core/src/writing/outbox.rs Store::next_mail": "beea656e92fd5433",
     "mail-core/src/writing/outbox.rs is_refusal": "6359c212e9c15e45",
     "mail-core/src/writing/outbox.rs is_stumble": "085c463322eb3d66",
-    "mail-core/src/writing/outbox.rs run": "85b3c0496d706dce",
-    "mail-core/src/writing/outbox.rs Post::work": "a1fb4f2a399d7f81",
+    "mail-core/src/writing/outbox.rs run": "1a3de1da4d233094",
+    "mail-core/src/writing/outbox.rs Post::work": "e0b341c643972f57",
     "mail-core/src/writing/outbox.rs Post::upload": "306b48629c59d2ba",
     "mail-core/src/writing/outbox.rs Post::send": "533f218f820415dc",
     "mail-core/src/writing/outbox.rs Post::wanted_elsewhere": "87b48cda7e5db5ee",

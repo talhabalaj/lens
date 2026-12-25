@@ -1,0 +1,86 @@
+{
+  "functions": {
+    "mail-core/src/mailbox/changes.rs": {
+      "set": "UserChanges, UserOpens, UserTakesBack",
+      "change_one": "UserChanges",
+      "Store::change_all": "UserChanges",
+      "Store::undo": "UserTakesBack",
+      "Store::mark_read": "UserOpens",
+      "keep": "Saved",
+      "Store::deliveries": "SendLooks",
+      "Store::forget": "IsForgotten, ForgetsRefused",
+      "send": "SendLooks, GmailTakes, IsLost, IsCounted, IsForgotten, GmailRefuses, AsksForTruth, ForgetsRefused, PutsRight",
+      "is_final": "GmailRefuses, IsLost",
+      "waits_for_whole": "UserChanges",
+      "Store::put_right": "ForgetsRefused"
+    },
+    "mail-core/src/mailbox/sync.rs": {
+      "sync": "SyncAsks, StartsOver, NotesRestart, ForgetsPlace, ForgetsComplete, GoesOn",
+      "full": "NotesPlace, FullAsks, FullSaves, FullEnds",
+      "follow": "SyncAsks, SyncApplies, SyncEnds",
+      "complete": "OtherAsks, OtherSaves",
+      "save_if": "OtherSaves",
+      "start_over": "StartsOver, NotesRestart"
+    },
+    "mail-core/src/mailbox/store.rs": {
+      "Store::save_from": "Saved, FullSaves, OtherSaves",
+      "Store::add_labels": "SyncApplies",
+      "Store::remove_labels": "SyncApplies",
+      "Store::mark_all_stale": "StartsOver, NotesRestart",
+      "Store::delete_stale": "FullEnds",
+      "Store::is_listed": "FullAsks",
+      "put": "Saved"
+    },
+    "mail-core/src/mailbox/places.rs": {
+      "get": "OtherAsks, OtherSaves"
+    },
+    "mail-core/src/mailbox/search.rs": {
+      "ask_gmail": "OtherAsks, OtherSaves"
+    },
+    "mail-core/src/google/gmail.rs": {
+      "Gmail::change": "GmailTakes, IsLost, IsCounted",
+      "Gmail::moment": "OtherAsks, OtherSaves",
+      "Gmail::next_moment": "IsCounted, Hears"
+    },
+    "mail-core/src/engine.rs": {
+      "Worker::send_changes": "SendLooks",
+      "Worker::sync": "SyncAsks, SendLooks"
+    }
+  },
+  "digests": {
+    "mail-core/src/mailbox/changes.rs set": "fd149ce2e911031d",
+    "mail-core/src/mailbox/changes.rs change_one": "a7eddbbb1ffce334",
+    "mail-core/src/mailbox/changes.rs Store::change_all": "73701c31dedb6569",
+    "mail-core/src/mailbox/changes.rs Store::undo": "e55b4f1039aaa382",
+    "mail-core/src/mailbox/changes.rs Store::mark_read": "a6976171ac85d757",
+    "mail-core/src/mailbox/changes.rs keep": "aa807fdb7f08045d",
+    "mail-core/src/mailbox/changes.rs Store::deliveries": "9cf11a36c9d382b7",
+    "mail-core/src/mailbox/changes.rs Store::forget": "29e1051c42f3849c",
+    "mail-core/src/mailbox/changes.rs send": "53a7e854a7ef68d4",
+    "mail-core/src/mailbox/changes.rs is_final": "e4fa3275466f38e0",
+    "mail-core/src/mailbox/changes.rs waits_for_whole": "0c9289fb72bddbd8",
+    "mail-core/src/mailbox/changes.rs Store::put_right": "275d2c8832ef4735",
+    "mail-core/src/mailbox/sync.rs sync": "010af279d777f4e9",
+    "mail-core/src/mailbox/sync.rs full": "f2e57522b323bf0a",
+    "mail-core/src/mailbox/sync.rs follow": "356b8005c33e0b9c",
+    "mail-core/src/mailbox/sync.rs complete": "41f6a998f3e29b48",
+    "mail-core/src/mailbox/sync.rs save_if": "9c86d1b16707807e",
+    "mail-core/src/mailbox/sync.rs start_over": "e6ce6b2db3788433",
+    "mail-core/src/mailbox/store.rs Store::save_from": "2598390ebbc4a2a8",
+    "mail-core/src/mailbox/store.rs Store::add_labels": "ae5cb5a296985d5b",
+    "mail-core/src/mailbox/store.rs Store::remove_labels": "9bc4fe081e09da6d",
+    "mail-core/src/mailbox/store.rs Store::mark_all_stale": "3f908a453406b1c5",
+    "mail-core/src/mailbox/store.rs Store::delete_stale": "56107ee032bf2dd4",
+    "mail-core/src/mailbox/store.rs Store::is_listed": "b445f53a65e4456d",
+    "mail-core/src/mailbox/store.rs put": "29dc14967666d0df",
+    "mail-core/src/mailbox/places.rs get": "d6d1decc4f9ad374",
+    "mail-core/src/mailbox/search.rs ask_gmail": "04db3a9c26f470c4",
+    "mail-core/src/google/gmail.rs Gmail::change": "0ceb649c7dae96dc",
+    "mail-core/src/google/gmail.rs Gmail::moment": "f20612e5474f4cdf",
+    "mail-core/src/google/gmail.rs Gmail::next_moment": "7eb04718bf951fca",
+    "mail-core/src/engine.rs Worker::send_changes": "3d480f965342ba47",
+    "mail-core/src/engine.rs Worker::sync": "d625106e8f2e12fc"
+  },
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_has_uncommitted_changes": true
+}

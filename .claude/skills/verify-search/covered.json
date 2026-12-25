@@ -1,0 +1,40 @@
+{
+  "functions": {
+    "app/src/list/search.rs": {
+      "Mail::has_looked": "OfTheseWords",
+      "Mail::open_search": "Types, GoesBackToWords",
+      "Mail::end_search": "Leaves",
+      "Mail::search_for": "Types",
+      "Mail::look_here": "Looks, HasLooked",
+      "Mail::receive_found": "HearsGmail, ReadsGmails, AddsGmails",
+      "Mail::receive_index": "IndexGrows",
+      "Mail::refresh_results": "Hears, ReadsAgain",
+      "Mail::replace_results": "Refreshes",
+      "Mail::show_results": "Enters",
+      "Mail::open_first_result": "Enters",
+      "Mail::catch_up": "LooksAgain",
+      "Mail::read_results_again": "Hears, LooksAgain, ReadsAgain"
+    },
+    "mail-core/src/mailbox/search.rs": {
+      "answer": "GmailAnswers"
+    }
+  },
+  "digests": {
+    "app/src/list/search.rs Mail::has_looked": "bcde62b016a46dc8",
+    "app/src/list/search.rs Mail::open_search": "b9c84e862ac18fd2",
+    "app/src/list/search.rs Mail::end_search": "3328a4031e35f978",
+    "app/src/list/search.rs Mail::search_for": "54c2a68f2c6cf929",
+    "app/src/list/search.rs Mail::look_here": "3f7b8a62340d017f",
+    "app/src/list/search.rs Mail::receive_found": "57a7299f8c64c9c3",
+    "app/src/list/search.rs Mail::receive_index": "ab38571be005011a",
+    "app/src/list/search.rs Mail::refresh_results": "16bd48abff39b76a",
+    "app/src/list/search.rs Mail::replace_results": "490f054800b0c879",
+    "app/src/list/search.rs Mail::show_results": "c32363e6460e4b4c",
+    "app/src/list/search.rs Mail::open_first_result": "e7061e180ff06193",
+    "app/src/list/search.rs Mail::catch_up": "18e197685c842352",
+    "app/src/list/search.rs Mail::read_results_again": "a0b5e9cf44e88921",
+    "mail-core/src/mailbox/search.rs answer": "4f96db3a9357ece3"
+  },
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_has_uncommitted_changes": true
+}

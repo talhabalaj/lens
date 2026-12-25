@@ -71,11 +71,11 @@
     "app/src/list/places.rs Mail::read": "8b8408e3a9b3bdf6",
     "app/src/list/places.rs Mail::take_lists": "2f91373e62bb5b44",
     "app/src/list/places.rs Mail::read_place": "7bf7c2e9c4e74f1b",
-    "app/src/list/search.rs Mail::open_search": "24bc95cc61c733ca",
+    "app/src/list/search.rs Mail::open_search": "b9c84e862ac18fd2",
     "app/src/list/search.rs Mail::end_search": "3328a4031e35f978",
-    "app/src/list/search.rs Mail::look_here": "e2a9cfbbe4cfbfee",
-    "app/src/list/search.rs Mail::receive_found": "950f0f6b97b56475",
-    "app/src/list/search.rs Mail::refresh_results": "2ba900f5625aeb10",
+    "app/src/list/search.rs Mail::look_here": "3f7b8a62340d017f",
+    "app/src/list/search.rs Mail::receive_found": "57a7299f8c64c9c3",
+    "app/src/list/search.rs Mail::refresh_results": "16bd48abff39b76a",
     "app/src/list/search.rs Mail::replace_results": "490f054800b0c879",
     "app/src/main.rs Mail::reload": "46065678119e3878",
     "app/src/main.rs Mail::stay": "6a607d36099ede58",
@@ -93,6 +93,6 @@
     "mail-core/src/mailbox/store.rs Store::older_without_body": "1908e84b4b09b3a9",
     "mail-core/src/mailbox/store.rs Store::without_body_in": "676c8421cc97acb1"
   },
-  "sync_commit": "f49b32aabdd6761205e1e99bd657bb7fa3dd206a",
+  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
   "sync_has_uncommitted_changes": true
 }
