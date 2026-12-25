@@ -359,6 +359,17 @@ impl Mail {
         cx.notify();
     }
 
+    /// Ends whatever a helper is still thinking about, because the user chose another one or none.
+    pub fn stop_helpers(&mut self) {
+        if let Some(compose) = &mut self.desk.compose {
+            compose
+                .offer
+                .take_if(|it| matches!(it.state, State::Thinking(_)));
+        }
+        self.give_up_brief();
+        self.stop_asking_what_is_meant();
+    }
+
     fn offer(&mut self, state: State, leash: Leash, asking: Task<()>) {
         if let Some(compose) = &mut self.desk.compose {
             compose.offer = Some(Offer {

@@ -300,6 +300,8 @@ pub(crate) struct Post<'a> {
     look: bool,
     /// There may be mail without what answers need.
     learn: bool,
+    /// Nobody asked yet for the addresses to send from.
+    meet: bool,
 }
 
 /// Works until the other end of `nudges` is dropped. Holds `busy` while it talks to Gmail.
@@ -324,10 +326,8 @@ pub(crate) fn run(
         on_event,
         look: true,
         learn: true,
+        meet: true,
     };
-    if let Ok(senders) = gmail.senders() {
-        let _ = post.store.set_senders(&senders);
-    }
     // How long to leave Gmail alone after an error.
     let mut rest = None;
     loop {
@@ -370,6 +370,15 @@ pub(crate) fn run(
 impl Post<'_> {
     /// Does one thing that is due, and says how long there is nothing more to do.
     fn work(&mut self) -> Result<Duration> {
+        // Whose they are is known from the first sync on, or from signing in.
+        if self.meet
+            && let Some(account) = self.store.account()?
+        {
+            self.meet = false;
+            if let Ok(senders) = self.gmail.senders() {
+                self.store.set_senders(&senders, &account)?;
+            }
+        }
         let mut next = now() + 60_000;
         let mut trouble = None;
         let mut stumble = None;
@@ -590,9 +599,9 @@ impl Post<'_> {
         }
         let ids = [message.to_owned()];
         let account = self.store.account()?;
-        let changes = self.gmail.changes_sent();
+        let moment = self.gmail.moment();
         let sent = self.gmail.summaries(&ids)?;
-        let is_fresh = || self.gmail.changes_sent() == changes;
+        let is_fresh = || self.gmail.moment() == moment;
         let account = account.as_deref();
         if !sync::save_if(self.gmail, &mut self.store, &sent, account, &is_fresh)? {
             return Ok(());

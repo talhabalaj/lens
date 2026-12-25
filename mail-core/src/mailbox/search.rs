@@ -986,13 +986,15 @@ fn ask_gmail(gmail: &Gmail, store: &mut Store, query: &str) -> Result<Matches> {
         }
         threads.push(thread_id);
     }
-    save_found(
-        gmail,
-        store,
-        account.as_deref(),
-        &gmail.summaries(&missing)?,
-        &|| true,
-    )?;
+    loop {
+        let moment = gmail.moment();
+        let messages = gmail.summaries(&missing)?;
+        let is_fresh = || gmail.moment() == moment;
+        // Otherwise they may have come here and changed meanwhile.
+        if save_found(gmail, store, account.as_deref(), &messages, &is_fresh)? {
+            break;
+        }
+    }
     Ok(Matches { threads, more })
 }
 
@@ -1005,7 +1007,7 @@ fn save_found(
     is_fresh: &dyn Fn() -> bool,
 ) -> Result<bool> {
     let labels: Vec<_> = messages.iter().flat_map(|it| it.labels.clone()).collect();
-    sync::learn_labels(gmail, store, &labels)?;
+    sync::learn_labels(gmail, store, account, &labels)?;
     store.save_found(messages, account, is_fresh)
 }
 

@@ -177,6 +177,20 @@ impl Mail {
             .take_if(|it| !matches!(it.state, State::Ready(..)));
     }
 
+    /// Helpers were turned off, or it is another one now. An answer stays.
+    pub fn give_up_brief(&mut self) {
+        let thinks = |it: &mut Briefing| matches!(it.state, State::Thinking(_));
+        if let Some(brief) = self.brief.take_if(thinks) {
+            self.brief = Some(Briefing {
+                state: State::Nothing("Stopped, because the settings changed".into()),
+                // The program ends with the old ones.
+                _leash: Leash::default(),
+                _asking: Task::ready(()),
+                ..brief
+            });
+        }
+    }
+
     /// The conversation can leave while this is open, such as when it is archived elsewhere.
     pub fn leave_old_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.current().map(|it| &it.key);

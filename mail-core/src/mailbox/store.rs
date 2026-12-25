@@ -2,7 +2,9 @@
 
 use std::{collections::HashMap, path::Path};
 
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior::Immediate, params};
+use rusqlite::{
+    Connection, OptionalExtension as _, Transaction, TransactionBehavior::Immediate, params,
+};
 
 use crate::{
     NewMail, Result, changes, drafts,
@@ -139,6 +141,63 @@ pub struct Summary {
 
 pub struct Store {
     pub(crate) db: Connection,
+}
+
+/// Whether the mail here is of this account. Nobody's never is.
+pub(crate) fn is_mailbox_of(db: &Connection, account: Option<&str>) -> rusqlite::Result<bool> {
+    let now: Option<String> = db
+        .query_row("SELECT value FROM meta WHERE key = 'account'", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(now.is_some() && now.as_deref() == account)
+}
+
+/// Saves messages as Gmail has them, except for what waits to change them there.
+pub(crate) fn put(change: &Connection, messages: &[Message], listed: bool) -> rusqlite::Result<()> {
+    let mut new = vec![];
+    for message in messages {
+        if listed {
+            change.execute("DELETE FROM found WHERE message_id = ?1", [&message.id])?;
+        }
+        let is_new = !change
+            .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
+            .exists([&message.id])?;
+        if is_new {
+            new.push(&*message.id);
+        }
+        // Not a replacement: the body stays, and a message's text never changes.
+        change.execute(
+            "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients,
+                 headers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients,
+                 headers = excluded.headers",
+            params![
+                message.id,
+                message.thread_id,
+                message.date,
+                message.sender,
+                message.address,
+                message.subject,
+                message.snippet,
+                serde_json::to_string(&message.recipients).expect("plain data"),
+                drafts::write_headers(&message.headers),
+            ],
+        )?;
+        change.execute(
+            "DELETE FROM message_labels WHERE message_id = ?1",
+            [&message.id],
+        )?;
+        insert_labels(change, &message.id, &message.labels)?;
+        if !listed && is_new && message.labels.iter().any(|label| label == "INBOX") {
+            change.execute("INSERT INTO found (message_id) VALUES (?1)", [&message.id])?;
+        }
+    }
+    let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
+    changes::keep(change, &ids)?;
+    changes::keep_muted(change, &new)?;
+    Ok(())
 }
 
 impl Store {
@@ -503,60 +562,23 @@ impl Store {
         if !is_fresh() {
             return Ok(false);
         }
-        if let Some(account) = account {
-            let now: Option<String> = change
-                .query_row("SELECT value FROM meta WHERE key = 'account'", [], |row| {
-                    row.get(0)
-                })
-                .optional()?;
-            if now.is_none() || now.as_deref() != account {
-                return Ok(true);
-            }
+        if let Some(account) = account
+            && !is_mailbox_of(&change, account)?
+        {
+            return Ok(true);
         }
-        let mut new = vec![];
-        for message in messages {
-            if listed {
-                change.execute("DELETE FROM found WHERE message_id = ?1", [&message.id])?;
-            }
-            let is_new = !change
-                .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
-                .exists([&message.id])?;
-            if is_new {
-                new.push(&*message.id);
-            }
-            // Not a replacement: the body stays, and a message's text never changes.
-            change.execute(
-                "INSERT INTO messages (id, thread_id, date, sender, address, subject, snippet, recipients,
-                     headers)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT (id) DO UPDATE SET stale = 0, recipients = excluded.recipients,
-                     headers = excluded.headers",
-                params![
-                    message.id,
-                    message.thread_id,
-                    message.date,
-                    message.sender,
-                    message.address,
-                    message.subject,
-                    message.snippet,
-                    serde_json::to_string(&message.recipients).expect("plain data"),
-                    drafts::write_headers(&message.headers),
-                ],
-            )?;
-            change.execute(
-                "DELETE FROM message_labels WHERE message_id = ?1",
-                [&message.id],
-            )?;
-            insert_labels(&change, &message.id, &message.labels)?;
-            if !listed && is_new && message.labels.iter().any(|label| label == "INBOX") {
-                change.execute("INSERT INTO found (message_id) VALUES (?1)", [&message.id])?;
-            }
-        }
-        let ids: Vec<_> = messages.iter().map(|message| &*message.id).collect();
-        changes::keep(&change, &ids)?;
-        changes::keep_muted(&change, &new)?;
+        put(&change, messages, listed)?;
         change.commit()?;
         Ok(true)
+    }
+
+    /// Does all of this at once, or nothing if it fails. Others neither see half of it nor write
+    /// in between.
+    pub(crate) fn at_once<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let change = Transaction::new_unchecked(&self.db, Immediate)?;
+        let done = work()?;
+        change.commit()?;
+        Ok(done)
     }
 
     /// Notes what is in Gmail's primary tab, from a list of its newest mail. `all` says that the
@@ -718,15 +740,12 @@ impl Store {
     }
 
     /// Keeps everything readable, but has the next full sync download or drop it.
-    pub(crate) fn mark_all_stale(&mut self) -> Result<()> {
-        // Dropping it takes back what was done, which a `BEGIN` in the text would not.
-        let change = self.db.transaction_with_behavior(Immediate)?;
-        change.execute_batch(
+    pub(crate) fn mark_all_stale(&self) -> Result<()> {
+        self.db.execute_batch(
             "UPDATE messages SET stale = 1;
              DELETE FROM whole_threads;
              DELETE FROM places;",
         )?;
-        change.commit()?;
         Ok(())
     }
 
@@ -743,9 +762,17 @@ impl Store {
     }
 
     /// Remembers the names of the labels the user made; Gmail's own are known by id. Tells
-    /// whether any is different. Labels that Gmail does not have yet stay.
-    pub(crate) fn set_label_names(&mut self, labels: &[Label]) -> Result<bool> {
+    /// whether any is different. Labels that Gmail does not have yet stay. Does nothing if the mail
+    /// of this account was deleted meanwhile, by signing out.
+    pub(crate) fn set_label_names(
+        &mut self,
+        labels: &[Label],
+        account: Option<&str>,
+    ) -> Result<bool> {
         let change = self.db.transaction_with_behavior(Immediate)?;
+        if !is_mailbox_of(&change, account)? {
+            return Ok(false);
+        }
         let known = |db: &Connection| -> rusqlite::Result<Vec<(String, String)>> {
             let mut query = db.prepare_cached("SELECT id, name FROM labels ORDER BY id")?;
             let labels = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;

@@ -1003,3 +1003,41 @@ fn listens_for_new_mail_once_gmail_lets_it() {
     fake.deliver(plain(7));
     run.wait_for(|event| matches!(event, Event::NewMail(_)).then_some(()));
 }
+
+#[test]
+fn what_was_on_its_way_does_not_come_back_after_signing_out() {
+    let fake = mailbox(1);
+    fake.state().senders =
+        vec![serde_json::json!({ "sendAsEmail": "me@personal.example", "isPrimary": true })];
+    let run = run(&fake, &database("late-names"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    let eventually = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    eventually("the addresses are here", &|| {
+        !run.store.senders().unwrap().is_empty()
+    });
+    let thread = run.store.conversations().unwrap()[0][0].thread_id.clone();
+
+    // Lens hears of a label that it does not know, and asks for the names.
+    {
+        let mut state = fake.state();
+        state.labels.push(("Label_9".into(), "Secret".into()));
+        state.messages[0]["labelIds"] = serde_json::json!(["INBOX", "Label_9"]);
+        state.slow_path = Some(("/labels", Duration::from_millis(1200)));
+    }
+    run.engine.complete_thread(&thread);
+    eventually("the question is on its way", &|| {
+        fake.state().calls.contains_key("slow")
+    });
+    run.engine.sign_out();
+    assert_eq!(run.settle(), Status::SignedOut { note: None });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(run.store.conversations().unwrap().is_empty());
+    assert!(run.store.label_names().unwrap().is_empty());
+    assert!(run.store.senders().unwrap().is_empty());
+}

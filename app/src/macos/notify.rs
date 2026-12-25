@@ -27,6 +27,16 @@ pub struct Outside {
     badge: usize,
 }
 
+impl Outside {
+    /// These were told in the last run.
+    fn are_there(&mut self, tags: impl Iterator<Item = String>) {
+        for tag in tags {
+            self.told.insert(tag.clone());
+            self.announced.insert(tag);
+        }
+    }
+}
+
 fn show(tag: &str, title: String, body: String, actions: &[(&str, &str)], cx: &App) {
     if crate::links::logs_opens() {
         println!("notify {tag}");
@@ -165,7 +175,7 @@ impl Mail {
             };
             let _ = mail.update(cx, |mail, cx| {
                 let tags = tags.into_iter().filter(|tag| tag != SUMMARY);
-                mail.outside.announced.extend(tags);
+                mail.outside.are_there(tags);
                 cx.notify();
             });
         })
@@ -257,7 +267,7 @@ pub fn answer_clicks(
 mod tests {
     use mail_core::NewMail;
 
-    use super::{is_wanted, senders};
+    use super::{Outside, is_wanted, senders};
     use crate::settings::Notices;
 
     #[test]
@@ -269,6 +279,13 @@ mod tests {
         // Read, or archived, on a phone in the meantime.
         assert!(!is_wanted(Notices::All, 0, false, true));
         assert!(!is_wanted(Notices::All, 0, true, false));
+    }
+
+    #[test]
+    fn what_the_last_run_told_is_not_told_again() {
+        let mut outside = Outside::default();
+        outside.are_there(["m1".to_owned()].into_iter());
+        assert!(outside.told.contains("m1") && outside.announced.contains("m1"));
     }
 
     #[test]

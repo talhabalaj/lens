@@ -398,13 +398,13 @@ fn get(
     is_wanted: &dyn Fn(&Message) -> bool,
 ) -> Result<()> {
     loop {
-        let changes = gmail.changes_sent();
+        let moment = gmail.moment();
         let mut messages = gmail.summaries(ids)?;
         messages.retain(is_wanted);
         let labels: Vec<_> = messages.iter().flat_map(|it| it.labels.clone()).collect();
-        sync::learn_labels(gmail, store, &labels)?;
+        sync::learn_labels(gmail, store, account, &labels)?;
         // Otherwise this may be from before a change, and would undo it here.
-        if store.save_found(&messages, account, &|| gmail.changes_sent() == changes)? {
+        if store.save_found(&messages, account, &|| gmail.moment() == moment)? {
             return Ok(());
         }
     }

@@ -780,3 +780,82 @@ fn an_answer_that_comes_with_the_rest_of_a_conversation_is_news() {
     assert_eq!(new[0].id, "m6");
     eventually("it is in the inbox", || run.shows("a"));
 }
+
+#[test]
+fn undoing_what_changed_nothing_keeps_what_still_waits() {
+    let (fake, mut run, _) = ready("undo-nothing");
+    fake.state().offline = true;
+    run.store.change("a", &Act::Star(true)).unwrap();
+    run.store.change("a", &Act::Archive).unwrap();
+    // The same again, for example together with other mail.
+    for act in [Act::Star(true), Act::Archive] {
+        let undo = run.store.change("a", &act).unwrap();
+        run.store.undo(&undo).unwrap();
+    }
+    fake.state().offline = false;
+    run.sync();
+    run.sent();
+    assert!(!run.shows("a"));
+    assert!(fake.state().labels_of("m5").contains(&"STARRED".into()));
+    assert!(!fake.state().labels_of("m2").contains(&"INBOX".into()));
+
+    // A sync leaves alone what waits, and nobody tells it again.
+    let nothing = run.store.change("b", &Act::Unread(true)).unwrap();
+    fake.state().relabel("m4", &["INBOX"]);
+    run.sync();
+    run.store.undo(&nothing).unwrap();
+    run.sync();
+    run.sent();
+    assert_eq!(run.labels("m4"), {
+        let mut there = fake.state().labels_of("m4");
+        there.sort();
+        there
+    });
+
+    // What was new with the act still goes.
+    let undo = run.act("b", Act::Star(true));
+    run.undo(&undo);
+    run.sent();
+    assert!(!fake.state().labels_of("m4").contains(&"STARRED".into()));
+}
+
+#[test]
+fn an_old_answer_does_not_bring_back_what_was_archived_on_a_phone() {
+    // Also if Gmail forgets meanwhile what happened, and everything is listed again.
+    for forgets in [false, true] {
+        let (fake, run, _) = ready(if forgets { "old-listed" } else { "old" });
+        fake.state().slow_threads = Some(Duration::from_millis(1200));
+        run.engine.complete_thread("b");
+        eventually("the question is on its way", || {
+            fake.state().calls.contains_key("slow")
+        });
+        fake.state().slow_threads = None;
+        {
+            let mut state = fake.state();
+            state.relabel("m4", &[]);
+            if forgets {
+                state.oldest_history = state.history.len();
+            }
+        }
+        run.sync();
+        assert!(!run.shows("b"));
+        std::thread::sleep(Duration::from_millis(1500));
+        run.sync();
+        assert!(!run.shows("b"), "forgets: {forgets}");
+        assert!(run.shows("a"));
+    }
+}
+
+#[test]
+fn a_sync_goes_on_after_its_place_was_lost() {
+    let (fake, first, path) = ready("no-place");
+    drop(first);
+    // As an older version of Lens left it, if it ended at the wrong moment.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("DELETE FROM meta WHERE key = 'history'", [])
+        .unwrap();
+    fake.state().relabel("m4", &[]);
+    let run = run(&fake, &path);
+    run.up_to_date();
+    eventually("the change is here", || !run.shows("b"));
+}

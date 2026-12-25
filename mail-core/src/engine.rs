@@ -559,7 +559,9 @@ impl Worker {
         // Not worth a complaint: the names from before are still here.
         if let Ok(labels) = session.gmail.labels() {
             self.labeled = Some(Instant::now());
-            if self.store.set_label_names(&labels).unwrap_or(false) {
+            let account = self.store.account().unwrap_or_default();
+            let changed = self.store.set_label_names(&labels, account.as_deref());
+            if changed.unwrap_or(false) {
                 (self.on_event)(Event::MailChanged);
             }
         }
@@ -641,18 +643,16 @@ impl Worker {
         if let Some(session) = &self.session {
             let _ = outbox::save_all(&session.gmail, &mut self.store);
         }
-        if let Ok(Some(token)) = self.config.tokens.load() {
-            gmail::revoke(&self.agent, &self.config.endpoints, &token);
-        }
         self.disconnect();
         self.failures = 0;
         self.unsent = 0;
-        let result = self
-            .config
-            .tokens
-            .delete()
-            .and(self.store.clear_drafts())
-            .and(self.store.clear());
+        // Before the login, because Lens may be closed at any moment: without a login it would
+        // say that the user is signed out, with their mail still here.
+        let cleared = self.store.clear_drafts().and(self.store.clear());
+        if let Ok(Some(token)) = self.config.tokens.load() {
+            gmail::revoke(&self.agent, &self.config.endpoints, &token);
+        }
+        let result = self.config.tokens.delete().and(cleared);
         (self.on_event)(Event::MailChanged);
         self.status(Status::SignedOut {
             note: result.err().map(|error| error.to_string()),
@@ -727,6 +727,8 @@ impl Worker {
             (self.on_event)(Event::MailChanged);
         }
         self.config.tokens.save(&token)?;
+        // Not before the login is kept, or a late answer could come in with nobody signed in.
+        self.store.set_meta("account", &account)?;
         self.connect(gmail);
         Ok(true)
     }

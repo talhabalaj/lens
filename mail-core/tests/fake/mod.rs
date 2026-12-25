@@ -52,6 +52,8 @@ pub struct State {
     pub offline: bool,
     /// Answers about conversations are this old when they arrive.
     pub slow_threads: Option<Duration>,
+    /// Answers from the path that ends like this are this old when they arrive.
+    pub slow_path: Option<(&'static str, Duration)>,
     /// Asking for this message fails this many times.
     pub broken: (String, usize),
     /// Fail to save drafts with this in them.
@@ -329,6 +331,11 @@ impl Fake {
                 }
                 path => {
                     let (status, answer) = self.answer(path, &query, &pairs(&text), &token);
+                    let slow = self.state().slow_path;
+                    if let Some((_, slow)) = slow.filter(|(end, _)| path.ends_with(end)) {
+                        *self.state().calls.entry("slow".into()).or_default() += 1;
+                        std::thread::sleep(slow);
+                    }
                     let answer = match status {
                         204 => String::new(),
                         _ => answer.to_string(),

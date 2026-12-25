@@ -15,7 +15,8 @@ use rusqlite::{Connection, params};
 use crate::{
     Error, Result,
     gmail::{Gmail, Label},
-    store::Store,
+    message::Message,
+    store::{self, Store},
     sync,
 };
 
@@ -87,6 +88,9 @@ struct Before {
     thread: String,
     /// The message, the label, and whether it had that label.
     labels: Vec<(String, String, bool)>,
+    /// What the act asked for though it was like that already: the message, the label, and whether
+    /// a change of the whole conversation waited for that before.
+    same: Vec<(String, String, bool)>,
     /// All messages of the conversation that were here.
     known: Vec<String>,
     /// Labels to take back from messages of the conversation that are not here, too. Without
@@ -200,6 +204,14 @@ fn set(
     Ok(())
 }
 
+/// Whether a change of this label waits for Gmail that is for a whole conversation.
+fn waits_for_whole(db: &Connection, message: &str, label: &str) -> rusqlite::Result<bool> {
+    db.prepare_cached(
+        "SELECT 1 FROM changes WHERE message_id = ?1 AND label_id = ?2 AND whole = 1",
+    )?
+    .exists([message, label])
+}
+
 fn next_seq(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row(
         "INSERT INTO meta VALUES ('change', '1')
@@ -238,6 +250,16 @@ pub(crate) fn keep_muted(db: &Connection, new: &[&str]) -> rusqlite::Result<()> 
             };
             set(db, id, INBOX, false, false, seq)?;
         }
+    }
+    Ok(())
+}
+
+fn forget(db: &Connection, rows: &[Row]) -> rusqlite::Result<()> {
+    for row in rows {
+        db.prepare_cached(
+            "DELETE FROM changes WHERE message_id = ?1 AND label_id = ?2 AND seq = ?3",
+        )?
+        .execute(params![row.message, row.label, row.seq])?;
     }
     Ok(())
 }
@@ -421,7 +443,10 @@ fn change_one(
                 continue;
             }
             let had = has(labels, label);
-            if had != *added {
+            if had == *added {
+                let whole = waits_for_whole(db, id, label)?;
+                before.same.push((id.clone(), label.clone(), whole));
+            } else {
                 before.labels.push((id.clone(), label.clone(), had));
             }
             // Also for messages that need no change here, so that it counts as whole.
@@ -485,7 +510,18 @@ impl Store {
             Some(name) => label_id(&change, name),
             None => Ok(Some(label.clone())),
         };
-        // Also what the act asked of messages where it made no difference.
+        // What was like that already stays, and Gmail is told in any case: the same may have waited
+        // before the act, or a sync may have left it alone since because of the act.
+        for (message, label, whole) in undo.conversations.iter().flat_map(|it| &it.same) {
+            let Some(id) = current(label)? else { continue };
+            change
+                .prepare_cached(
+                    "UPDATE changes SET whole = ?3, seq = ?4
+                     WHERE message_id = ?1 AND label_id = ?2 AND seq = ?5",
+                )?
+                .execute(params![message, id, whole, seq, undo.seq])?;
+        }
+        // Also what older messages joined that came in since.
         change.execute("DELETE FROM changes WHERE seq = ?1", [undo.seq])?;
         for before in &undo.conversations {
             // Older messages that came in since and joined the change, or still will.
@@ -617,13 +653,19 @@ impl Store {
     /// Unless the user has changed their mind meanwhile.
     fn forget(&mut self, rows: &[Row]) -> Result<()> {
         let change = self.db.transaction()?;
-        for row in rows {
-            change
-                .prepare_cached(
-                    "DELETE FROM changes WHERE message_id = ?1 AND label_id = ?2 AND seq = ?3",
-                )?
-                .execute(params![row.message, row.label, row.seq])?;
-        }
+        forget(&change, rows)?;
+        change.commit()?;
+        Ok(())
+    }
+
+    /// Forgets what Gmail refused and saves how it is there, both or nothing: nobody would look at
+    /// this mail again.
+    fn put_right(&mut self, refused: &[Row], truth: &[Message]) -> Result<()> {
+        let change = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        forget(&change, refused)?;
+        store::put(&change, truth, true)?;
         change.commit()?;
         Ok(())
     }
@@ -721,8 +763,8 @@ pub(crate) fn send(
         for threads in threads.chunks(sync::BATCH) {
             truth.extend(gmail.threads(threads)?);
         }
-        store.forget(&hopeless)?;
-        sync::save(gmail, store, &truth)?;
+        sync::learn_labels_here(gmail, store, &truth)?;
+        store.put_right(&hopeless, &truth)?;
     }
     if is_news {
         refused("Gmail did not accept the change".into());

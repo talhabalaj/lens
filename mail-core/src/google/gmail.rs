@@ -264,7 +264,7 @@ pub struct Gmail {
     /// The first wait after an error; doubles each time.
     backoff: Duration,
     /// Shared by everyone with this login.
-    changes_sent: Arc<AtomicUsize>,
+    moment: Arc<AtomicUsize>,
     /// What everyone with this login asked for lately.
     pub(crate) meter: Arc<Meter>,
     /// The most tries for one request.
@@ -286,7 +286,7 @@ impl Gmail {
             refresh_token,
             access: Default::default(),
             backoff,
-            changes_sent: Arc::default(),
+            moment: Arc::default(),
             // A minute, unless this is a test.
             meter: Arc::new(Meter::new(backoff * 60)),
             patience: ATTEMPTS,
@@ -302,7 +302,7 @@ impl Gmail {
             refresh_token: self.refresh_token.clone(),
             access: self.access.clone(),
             backoff: self.backoff,
-            changes_sent: self.changes_sent.clone(),
+            moment: self.moment.clone(),
             meter: self.meter.clone(),
             patience: 2,
         }
@@ -645,13 +645,18 @@ impl Gmail {
                 self.send("/messages/batchModify", Some(&body))?;
             }
         }
-        self.changes_sent.fetch_add(1, Ordering::SeqCst);
+        self.next_moment();
         Ok(())
     }
 
     /// Goes up with every change, to notice an answer that may be from before one.
-    pub fn changes_sent(&self) -> usize {
-        self.changes_sent.load(Ordering::SeqCst)
+    pub fn moment(&self) -> usize {
+        self.moment.load(Ordering::SeqCst)
+    }
+
+    /// What was asked before this may be older than what is saved from now on.
+    pub fn next_moment(&self) {
+        self.moment.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Posts something whose answer does not matter.

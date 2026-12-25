@@ -136,9 +136,15 @@ impl Store {
             .unwrap_or_default())
     }
 
-    pub(crate) fn set_senders(&self, senders: &[Sender]) -> Result<()> {
+    /// Unless this is not the mailbox of that account any more.
+    pub(crate) fn set_senders(&self, senders: &[Sender], account: &str) -> Result<()> {
         let senders = serde_json::to_string(senders).expect("plain data");
-        self.set_meta(SENDERS, &senders)
+        self.at_once(
+            || match crate::store::is_mailbox_of(&self.db, Some(account))? {
+                true => self.set_meta(SENDERS, &senders),
+                false => Ok(()),
+            },
+        )
     }
 
     /// A message with all that is needed to answer it.

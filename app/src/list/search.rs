@@ -108,6 +108,8 @@ pub struct Search {
     asking: Option<Task<()>>,
     adding: Option<Task<()>>,
     updating: Option<Task<()>>,
+    /// Counts how often the mail changed, to notice results that were read before that.
+    changes: u64,
     /// What a helper is making of the words, or made of them.
     asked: Option<Asked>,
     _typing: Subscription,
@@ -257,6 +259,7 @@ impl Mail {
             asking: None,
             adding: None,
             updating: None,
+            changes: 0,
             asked: None,
             _typing: typing,
         });
@@ -354,6 +357,7 @@ impl Mail {
             return;
         };
         let (finder, query, turn) = (search.finder.clone(), search.query.clone(), search.turn);
+        let changes = search.changes;
         let look = cx.background_spawn(async move {
             finder.with(|store| {
                 // First, so that whatever is added meanwhile is looked for again.
@@ -403,9 +407,18 @@ impl Mail {
                     mail.show_results(0, cx);
                     mail.open_message(cx);
                 }
+                mail.catch_up(changes, cx);
                 cx.notify();
             });
         }));
+    }
+
+    /// Reads the results again if the mail changed since these were asked for: what refreshed the
+    /// list then did not know of them.
+    fn catch_up(&mut self, changes: u64, cx: &mut Context<Self>) {
+        if self.search.as_ref().is_some_and(|it| it.changes != changes) {
+            self.read_results_again(cx);
+        }
     }
 
     /// Demo mail is made up here, so its results are the messages of the list themselves.
@@ -443,7 +456,7 @@ impl Mail {
         };
         // After the ones from this Mac, which may still be on their way.
         let looking = search.looking.take();
-        let finder = search.finder.clone();
+        let (finder, changes) = (search.finder.clone(), search.changes);
         search.adding = Some(cx.spawn(async move |mail, cx| {
             if let Some(looking) = looking {
                 looking.await;
@@ -460,6 +473,7 @@ impl Mail {
                     let more = matches.more;
                     search.gmail = Gmail::Answered { new, more };
                 }
+                mail.catch_up(changes, cx);
                 cx.notify();
             });
         }));
@@ -489,6 +503,16 @@ impl Mail {
             self.show_split(0, cx);
             return;
         }
+        search.changes += 1;
+        self.read_results_again(cx);
+        self.read_again(cx);
+        cx.notify();
+    }
+
+    fn read_results_again(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
         let finder = search.finder.clone();
         let asked: HashSet<_> = self.list.all().iter().map(|it| it.key.clone()).collect();
         let ids: Vec<_> = asked.iter().map(ToString::to_string).collect();
@@ -497,8 +521,15 @@ impl Mail {
             let Ok(found) = look.await else { return };
             let _ = mail.update(cx, |mail, cx| mail.replace_results(&asked, found, cx));
         }));
-        self.read_again(cx);
-        cx.notify();
+    }
+
+    /// The words are not made into a search any more.
+    pub fn stop_asking_what_is_meant(&mut self) {
+        if let Some(search) = &mut self.search {
+            search
+                .asked
+                .take_if(|it| matches!(it.state, Asking::Thinking(_)));
+        }
     }
 
     fn replace_results(

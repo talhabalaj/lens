@@ -43,6 +43,10 @@ type Progress<'a> = &'a dyn Fn(&mut Store, usize, usize);
 
 pub fn sync(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<Outcome> {
     let mut started_over = false;
+    // Older versions of Lens could leave it like this if they ended at the wrong moment.
+    if store.meta(COMPLETE)?.is_some() && store.meta(HISTORY)?.is_none() {
+        start_over(gmail, store)?;
+    }
     loop {
         let first = store.meta(COMPLETE)?.is_none();
         if first {
@@ -68,13 +72,23 @@ pub fn sync(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<Outc
             // Gmail has forgotten our place in its history.
             None if !started_over => {
                 started_over = true;
-                store.mark_all_stale()?;
-                store.clear_meta(HISTORY)?;
-                store.clear_meta(COMPLETE)?;
+                start_over(gmail, store)?;
             }
             None => return Ok(Outcome::default()),
         }
     }
+}
+
+/// Has everything listed again, from a new place in Gmail's history.
+fn start_over(gmail: &Gmail, store: &Store) -> Result<()> {
+    // The place first: whatever others asked for before is older than that.
+    let place = gmail.profile()?.history_id;
+    gmail.next_moment();
+    store.at_once(|| {
+        store.mark_all_stale()?;
+        store.set_meta(HISTORY, &place)?;
+        store.clear_meta(COMPLETE)
+    })
 }
 
 fn unsorted(store: &Store) -> Result<Vec<String>> {
@@ -144,6 +158,7 @@ fn full(gmail: &Gmail, store: &mut Store, progress: Progress) -> Result<()> {
     // Saved before the download, so that whatever changes meanwhile is caught up on after.
     if store.meta(HISTORY)?.is_none() {
         let profile = gmail.profile()?;
+        gmail.next_moment();
         store.set_meta("account", &profile.email_address)?;
         store.set_meta(HISTORY, &profile.history_id)?;
     }
@@ -214,40 +229,49 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
     let mut labels = vec![];
     // Also what is here already: a search may have found it, or a sync that failed halfway.
     let mut arrived: Vec<String> = vec![];
-    for entry in history {
-        for change in entry.messages_added {
-            arrived.push(change.message.id.clone());
-            if !store.is_listed(&change.message.id)? && !unknown.contains(&change.message.id) {
-                unknown.push(change.message.id);
-            }
-        }
-        for change in entry.labels_added {
-            if store.is_current(&change.message.id)? {
-                store.add_labels(&change.message.id, &change.label_ids)?;
-                labels.extend(change.label_ids);
-            } else if change.label_ids.iter().any(|label| label == "INBOX")
-                && !unknown.contains(&change.message.id)
-            {
-                unknown.push(change.message.id);
-            } else if followed.may_cover(&change.label_ids, &[]) {
-                elsewhere.push(change.message.id);
-            }
-        }
-        for change in entry.labels_removed {
-            store.remove_labels(&change.message.id, &change.label_ids)?;
-            if followed.may_cover(&[], &change.label_ids)
-                && !store.is_current(&change.message.id)?
-            {
-                elsewhere.push(change.message.id);
-            }
-        }
-        for change in entry.messages_deleted {
-            store.delete(&change.message.id)?;
-            unknown.retain(|id| *id != change.message.id);
-            elsewhere.retain(|id| *id != change.message.id);
-        }
+    if outcome.changed {
+        // An answer from before this must not be saved over it: nobody would hear of it again.
+        gmail.next_moment();
     }
-    learn_labels(gmail, store, &labels)?;
+    // At once, because a message can change twice, and what it was in between is over.
+    store.at_once(|| {
+        for entry in history {
+            for change in entry.messages_added {
+                arrived.push(change.message.id.clone());
+                if !store.is_listed(&change.message.id)? && !unknown.contains(&change.message.id) {
+                    unknown.push(change.message.id);
+                }
+            }
+            for change in entry.labels_added {
+                if store.is_current(&change.message.id)? {
+                    store.add_labels(&change.message.id, &change.label_ids)?;
+                    labels.extend(change.label_ids);
+                } else if change.label_ids.iter().any(|label| label == "INBOX")
+                    && !unknown.contains(&change.message.id)
+                {
+                    unknown.push(change.message.id);
+                } else if followed.may_cover(&change.label_ids, &[]) {
+                    elsewhere.push(change.message.id);
+                }
+            }
+            for change in entry.labels_removed {
+                store.remove_labels(&change.message.id, &change.label_ids)?;
+                if followed.may_cover(&[], &change.label_ids)
+                    && !store.is_current(&change.message.id)?
+                {
+                    elsewhere.push(change.message.id);
+                }
+            }
+            for change in entry.messages_deleted {
+                store.delete(&change.message.id)?;
+                unknown.retain(|id| *id != change.message.id);
+                elsewhere.retain(|id| *id != change.message.id);
+            }
+        }
+        Ok(())
+    })?;
+    let account = store.account()?;
+    learn_labels(gmail, store, account.as_deref(), &labels)?;
     for batch in unknown.chunks(BATCH) {
         // Answers sent from elsewhere belong to the conversations that are here.
         let mut wanted = vec![];
@@ -306,15 +330,15 @@ pub(crate) fn complete(
     let mut more = false;
     for ids in ids.chunks(BATCH) {
         loop {
-            let changes = gmail.changes_sent();
+            let moment = gmail.moment();
             let messages = gmail.threads(ids)?;
             let mut new = false;
             for message in &messages {
                 new |= !store.is_current(&message.id)?;
             }
-            let is_fresh = || gmail.changes_sent() == changes;
-            learn_labels_of(gmail, store, &messages)?;
+            let is_fresh = || gmail.moment() == moment;
             let account = account.as_deref();
+            learn_labels_of(gmail, store, account, &messages)?;
             let saved = match listed {
                 true => store.save_if(&messages, account, &is_fresh)?,
                 false => store.save_found(&messages, account, &is_fresh)?,
@@ -331,7 +355,7 @@ pub(crate) fn complete(
 }
 
 pub(crate) fn save(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
-    learn_labels_of(gmail, store, messages)?;
+    learn_labels_here(gmail, store, messages)?;
     store.save(messages)
 }
 
@@ -343,23 +367,44 @@ pub(crate) fn save_if(
     account: Option<&str>,
     is_fresh: &dyn Fn() -> bool,
 ) -> Result<bool> {
-    learn_labels_of(gmail, store, messages)?;
+    learn_labels_of(gmail, store, account, messages)?;
     store.save_if(messages, account, is_fresh)
 }
 
-fn learn_labels_of(gmail: &Gmail, store: &mut Store, messages: &[Message]) -> Result<()> {
+/// Only for the thread that signs in and out, where the account cannot change meanwhile.
+pub(crate) fn learn_labels_here(
+    gmail: &Gmail,
+    store: &mut Store,
+    messages: &[Message],
+) -> Result<()> {
+    let account = store.account()?;
+    learn_labels_of(gmail, store, account.as_deref(), messages)
+}
+
+fn learn_labels_of(
+    gmail: &Gmail,
+    store: &mut Store,
+    account: Option<&str>,
+    messages: &[Message],
+) -> Result<()> {
     let labels: Vec<_> = messages
         .iter()
         .flat_map(|message| message.labels.iter().cloned())
         .collect();
-    learn_labels(gmail, store, &labels)
+    learn_labels(gmail, store, account, &labels)
 }
 
 /// Asks for the names of the user's labels, but only when there is a new one.
-pub(crate) fn learn_labels(gmail: &Gmail, store: &mut Store, labels: &[String]) -> Result<()> {
+/// `account` is whose mailbox this was before Gmail was asked about it.
+pub(crate) fn learn_labels(
+    gmail: &Gmail,
+    store: &mut Store,
+    account: Option<&str>,
+    labels: &[String],
+) -> Result<()> {
     for label in labels.iter().filter(|label| label.starts_with("Label_")) {
         if !store.knows_label(label)? {
-            store.set_label_names(&gmail.labels()?)?;
+            store.set_label_names(&gmail.labels()?, account)?;
             break;
         }
     }

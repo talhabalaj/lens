@@ -380,7 +380,11 @@ impl Mail {
             // The count follows on its own, see `notify`.
             Item::Badge => settings::change(cx, |it| it.badge = on),
             Item::Suggest => {
+                let before = settings::get(cx).suggest;
                 settings::change(cx, |it| it.suggest = picked::<Suggest>(place));
+                if settings::get(cx).suggest != before {
+                    self.stop_helpers();
+                }
                 self.look_for_helper(cx);
             }
             Item::Helper => self.look_for_helper(cx),
