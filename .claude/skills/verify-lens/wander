@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Uses Lens at random against the made-up Gmail, and checks after each step that it still makes sense.
+
+  wander [SEED …] [--seconds N]     one walk for each seed, side by side. Without a seed three new ones
+  wander --replay FILE              the same steps again
+  wander --shorten FILE [--minutes N]   leaves out what the first problem in it does not need
+
+A walk ends in `target/verify-lens/walks/SEED.json`: its steps, and what was wrong after which. With a problem
+there is a picture beside it. Exit 1 if something was wrong. The rules are the functions that begin with `rule_`.
+"""
+import collections, importlib.machinery, importlib.util, json, os, random, re, signal, socket, sqlite3, subprocess, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader("lens", str(HERE / "lens"))
+lens = importlib.util.module_from_spec(importlib.util.spec_from_loader("lens", loader))
+sys.dont_write_bytecode = True
+loader.exec_module(lens)
+WALKS = lens.REPO / "target/verify-lens/walks"
+
+# What leaves the window, or ends it.
+NOT_THESE = ("log", "sign out", "settings", "notification", "quit", "default", "accent")
+WORDS = ["room", "plan", "a", "zzz", "from:priya", "is:unread", "dinner", "has:attachment", "is:starred", "é"]
+PEOPLE = ["cy@x.example", "Priya <priya@northlight.example>", "nobody", "kofi@x.example, cy@x.example"]
+SIZES = ["1240 780", "768 780", "390 780", "375 700", "1000 600", "1500 900"]
+# Keys in the list of mail. A higher number comes more often.
+KEYS = {
+    "down": 6, "up": 3, "j": 4, "k": 2, "home": 1, "end": 1, "enter": 5, "escape": 4, "e": 4, "#": 2, "backspace": 3,
+    "!": 2, "s": 3, "u": 3, "m": 1, "l": 2, "x": 3, "shift-down": 2, "shift-up": 1, "cmd-a": 1, "shift-x": 1, "z": 5,
+    "space": 2, "shift-space": 1, "o": 1, "v": 2, "d": 2, "tab": 2, "shift-tab": 1, "cmd-k": 3, "?": 1, "/": 3, "g": 0,
+    "r": 2, "a": 1, "f": 1, "c": 2, "cmd-u": 1, "cmd-r": 1, "ctrl-cmd-s": 1, "shift-i": 0.3, "i": 0.3, "b": 0.5,
+}
+OVERLAY = {"down": 5, "up": 3, "enter": 4, "escape": 3, "cmd-k": 1, "type": 4, "cmd-s": 0.5, "cmd-enter": 0.5}
+SEARCH = {"type": 5, "enter": 3, "down": 3, "escape": 2, "backspace": 2, "tab": 0.3, "cmd-k": 0.5}
+LETTER = {"tab": 4, "shift-tab": 1, "type": 6, "cmd-enter": 3, "escape": 3, "cmd-shift-backspace": 2, "cmd-u": 1,
+          "cmd-shift-u": 1, "cmd-shift-b": 1, "cmd-shift-f": 1, "enter": 1, "down": 1}
+# Each of these does something to a mail in the list, or says why it does not.
+MUST_ANSWER = {"e", "#", "backspace", "!", "s", "u", "m", "l", "x", "enter", "cmd-u", "d", "r", "a", "f", "c", "v",
+               "cmd-k", "?", "/"}
+CHANGES = {"e", "#", "backspace", "!", "s", "u", "m"}
+
+
+# After G. L is not here, because it opens a list to choose from.
+PLACES = "istda!#"
+
+
+class Ended(Exception):
+    pass
+
+
+def pick(rng, weights):
+    return rng.choices(list(weights), list(weights.values()))[0]
+
+
+class Walk:
+    def __init__(self, seed, seconds, quiet=False):
+        self.seed, self.seconds, self.rng = seed, seconds, random.Random(str(seed))
+        self.run = lens.Run(f"walk-{str(seed)}-{os.getpid()}")
+        self.steps, self.wrong, self.refused, self.quiet = [], [], [], quiet
+        self.online, self.slow, self.mishaps, self.mails, self.crashed = True, False, 0, 0, False
+        self.changed_outside = 0.0
+        self.sent = {}
+        self.size, self.read = (1240, 780), set()
+        # How often each key was pressed in each place, and which places were empty.
+        self.tried, self.been, self.empty = collections.Counter(), collections.Counter(), set()
+
+    # Doing
+
+    def start(self, keep=False):
+        out = subprocess.run([HERE / "lens", "--name", self.run.name, "start", *(["--keep"] if keep else []),
+                              "--attach", str(HERE / "SKILL.md")], capture_output=True, text=True)
+        if out.returncode:
+            raise Ended("It does not start: " + (out.stderr or out.stdout).strip())
+        self.run.state = json.loads(self.run.file.read_text())
+        self.log = self.run.folder / "app.log"
+        self.line = None
+        self.now = self.look()
+
+    def tell(self, command):
+        """The same line for all commands, because a new one for each costs more than the command."""
+        if not self.line:
+            self.line = socket.socket(socket.AF_UNIX)
+            self.line.settimeout(20)
+            self.line.connect(self.run.state["socket"])
+            self.answers = self.line.makefile()
+        self.line.sendall(command.encode() + b"\n")
+        return json.loads(self.answers.readline() or '{"ok": false, "error": "no answer"}')
+
+    def windows(self):
+        return self.tell("windows").get("windows", [])
+
+    def aim(self):
+        """At the newest window, where the keys go. The one before may have closed."""
+        windows = self.windows()
+        if windows and not windows[-1]["target"]:
+            self.tell(f"target {windows[-1]['id']}")
+
+    def look(self):
+        for _ in range(200):
+            try:
+                return json.loads((self.run.folder / "report.json").read_text())
+            except (OSError, ValueError):
+                time.sleep(0.02)
+        raise Ended("It does not report")
+
+    def settle(self, most=1.5):
+        """Until nothing changes any more. A window in the background is only drawn when somebody asks."""
+        end, last = time.time() + most, None
+        while time.time() < end:
+            if not self.tell("frame")["ok"]:
+                self.aim()
+            new = self.look()
+            what = {key: value for key, value in new.items() if key not in ("beat", "waits")}
+            if what == last:
+                break
+            last = what
+            time.sleep(0.07)
+        self.now = new
+        return new
+
+    def do(self, step):
+        """One step, as a list of words, so that it can be written down and done again."""
+        self.steps.append(step)
+        kind, *rest = step
+        self.aim()
+        began = time.time()
+        if kind == "key":
+            answer = self.tell(f"key {rest[0]}")
+        elif kind == "type":
+            answer = self.tell("type " + json.dumps(rest[0], ensure_ascii=False))
+        elif kind == "send":
+            answer = self.compose(*rest)
+        elif kind == "go":
+            self.tell("key g")
+            answer = self.tell(f"key {rest[0]}")
+        elif kind == "command":
+            self.tell("key cmd-k")
+            self.settle()
+            self.tell("type " + json.dumps(rest[0], ensure_ascii=False))
+            answer = self.tell("key enter")
+        elif kind == "click":
+            answer = self.tell(f"click {rest[0]} {rest[1]}" + "".join(f" {it}" for it in rest[2:]))
+        elif kind == "gmail":
+            self.gmail(rest[0])
+            answer = {"ok": True}
+        elif kind == "resize":
+            answer = self.tell(" ".join(step))
+            self.size = [int(it) for it in rest]
+        elif kind == "crash":
+            self.restart()
+            answer = {"ok": True}
+        else:
+            if kind == "scroll":
+                step = [*step[:3], "0", *step[3:]]
+            answer = self.tell(" ".join(step))
+        self.took = time.time() - began
+        if not answer["ok"]:
+            self.refused.append([step, answer.get("error")])
+        return answer
+
+    def gmail(self, line):
+        self.changed_outside = time.time()
+        what = line.split(" ")[0]
+        self.online = {"offline": False, "online": True}.get(what, self.online)
+        self.slow = {"slow": True, "fast": False}.get(what, self.slow)
+        self.mishaps += what in ("lost", "unanswered", "reject", "vanish", "phone")
+        if not self.run.alive("gmail"):
+            # Writing to it would wait for ever.
+            raise Ended("The made-up Gmail ended, which is no fault of Lens. See gmail.log")
+        self.run.gmail(line)
+
+    def compose(self, person, subject, then):
+        """Writes a whole mail, and `then` sends it, sends it and takes that back, or throws it away."""
+        self.tell("key c")
+        for _ in range(40):
+            self.settle()
+            windows = self.windows()
+            if len(windows) > 1:
+                break
+        else:
+            return {"ok": False, "error": "no window to write in"}
+        self.tell(f"target {windows[-1]['id']}")
+        for command in ("type " + json.dumps(person), "key tab", "key tab", "type " + json.dumps(subject), "key tab",
+                        'type "Some words."', "key cmd-shift-backspace" if then == "throw" else "key cmd-enter"):
+            answer = self.tell(command)
+        self.sent[subject] = then
+        self.settle()
+        self.tell(f"target {self.windows()[0]['id']}")
+        if then == "take back":
+            self.tell("key z")
+        return answer
+
+    def restart(self):
+        self.crashed = True
+        os.kill(self.run.state["app"]["pid"], signal.SIGKILL)
+        time.sleep(0.3)
+        (self.run.folder / "report.json").unlink(missing_ok=True)
+        if not self.online or self.slow:
+            self.gmail("online")
+            self.gmail("fast")
+        self.start(keep=True)
+
+    # Choosing
+
+    def choose(self):
+        rng, now = self.rng, self.now
+        chance = rng.random()
+        if now["writing"]:
+            key = pick(rng, LETTER)
+            words = rng.choice(PEOPLE + ["Hello there.\n", f"Note {self.seed}-{len(self.steps)}"])
+            return ["type", words] if key == "type" else ["key", key]
+        if chance < 0.06:
+            return ["resize", *rng.choice(SIZES).split()]
+        if chance < 0.07:
+            return ["appearance", rng.choice(["light", "dark"])]
+        if chance < 0.12:
+            return self.choose_gmail()
+        if chance < 0.125 and not self.crashed:
+            return ["crash"]
+        if chance < 0.17:
+            wide, high = self.size
+            where = [str(rng.randrange(0, wide)), str(rng.randrange(60, high))]
+            return ["click", *where, *rng.choice([[], [], ["right"], ["mods=cmd"], ["mods=shift"]])]
+        if chance < 0.19:
+            return ["scroll", str(rng.randrange(230, 370)), "400", str(rng.choice([-30, -5, 5, 30]))]
+        if now["asks"] or now["letters"] or now["going"]:
+            return ["key", rng.choice(["escape", "a", "s", "enter", "y"])]
+        if now["overlay"]:
+            key = pick(rng, OVERLAY)
+            if key == "enter" and self.leaves(now["overlay"]):
+                key = "escape"
+            return ["type", rng.choice(["a", "s", "re", "new", "Receipts"])] if key == "type" else ["key", key]
+        if now["types_search"]:
+            key = pick(rng, SEARCH)
+            return ["type", rng.choice(WORDS)] if key == "type" else ["key", key]
+        if chance < 0.29:
+            # Mostly where it was least, or the small places never get their turn.
+            least = min(self.been[it] for it in PLACES)
+            to = rng.choice([it for it in PLACES if self.been[it] == least] if rng.random() < 0.7 else [*PLACES, "l"])
+            self.been[to] += 1
+            return ["go", to]
+        if chance < 0.32:
+            self.mails += 1
+            subject = f"Walk {self.seed} number {self.mails}"
+            return ["send", rng.choice(PEOPLE[:2]), subject, rng.choice(["send", "send", "take back", "throw"])]
+        if chance < 0.36:
+            return ["command", rng.choice(["Star", "Next split", "Muted", "Select", "Done", "All in this list", "Search"])]
+        if 0 < len(now["rows"]) <= 5 and rng.random() < 0.3:
+            # Until it is empty, because that is a screen of its own.
+            return ["key", rng.choice(["backspace", "#"]) if now["selected"] else "cmd-a"]
+        if rng.random() < 0.4:
+            here = {it: self.tried[now["place"], it] for it in sorted(MUST_ANSWER)}
+            key = rng.choice([it for it in here if here[it] == min(here.values())])
+        else:
+            key = pick(rng, KEYS)
+        self.tried[now["place"], key] += 1
+        return ["key", key]
+
+    def leaves(self, overlay):
+        """What Enter chooses is not known, so nothing on the list may lead out of the window."""
+        names = [name.lower() for name in overlay["names"]]
+        return overlay["kind"] == "commands" and any(word in name for name in names for word in NOT_THESE)
+
+    def choose_gmail(self):
+        what = {"": 6, "offline" if self.online else "online": 2, "fast" if self.slow else "slow 700": 2, "draft From elsewhere": 1,
+                "late": 0.5, "lost": 0.3, "unanswered": 0.3, "reject": 0.3, "vanish": 0.3, "labels": 3}
+        line = pick(self.rng, what)
+        if line == "labels":
+            rows = [row for row in self.now["rows"][:20] if row["parts"] == 1]
+            if not rows:
+                return ["gmail", ""]
+            labels = self.rng.choice(["INBOX", "INBOX UNREAD", "INBOX STARRED Label_1", "", "TRASH", "SPAM"])
+            line = f"labels {self.rng.choice(rows)['key']} {labels}".strip()
+        return ["gmail", line]
+
+    # Checking
+
+    def say(self, rule, what):
+        # The same again after each step says nothing new.
+        if any(it["rule"] == rule and it["what"] == what for it in self.wrong):
+            return
+        self.wrong.append({"step": len(self.steps), "rule": rule, "what": what})
+        if not self.quiet:
+            print(f"[{self.seed}] after step {len(self.steps)} {self.steps[-1] if self.steps else ''}: {what}", flush=True)
+        if len(self.wrong) <= 8:
+            WALKS.mkdir(parents=True, exist_ok=True)
+            try:
+                self.tell(f"screenshot '{WALKS / f'{self.seed}-{len(self.steps)}.png'}'")
+            except OSError:
+                pass
+
+    def check(self, step, before):
+        now = self.now
+        for name in dir(self):
+            if name.startswith("rule_"):
+                what = getattr(self, name)(step, before, now)
+                if what and name in PATIENT:
+                    # These may take a moment. Wrong is only what stays wrong.
+                    end = time.time() + PATIENT[name]
+                    while what and time.time() < end:
+                        time.sleep(0.1)
+                        what = getattr(self, name)(step, before, self.settle(0.3))
+                if what:
+                    self.say(name.removeprefix("rule_"), what)
+        self.now = self.look()
+
+    def rule_lives(self, step, before, now):
+        if not self.run.alive("app"):
+            raise Ended("Lens ended")
+        bad = [line for line in self.log.read_text(errors="replace").splitlines() if "panicked" in line]
+        if bad:
+            raise Ended("panic: " + bad[-1])
+
+    def rule_answers_fast(self, step, before, now):
+        if step[0] == "key" and self.took > 1:
+            return f"{step[1]} took {self.took:.1f} s"
+
+    def rule_rows(self, step, before, now):
+        keys = [row["key"] for row in now["rows"]]
+        if len(keys) != len(set(keys)):
+            return "a conversation is in the list twice"
+        if now["at"] and now["at"] >= len(keys):
+            return "the current row is none of the list"
+        if now["count_selected"] != len(now["selected"]):
+            return f"{now['count_selected']} are selected and {len(now['selected'])} of them in the list"
+        if now["reading"] and not keys:
+            return "a message is open, and there is none"
+        if any(row["done"] for row in now["rows"]) and now["inbox_split"] is not None:
+            return "a conversation that is done is in the inbox"
+
+    def rule_shows_its_text(self, step, before, now):
+        if now["writing"] or not (now["shows_message"] and now["rows"] and not now["first_sync"]):
+            return None
+        if now["has_body"] and not now["page_shown"]:
+            return "the text is here and does not show"
+        if now["has_body"] and not now["right_page"]:
+            return "the page shows another message than the current one"
+        if not now["has_body"] and self.online and not self.slow:
+            return "the text of the open message does not come"
+
+    def rule_ends_loading(self, step, before, now):
+        if self.online and not self.slow and now["scene"] in ("getting", "first sync"):
+            return f"{now['place']} loads without end"
+        if self.online and not now["looked"]:
+            return "a search does not end"
+
+    def rule_highlights(self, step, before, now):
+        over = now["overlay"]
+        if over and over["names"] and not over["highlighted"] and over["kind"] != "brief":
+            return f"nothing is highlighted in {over['kind']}"
+
+    def rule_answers(self, step, before, now):
+        """A key does something that can be seen, or says why not."""
+        if step[0] != "key" or step[1] not in MUST_ANSWER or not self.is_plain(before) or not before["rows"]:
+            return None
+        # The same refusal may still be there from the key before.
+        if now["said"] or now["unsubscribe"] or self.shown(before) != self.shown(now):
+            return None
+        if step[1] == "enter" and before["reading"]:
+            return None
+        return f"{step[1]} in {before['place']} does nothing and says nothing ({'open' if before['reading'] else 'list'})"
+
+    def rule_says_it_once(self, step, before, now):
+        """In a list without mail there are only a few words, and none of them twice."""
+        what = (now["place"], now["search"] is None, now["columns"], self.size[0])
+        if now["scene"] != "empty" or now["overlay"] or now["types_search"] or now["going"] or now["writing"] or what in self.read:
+            return None
+        self.read.add(what)
+        self.empty.add(now["place"])
+        lines = self.words()
+        # What is in the sidebar and in the tabs is there as well as in the title.
+        twice = {it for it in lines if len(it) > 4 and lines.count(it) > 1 and it != now["place"]}
+        if twice:
+            return f"{now['place']} is empty, and says twice: {', '.join(sorted(twice))}"
+
+    def words(self):
+        program, source = lens.REPO / "target/verify-lens/words", HERE / "words.swift"
+        if not program.exists() or program.stat().st_mtime < source.stat().st_mtime:
+            subprocess.run(["xcrun", "swiftc", "-O", "-o", program, source], check=True)
+        # With the toolbar, which only a picture by macOS has.
+        # Lens listens to one line at a time, and `lens` needs it now.
+        self.answers.close()
+        self.line.close()
+        self.line = None
+        out = subprocess.run([HERE / "lens", "--name", self.run.name, "shot", "words", str(self.size[0])], capture_output=True, text=True)
+        if out.returncode:
+            raise Ended("No picture to read: " + out.stderr.strip().splitlines()[-1])
+        self.tell(f"resize {self.size[0]} {self.size[1]}")
+        lines = subprocess.run([program, out.stdout.strip()], capture_output=True, text=True).stdout.splitlines()
+        if not lines:
+            raise Ended("There are no words in the picture")
+        return lines
+
+    def rule_new_window(self, step, before, now):
+        count = len(self.windows())
+        if (count > 1) != now["writing"]:
+            return f"{count} windows, and {'a' if now['writing'] else 'no'} mail is being written"
+
+    def is_plain(self, state):
+        """The keys are those of the list of mail."""
+        return not (state["overlay"] or state["types_search"] or state["writing"] or state["asks"] or state["letters"]
+                    or state["going"] or state["first_sync"] or state["scene"] != "message")
+
+    def shown(self, state):
+        what = ("rows", "at", "selected", "reading", "overlay", "said", "unsubscribe", "files_say", "writing", "place",
+                "types_search", "asks", "letters", "going", "search")
+        return {key: state[key] for key in what}
+
+    def undoes(self, before):
+        """Now and then: what a key did is gone after Z."""
+        key = self.steps[-1][1]
+        if self.now["can_undo"] is None or self.now["can_undo"] == before["can_undo"] and self.now["rows"] == before["rows"]:
+            return
+        self.do(["key", "z"])
+        self.settle()
+
+        def rows(state):
+            # Whether it was read has changed by looking at it.
+            return {row["key"]: (row["starred"], sorted(row["labels"]), row["muted"], row["done"]) for row in state["rows"]}
+
+        wanted, order = rows(before), [row["key"] for row in before["rows"]]
+        for _ in range(30):
+            got = rows(self.now)
+            if all(got.get(it) == wanted[it] for it in wanted):
+                break
+            if time.time() - self.changed_outside < 5 or not self.is_plain(self.now):
+                return
+            self.settle(0.3)
+        else:
+            lost = [it for it in wanted if got.get(it) != wanted[it]]
+            return self.say("undo", f"Z after {key} in {before['place']} does not bring back {len(lost)} of {len(wanted)}: "
+                            f"{lost[0]} was {wanted[lost[0]]} and is {got.get(lost[0])}")
+        again = [it["key"] for it in self.now["rows"] if it["key"] in wanted]
+        if again != order and time.time() - self.changed_outside > 5:
+            self.say("undo", f"Z after {key} in {before['place']} brings the rows back in another order")
+
+    # The end
+
+    def same_as_gmail(self):
+        """After all is sent, the mail on this Mac is that of Gmail."""
+        for line in ("online", "fast"):
+            self.gmail(line)
+        for _ in range(3):
+            if len(self.windows()) > 1:
+                self.tell(f"target {self.windows()[-1]['id']}")
+                self.tell("key escape")
+                self.settle()
+        self.tell(f"target {self.windows()[0]['id']}")
+        for _ in range(4):
+            self.tell("key escape")
+        self.tell("key cmd-r")
+        ok, left = self.run.wait("SELECT (SELECT count(*) FROM changes) + (SELECT count(*) FROM outbox WHERE state = 'waiting')", "0", 40)
+        if not ok:
+            self.say("in the end", f"{left} changes never reach Gmail")
+        differ = None
+        for _ in range(40):
+            gmail = {}
+            for line in self.run.gmail("mailbox").splitlines():
+                name, labels = line.split(" ", 1)
+                gmail[json.loads(name)] = set(json.loads(labels) or [])
+            try:
+                here = {}
+                for name, label in self.run.query("SELECT id, label_id FROM messages LEFT JOIN message_labels ON id = message_id"):
+                    here.setdefault(name, set()).add(label)
+            except sqlite3.Error:
+                continue
+            differ = {it: (sorted(here[it] - {None}), sorted(gmail[it])) for it in here if it in gmail and here[it] - {None} != gmail[it]}
+            gone = [it for it in here if it not in gmail]
+            if not differ and not gone:
+                break
+            time.sleep(0.5)
+        if differ:
+            name, (here, there) = next(iter(differ.items()))
+            self.say("in the end", f"{len(differ)} messages differ from Gmail, such as {name}: {here} here and {there} there")
+        if gone:
+            self.say("in the end", f"{len(gone)} messages are not at Gmail any more, such as {gone[0]}")
+        outgoing = self.run.gmail("outgoing")
+        for subject, then in self.sent.items():
+            count = len(re.findall(rf"^Subject: {re.escape(subject)}\r?$", outgoing, re.M))
+            if count > 1 or then == "throw" and count:
+                self.say("sending", f"“{subject}” ({then}) went out {count} times")
+        shown = [row["key"] for row in self.settle()["rows"]] if self.settle()["inbox_split"] == 0 else None
+        if shown is not None:
+            unread = sum(row["unread"] for row in self.now["rows"])
+            if unread != self.now["unread"][0]:
+                self.say("in the end", f"{unread} rows are unread, and the sidebar says {self.now['unread'][0]}")
+
+    # The walk
+
+    def walk(self, steps=None):
+        """At random, or these."""
+        ended = None
+        try:
+            self.start()
+            self.do(["resize", "1240", "780"])
+            self.settle()
+            end = time.time() + self.seconds
+            left = iter(steps or [])
+            while True:
+                step = next(left, None) if steps is not None else self.choose() if time.time() < end else None
+                if step is None:
+                    break
+                before = self.now
+                self.do(step)
+                if step[0] == "send":
+                    self.changed_outside = time.time()
+                self.settle()
+                self.check(step, before)
+                quiet = time.time() - self.changed_outside > 5
+                if steps is None and step[0] == "key" and step[1] in CHANGES and quiet and self.is_plain(before) \
+                        and before["place"] != "Drafts" and before["search"] is None and self.rng.random() < 0.7:
+                    self.undoes(before)
+            self.same_as_gmail()
+        except Ended as why:
+            ended = str(why)
+        except (OSError, ValueError) as why:
+            ended = f"It does not answer: {why!r}"
+            time.sleep(0.5)
+            if self.run.folder.exists() and "panicked" in self.log.read_text(errors="replace"):
+                ended = "panic: " + next(it for it in self.log.read_text(errors="replace").splitlines() if "panicked" in it)
+        if ended:
+            self.say("lives", ended)
+        self.save()
+        subprocess.run([HERE / "lens", "--name", self.run.name, "stop"], capture_output=True)
+        return self.wrong
+
+    def save(self):
+        WALKS.mkdir(parents=True, exist_ok=True)
+        file = WALKS / f"{self.seed}.json"
+        file.write_text(json.dumps({"steps": self.steps, "wrong": self.wrong, "refused": self.refused,
+                                    "empty": sorted(self.empty), "tried": len(self.tried)}, ensure_ascii=False, indent=1))
+        if not self.quiet:
+            print(f"[{self.seed}] {len(self.steps)} steps, {len(self.wrong)} wrong. {file.relative_to(lens.REPO)}", flush=True)
+
+
+# How long each may be wrong before it counts, in seconds.
+PATIENT = {"rule_shows_its_text": 6, "rule_ends_loading": 10, "rule_new_window": 2, "rule_answers": 1.2, "rule_highlights": 1,
+           "rule_rows": 0.5}
+
+
+def shorten(file, minutes):
+    """Leaves out half of the steps, then a quarter and so on, as long as the same rule stays broken."""
+    found = json.loads(Path(file).read_text())
+    first = found["wrong"][0]
+    steps, end = found["steps"][: first["step"]], time.time() + minutes * 60
+
+    def breaks(steps):
+        walk = Walk(f"short-{os.getpid()}", 0, quiet=True)
+        return any(it["rule"] == first["rule"] for it in walk.walk(steps))
+
+    if not breaks(steps):
+        lens.stop_with("It does not happen again with the same steps")
+    size = max(len(steps) // 2, 1)
+    while time.time() < end:
+        at, shorter = 0, False
+        while at < len(steps) and time.time() < end:
+            fewer = steps[:at] + steps[at + size :]
+            if breaks(fewer):
+                steps, shorter = fewer, True
+                print(f"{len(steps)} steps are enough", flush=True)
+            else:
+                at += size
+        if size == 1 and not shorter:
+            break
+        size = max(size // 2, 1)
+    out = Path(file).with_suffix(".short.json")
+    out.write_text(json.dumps({"steps": steps, "wrong": [first]}, ensure_ascii=False, indent=1))
+    print(first["what"], *map(" ".join, steps), out, sep="\n")
+
+
+def main():
+    args = sys.argv[1:]
+    replay, short = lens.option(args, "--replay"), lens.option(args, "--shorten")
+    seconds, minutes = float(lens.option(args, "--seconds", "45")), float(lens.option(args, "--minutes", "5"))
+    lens.build()
+    if short:
+        return shorten(short, minutes)
+    if replay:
+        steps = json.loads(Path(replay).read_text())["steps"]
+        sys.exit(bool(Walk(f"{Path(replay).stem}-again", 0).walk(steps)))
+    seeds = args or [str(random.randrange(10**6)) for _ in range(3)]
+    if len(seeds) == 1:
+        sys.exit(bool(Walk(seeds[0], seconds).walk()))
+    walks = [subprocess.Popen([__file__, seed, "--seconds", str(seconds)]) for seed in seeds]
+    sys.exit(max(walk.wait() for walk in walks))
+
+
+main()

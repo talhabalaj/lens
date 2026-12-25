@@ -24,7 +24,7 @@
       "Mail::read_place": "left out: reads and shows in one turn, so no event can come between"
     },
     "app/src/list/search.rs": {
-      "Mail::open_search": "SearchOpens",
+      "Mail::open_search": "SearchOpens, and SearchOpensAgain in a search",
       "Mail::end_search": "SearchCloses",
       "Mail::look_here": "SearchLooks, SearchIsRead, SearchIsShown",
       "Mail::receive_found": "SearchLooks, SearchIsRead, SearchIsShown",
@@ -71,7 +71,7 @@
     "app/src/list/places.rs Mail::read": "8b8408e3a9b3bdf6",
     "app/src/list/places.rs Mail::take_lists": "2f91373e62bb5b44",
     "app/src/list/places.rs Mail::read_place": "7bf7c2e9c4e74f1b",
-    "app/src/list/search.rs Mail::open_search": "3ef0e552950d334f",
+    "app/src/list/search.rs Mail::open_search": "24bc95cc61c733ca",
     "app/src/list/search.rs Mail::end_search": "3328a4031e35f978",
     "app/src/list/search.rs Mail::look_here": "e2a9cfbbe4cfbfee",
     "app/src/list/search.rs Mail::receive_found": "950f0f6b97b56475",
@@ -93,6 +93,6 @@
     "mail-core/src/mailbox/store.rs Store::older_without_body": "1908e84b4b09b3a9",
     "mail-core/src/mailbox/store.rs Store::without_body_in": "676c8421cc97acb1"
   },
-  "sync_commit": "2f31a1497918932d24f320252751bbcc36f34fa2",
+  "sync_commit": "f49b32aabdd6761205e1e99bd657bb7fa3dd206a",
   "sync_has_uncommitted_changes": true
 }

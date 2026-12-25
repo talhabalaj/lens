@@ -114,13 +114,12 @@ fn blocking(mail: Entity<Mail>, cx: &mut App) {
         // Evaluated by the app, which works even though the page's own scripts are off.
         let run = |cx: &mut AsyncApp, step: &'static str, js: &str| {
             mail.update(cx, |mail, cx| {
-                let result =
-                    mail.webview
-                        .read(cx)
-                        .raw()
-                        .evaluate_script_with_callback(js, move |out| {
-                            println!("{step}: {out}");
-                        });
+                let Some(page) = mail.page(cx) else {
+                    return println!("{step}: there is no page");
+                };
+                let result = page.raw().evaluate_script_with_callback(js, move |out| {
+                    println!("{step}: {out}");
+                });
                 if let Err(error) = result {
                     println!("{step}: failed: {error}");
                 }

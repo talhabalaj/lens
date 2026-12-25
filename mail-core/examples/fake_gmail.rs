@@ -9,7 +9,7 @@
 //! with one click, which this server takes itself at `/unsubscribe` of the next port and prints.
 //! `refuse` and `accept` say what it answers. `Eastside Power` wants a page for that and `Harbour
 //! Climbing` an email. `labels ID INBOX UNREAD` changes a message as another device would.
-//! `outgoing` prints the mail that was sent, `drafts` how many there are, and `draft TEXT` begins one
+//! `mailbox` prints the labels of every message, `outgoing` the mail that was sent, `drafts` how many there are, and `draft TEXT` begins one
 //! elsewhere. The next mail is `reject`ed, `vanish`es, or gets `lost`; or it is sent without an
 //! answer: `unanswered`. With `phone`, the next draft goes out from a phone as soon as it is saved,
 //! and the app does not hear that it was saved. `late` is new mail for the primary tab that is labeled
@@ -337,6 +337,13 @@ fn main() {
                 println!("end");
                 continue;
             }
+            ("mailbox", _) => {
+                for message in &fake.state().messages {
+                    println!("{} {}", message["id"], message["labelIds"]);
+                }
+                println!("end");
+                continue;
+            }
             ("drafts", _) => {
                 println!("{}", fake.state().drafts.len());
                 println!("end");
@@ -405,7 +412,11 @@ fn main() {
                 let mut words = change.split(' ');
                 let id = words.next().unwrap_or_default();
                 let labels: Vec<_> = words.collect();
-                fake.state().relabel(id, &labels);
+                let mut state = fake.state();
+                // It may have been deleted meanwhile.
+                if state.messages.iter().any(|message| message["id"] == id) {
+                    state.relabel(id, &labels);
+                }
                 continue;
             }
             (line, _) => {

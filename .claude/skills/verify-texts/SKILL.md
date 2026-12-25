@@ -100,6 +100,7 @@ repair was only the first line here. This model found the others.
 | `broken-asks-once` | Coming back to a mail whose page was still loaded asked for nothing. | `arrive` always asks |
 | `broken-notice` | Not a mistake that Lens had: a click on a notification without loading the page. | `open_by_key` calls `arrive` |
 | `broken-results` | In three columns the first result showed beside the list while the user typed, above the page of the mail that was open before. | `look_here` loads the page |
+| `broken-again` | `/` in a search went to the first result, and beside it stayed the page of the mail that was open before. | `open_search` calls `select` |
 | `broken-page` | The list heard of the text from the disk before the event came. The event was then no news, and the page stayed empty. | `load_current` compares `loaded_texts` |
 
 ## What this does not say

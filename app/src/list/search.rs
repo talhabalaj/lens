@@ -207,9 +207,9 @@ impl Mail {
         if let Some(search) = &mut self.search {
             search.typing = true;
             search.input.update(cx, |input, cx| input.focus(window, cx));
-            self.list.go_to(0);
+            // With its page, which shows beside the list.
+            self.select(0, cx);
             self.scroller.scroll_to_item_strict(0, ScrollStrategy::Top);
-            cx.notify();
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search mail"));

@@ -15,6 +15,7 @@ Mistakes == {"list_forgets",      \* a list read before the text came takes the 
              "silent_if_here",    \* asking for a text that is on the disk already says nothing
              "asks_once",         \* coming to a message whose page is loaded already asks for nothing
              "results_no_page",   \* the first result is in front of the user, and the page is of another message
+             "again_no_page",     \* typing on in a search goes to the first result, and the page stays that of another
              "notice_no_page",    \* a click on a notification opens the message without loading its page
              "page_stays"}        \* the page is only loaded again by the event, and only if it is news
 
@@ -177,6 +178,18 @@ SearchOpens ==
     /\ stale' = (lists # "off")
     /\ UNCHANGED <<gmail, events, loaded, page, timer, lists, again, found, fresh>>
 
+(* `/` in a search: `open_search` once more, which goes to the first result. That is this message or another *)
+SearchOpensAgain ==
+    /\ view = "search" /\ row # "none"
+    /\ looked' = FALSE /\ beside' \in BOOLEAN
+    /\ IF Is("again_no_page")
+       THEN UNCHANGED <<loaded, page, timer>>
+       ELSE /\ timer' = TRUE
+            /\ IF ~beside' THEN loaded' = "out" /\ page' = "no"
+               ELSE IF loaded # row THEN loaded' = row /\ page' = OnDisk
+               ELSE UNCHANGED <<loaded, page>>
+    /\ UNCHANGED <<gmail, events, view, row, aside, reads, found, fresh>>
+
 SearchLooks ==
     /\ view = "search"
     /\ found' = "asked"
@@ -265,7 +278,7 @@ Next ==
     \/ PrefetchAsks \/ PrefetchFails \/ PrefetchSaves \/ PrefetchTells
     \/ WantedLooks \/ WantedFails \/ WantedSaves \/ WantedTells \/ SyncTells
     \/ HearsBody \/ HearsChanged \/ ListIsRead \/ ListIsShown \/ UserChangesMail
-    \/ SearchOpens \/ SearchLooks \/ SearchIsRead \/ SearchIsShown
+    \/ SearchOpens \/ SearchOpensAgain \/ SearchLooks \/ SearchIsRead \/ SearchIsShown
     \/ ResultsAreRead \/ ResultsAreShown \/ SearchCloses
     \/ UserArrives \/ UserLeaves \/ TimerEnds \/ UserOpens \/ NotificationIsOpened
 

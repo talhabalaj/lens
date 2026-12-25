@@ -220,11 +220,14 @@ impl Mail {
     /// as when the page is hidden.
     fn ask_page(&self, script: &str, cx: &App) -> impl Future<Output = Option<String>> + use<> {
         let (send, answer) = async_channel::bounded(1);
-        if self.page_shown {
-            let page = self.webview.read(cx).raw();
-            let _ = page.evaluate_script_with_callback(script, move |answer| {
-                let _ = send.try_send(answer);
-            });
+        if self.page_shown
+            && let Some(page) = self.page(cx)
+        {
+            let _ = page
+                .raw()
+                .evaluate_script_with_callback(script, move |answer| {
+                    let _ = send.try_send(answer);
+                });
         }
         async move { serde_json::from_str(&answer.recv().await.ok()?).ok() }
     }
@@ -267,7 +270,10 @@ impl Mail {
     /// Asks the page for its links. Keys count from now on, so that fast typing works.
     pub fn letter_links(&mut self, cx: &mut Context<Self>) {
         if !self.page_shown {
-            return;
+            return match self.shows_message() {
+                true => self.refuse("The text of this message is not here yet", cx),
+                false => self.refuse("Open a message to see its links", cx),
+            };
         }
         self.links.lettered = Some(Lettered::default());
         let answer = self.ask_page(&email_view::find_links(), cx);
@@ -356,7 +362,7 @@ impl Mail {
     }
 
     fn in_links_page(&self, script: &str, cx: &App) {
-        let _ = self.webview.read(cx).raw().evaluate_script(script);
+        self.run_in_page(script, cx);
     }
 
     /// What the letters are waiting for, in words. Empty for none.

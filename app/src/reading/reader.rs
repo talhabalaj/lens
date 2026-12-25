@@ -46,7 +46,7 @@ impl Mail {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .child(self.webview.clone())
+                        .children(self.webview.clone())
                         .children(self.render_says(look)),
                 )
                 .children(self.render_draft_bar(look, cx))

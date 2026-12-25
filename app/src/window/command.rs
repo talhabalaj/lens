@@ -289,6 +289,13 @@ impl Mail {
         }
     }
 
+    /// Everything on the list as it is, for `report`.
+    #[cfg(feature = "driver")]
+    pub fn entry_names(&self, cx: &App) -> Vec<String> {
+        let entries = self.overlay.as_ref().map(|it| self.entries(it, cx).0);
+        entries.into_iter().flatten().map(|it| it.name).collect()
+    }
+
     /// Highlights the entry at this place, if there is one.
     pub fn highlight(&mut self, position: usize, cx: &App) {
         let Some(overlay) = &self.overlay else { return };
@@ -551,10 +558,11 @@ impl Mail {
 
     pub fn open_overlay(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let none = self.current().is_none();
-        if kind == Kind::Labels && none
-            || kind == Kind::Files && (none || self.files.list().is_empty())
-        {
+        if none && matches!(kind, Kind::Labels | Kind::Files) {
             return;
+        }
+        if kind == Kind::Files && self.files.list().is_empty() {
+            return self.refuse("Nothing is attached here", cx);
         }
         let placeholder = match kind {
             Kind::Commands => "Type a command",

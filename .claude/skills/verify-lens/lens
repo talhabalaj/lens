@@ -119,7 +119,7 @@ class Run:
         start = log.stat().st_size
         with open(self.state["fifo"], "w") as line:
             line.write(text + "\n")
-        if text not in ("outgoing", "changes", "drafts"):
+        if text not in ("outgoing", "changes", "drafts", "mailbox"):
             time.sleep(0.3)
             return ""
         for _ in range(50):
@@ -237,6 +237,7 @@ def start(run, args):
         "MAIL_APPEARANCE": theme,
         "MAIL_LOG_OPENS": "1",
         "MAIL_SAVE_FOLDER": str(run.folder / "saved"),
+        "MAIL_REPORT": str(run.folder / "report.json"),
     }
     if attach:
         env["MAIL_ATTACH"] = str(Path(attach).resolve())
@@ -430,4 +431,5 @@ def main():
         stop_with(__doc__)
 
 
-main()
+if __name__ == "__main__":
+    main()

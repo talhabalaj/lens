@@ -19,6 +19,7 @@ use crate::{
     mailbox::{Attached, describe_size},
     theme::{Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text, time},
+    toolbar::tip,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -341,6 +342,7 @@ impl Mail {
             .children(files.map(|(ix, attached)| {
                 div()
                     .id(("file", ix))
+                    .tooltip(tip(format!("Look at {}", attached.file.name), "", look))
                     .flex()
                     .min_w_0()
                     .max_w(px(280.))
@@ -428,9 +430,10 @@ impl Mail {
                 .text_color(colors.muted)
                 .child(content)
         };
-        let button = |name: &'static str, act: Act| {
+        let button = |name: &'static str, key: &'static str, act: Act| {
             div()
                 .id((name, ix))
+                .tooltip(tip(name, key, look))
                 .flex_none()
                 .px(px(8.))
                 .py(px(8.))
@@ -487,9 +490,9 @@ impl Mail {
                     .child(div().min_w_0().truncate().child(file.name.clone()))
                     .child(about),
             )
-            .child(button("Look", Act::Look))
-            .child(button("Open", Act::Open))
-            .child(button("Save", Act::Save))
+            .child(button("Look", "Enter", Act::Look))
+            .child(button("Open", "⌘ Enter", Act::Open))
+            .child(button("Save", "⌘S", Act::Save))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.act_on_file(ix, Act::Look, window, cx)),
             )

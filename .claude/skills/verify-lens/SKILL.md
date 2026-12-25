@@ -69,6 +69,23 @@ lens wait "SELECT count(*) FROM outbox" 0 20                         # until it 
 
 The journeys are in [features/README.md](features/README.md). Read the one for your change before you drive.
 
+## At random
+
+```sh
+wander --seconds 60                                  # three new walks side by side, or give the seeds
+wander --replay target/verify-lens/walks/SEED.json   # the same steps again, after a repair
+wander --shorten target/verify-lens/walks/SEED.json  # which of the steps are needed
+```
+
+It presses keys, clicks, resizes, loses the network, changes mail at Gmail and kills the app, in an order nobody thought
+of. After each step it compares what the app reports about itself (`app/src/samples/report.rs`) with rules, such as: a
+key does something or says why not, the page is that of the current mail, `Z` brings back what a key did, an empty list
+says so once, and in the end the mail here is that of Gmail. Exit 1 if a rule is broken, with a picture beside the steps.
+
+Take it after a change to the list, the keys, search or undo. Do not change code while it runs: each walk builds first. A
+walk without a finding proves little by itself, so use several. If you add a rule, show that it can fail: break the app in a
+copy of the repository and walk there. It does not cover the settings, the toolbar, or how anything looks.
+
 ## Evidence
 
 ```sh
@@ -111,6 +128,7 @@ signs in again, because the login of the made-up Gmail is only in memory.
 
 - `lens`: the command above. Needs Python 3, Xcode's `swift`, and Screen Recording for the program that runs it
   (System Settings, Privacy & Security).
+- `wander`: the walks at random. `words.swift` reads the words in a picture for it.
 - `active.m`: `lens start` loads it into the test app, so that its windows look as if somebody used them. macOS
   draws glass flat and grey in other windows, and a picture of that says nothing about the design.
 - `native.swift`: used by `lens native`.

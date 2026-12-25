@@ -46,6 +46,10 @@ pub fn start(cx: &mut App) {
     cx.on_action(|_: &Website, cx| open_page(WEBSITE, cx));
     cx.on_action(|_: &Privacy, cx| open_page(&format!("{WEBSITE}/privacy"), cx));
     cx.on_action(|_: &ShowLog, cx| show_log(cx));
+}
+
+/// Apart from `start`, because macOS takes a while and nobody sees the menus before the window.
+pub fn show(cx: &App) {
     cx.set_menus(menus());
 }
 

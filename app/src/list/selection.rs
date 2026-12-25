@@ -10,6 +10,7 @@ use crate::{
     mailbox::Message,
     theme::{Layout, Look, px},
     tokens::size,
+    toolbar::tip,
 };
 
 pub fn conversations(count: usize) -> String {
@@ -43,6 +44,21 @@ impl Mail {
 
     /// Whether the command was one of these.
     pub fn run_selection(&mut self, command: Command, cx: &mut Context<Self>) -> bool {
+        let selects = matches!(
+            command,
+            Command::Select
+                | Command::SelectDown
+                | Command::SelectUp
+                | Command::SelectAll
+                | Command::SelectSender
+        );
+        if selects && self.reading {
+            // The list is still there beside the message.
+            self.back_to_list_beside();
+            if self.reading {
+                self.refuse("Go back to the list to select", cx);
+            }
+        }
         let works = !self.reading
             && !self.first_sync
             && !self.types_search()
@@ -145,6 +161,7 @@ impl Mail {
         Some(
             div()
                 .id(("select", row))
+                .tooltip(tip("Select", "X", look))
                 .group(id.clone())
                 .absolute()
                 .left_0()

@@ -10,10 +10,10 @@ use gpui_kit::*;
 
 #[cfg(target_os = "macos")]
 use {
-    objc2::rc::Retained,
+    objc2::{MainThreadMarker, rc::Retained},
     objc2_app_kit::{NSColor, NSGlassEffectView, NSView, NSVisualEffectView, NSWindowOrderingMode},
     objc2_foundation::{NSPoint, NSRect, NSSize},
-    std::cell::Cell,
+    std::cell::{Cell, OnceCell},
 };
 
 use crate::theme::{Colors, px};
@@ -70,7 +70,6 @@ impl Sidebar {
     pub fn new(window: &mut Window, cx: &mut App) -> Option<Self> {
         use std::ptr::NonNull;
 
-        use objc2::MainThreadMarker;
         use objc2_app_kit::{NSVisualEffectBlendingMode, NSVisualEffectMaterial};
 
         let main = MainThreadMarker::new()?;
@@ -210,7 +209,9 @@ const LAST: usize = 1000;
 
 #[cfg(target_os = "macos")]
 struct Glass {
-    view: Retained<NSGlassEffectView>,
+    /// Made when it is first shown. The first one takes macOS a while, and the window should not wait.
+    view: OnceCell<Retained<NSGlassEffectView>>,
+    main: MainThreadMarker,
     /// GPUI draws the window in it, and it holds all the other views.
     content: Retained<NSView>,
     placed: Cell<bool>,
@@ -221,7 +222,7 @@ struct Glass {
 impl Sheet {
     /// There is none before macOS 26.
     pub fn new(window: &Window) -> Option<Self> {
-        use objc2::{MainThreadMarker, runtime::AnyClass};
+        use objc2::runtime::AnyClass;
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
         let main = MainThreadMarker::new()?;
@@ -232,10 +233,9 @@ impl Sheet {
         };
         // SAFETY: it is the live view that GPUI draws this window in, and this is the main thread.
         let content = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
-        let view = NSGlassEffectView::new(main);
-        view.setHidden(true);
         Some(Self(Rc::new(Glass {
-            view,
+            view: OnceCell::new(),
+            main,
             content,
             placed: Cell::default(),
             tint: Cell::default(),
@@ -246,7 +246,9 @@ impl Sheet {
 #[cfg(target_os = "macos")]
 impl Drop for Glass {
     fn drop(&mut self) {
-        self.view.removeFromSuperview();
+        if let Some(view) = self.view.get() {
+            view.removeFromSuperview();
+        }
     }
 }
 
@@ -263,15 +265,14 @@ impl Glass {
     }
 
     /// GPUI sorts its own views again at times, and then this one is no longer where it was.
-    fn is_below(&self, overlay: &NSView) -> bool {
-        let own: &NSView = &self.view;
+    fn is_below(&self, view: &NSView, overlay: &NSView) -> bool {
         let views = self.content.subviews().to_vec().into_iter().rev();
         let below = views.skip_while(|it| **it != *overlay);
         // Only another sheet may be between them.
         let mut sheets = below
             .skip(1)
             .take_while(|it| it.downcast_ref::<NSGlassEffectView>().is_some());
-        sheets.any(|it| *it == *own)
+        sheets.any(|it| &*it == view)
     }
 
     fn place(&self, bounds: Bounds<Pixels>, radius: Pixels, tint: Hsla) {
@@ -279,33 +280,41 @@ impl Glass {
             return;
         };
         self.placed.set(true);
-        if !self.is_below(&overlay) {
+        let view = self.view.get_or_init(|| {
+            let view = NSGlassEffectView::new(self.main);
+            view.setHidden(true);
+            view
+        });
+        if !self.is_below(view, &overlay) {
             let below = NSWindowOrderingMode::Below;
             self.content
-                .addSubview_positioned_relativeTo(&self.view, below, Some(&overlay));
+                .addSubview_positioned_relativeTo(view, below, Some(&overlay));
         }
         let frame = in_view(&self.content, bounds);
-        if self.view.frame() != frame {
-            self.view.setFrame(frame);
+        if view.frame() != frame {
+            view.setFrame(frame);
         }
         let radius = f64::from(radius);
-        if (self.view.cornerRadius() - radius).abs() > f64::EPSILON {
-            self.view.setCornerRadius(radius);
+        if (view.cornerRadius() - radius).abs() > f64::EPSILON {
+            view.setCornerRadius(radius);
         }
         if self.tint.replace(tint) != tint {
             let Rgba { r, g, b, a } = tint.to_rgb();
             let [r, g, b, a] = [r, g, b, a].map(f64::from);
             let color = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a);
-            self.view.setTintColor(Some(&color));
+            view.setTintColor(Some(&color));
         }
-        if self.view.isHidden() {
-            self.view.setHidden(false);
+        if view.isHidden() {
+            view.setHidden(false);
         }
     }
 
     fn sweep(&self) {
-        if !self.placed.replace(false) && !self.view.isHidden() {
-            self.view.setHidden(true);
+        let Some(view) = self.view.get() else {
+            return;
+        };
+        if !self.placed.replace(false) && !view.isHidden() {
+            view.setHidden(true);
         }
     }
 }

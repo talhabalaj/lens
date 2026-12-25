@@ -3,6 +3,7 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
+    thread::JoinHandle,
 };
 
 use gpui_kit::*;
@@ -274,6 +275,8 @@ type GotFile = Box<dyn FnOnce(mail_core::Result<Arc<Vec<u8>>>) + Send>;
 
 pub struct Live {
     store: Arc<Mutex<Store>>,
+    /// What `read_ahead` has read, until it is used.
+    first: Option<(Date, Vec<Message>)>,
     images: Arc<Images>,
     database: PathBuf,
     attachments: Arc<Attachments>,
@@ -428,6 +431,11 @@ impl Mailbox {
             Self::Broken(_) => vec![],
             Self::Live(live) => {
                 live.day = today();
+                if let Some((day, messages)) = live.first.take()
+                    && day == live.day
+                {
+                    return messages;
+                }
                 let found = read_inbox(&live.store.hold(), live.day);
                 found.unwrap_or_else(|error| {
                     live.status = Status::Failed(error.to_string());
@@ -788,10 +796,27 @@ pub fn open(cx: &mut Context<Mail>) -> Mailbox {
     }
 }
 
-fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
-    let fake = fake_gmail();
-    let is_fake = fake.is_some();
-    let config = match fake {
+/// The mail on this Mac, and the inbox in it.
+struct Ahead {
+    config: Config,
+    store: Store,
+    first: Option<(Date, Vec<Message>)>,
+}
+
+static AHEAD: Mutex<Option<JoinHandle<mail_core::Result<Ahead>>>> = Mutex::new(None);
+
+/// Begins to read the inbox. macOS needs the main thread for a while before there is a window, and
+/// both are done sooner this way.
+pub fn read_ahead() {
+    if is_demo() {
+        return;
+    }
+    let reading = std::thread::Builder::new().name("read-ahead".into());
+    *AHEAD.hold() = reading.spawn(open_store).ok();
+}
+
+fn open_store() -> mail_core::Result<Ahead> {
+    let config = match fake_gmail() {
         Some(config) => config,
         None => {
             let home = std::env::home_dir()
@@ -800,7 +825,26 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
             Config::new(client, settings::folder().join("mail.db"))
         }
     };
-    let store = Arc::new(Mutex::new(Store::open(&config.database)?));
+    let store = Store::open(&config.database)?;
+    let day = today();
+    // If that fails, it is tried again when the window wants it, and told there.
+    let first = read_inbox(&store, day).ok().map(|inbox| (day, inbox));
+    Ok(Ahead {
+        config,
+        store,
+        first,
+    })
+}
+
+fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
+    let is_fake = fake_gmail().is_some();
+    let ahead = AHEAD.hold().take().and_then(|it| it.join().ok());
+    let Ahead {
+        config,
+        store,
+        first,
+    } = ahead.unwrap_or_else(open_store)?;
+    let store = Arc::new(Mutex::new(store));
     // The time to undo starts again, now that the user can see it.
     store.hold().wait_again(mail_core::UNDO_SEND)?;
     let opened = config.database.with_file_name("opened");
@@ -853,6 +897,7 @@ fn open_live(cx: &mut Context<Mail>) -> mail_core::Result<Live> {
     });
     Ok(Live {
         store,
+        first,
         images,
         database,
         attachments,

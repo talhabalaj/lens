@@ -350,8 +350,9 @@ impl Mail {
             Item::Appearance => {
                 settings::change(cx, |it| it.appearance = picked::<Appearance>(place));
                 theme::follow(window.appearance(), cx);
-                let page = self.webview.read(cx);
-                let _ = page.set_theme(theme::webview_theme(cx));
+                if let Some(page) = self.page(cx) {
+                    let _ = page.set_theme(theme::webview_theme(cx));
+                }
                 self.match_page_background(cx);
             }
             Item::Accent => {
@@ -487,8 +488,9 @@ impl Mail {
     }
 
     pub fn zoom_page(&self, cx: &App) {
-        let page = self.webview.read(cx);
-        let _ = page.set_zoom(Settings::page_scale(cx).into());
+        if let Some(page) = self.page(cx) {
+            let _ = page.set_zoom(Settings::page_scale(cx).into());
+        }
     }
 }
 

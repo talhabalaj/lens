@@ -127,6 +127,8 @@ actions!(
     ]
 );
 
+/// Enough for the window to be on the screen.
+const FIRST_PICTURE: Duration = Duration::from_millis(10);
 /// How soon signing out again means yes.
 const SIGN_OUT_AGAIN: Duration = Duration::from_secs(60);
 
@@ -203,7 +205,8 @@ struct Mail {
     bar_shown: bar::Shown,
     /// The window with the settings, once somebody opened it.
     panel: Option<Rc<panel::Panel>>,
-    webview: Entity<WebView>,
+    /// Comes after the first picture of the window.
+    webview: Option<Entity<WebView>>,
     gate: Gate,
     links: Links,
     files: Files,
@@ -238,24 +241,6 @@ impl Mail {
             let loads = Rc::new(RefCell::new(LoadLog::default()));
             let (page_loaded, page_loads) = async_channel::unbounded();
             let gate = Gate::default();
-            let webview = cx.new(|cx| {
-                let loaded = move |finished| {
-                    let _ = page_loaded.try_send(finished);
-                };
-                let view = email_view::build(
-                    mailbox.sources(),
-                    loads.clone(),
-                    gate.clone(),
-                    loaded,
-                    window,
-                    cx,
-                )
-                .expect("failed to create the email webview");
-                let _ = view.set_visible(false);
-                let _ = view.set_theme(theme::webview_theme(cx));
-                let _ = view.set_zoom(settings::Settings::page_scale(cx).into());
-                view
-            });
             let files = Files::new(mailbox.opened());
             let focus = cx.focus_handle();
             focus.focus(window, cx);
@@ -339,7 +324,7 @@ impl Mail {
                 bar,
                 bar_shown: bar::Shown::default(),
                 panel: None,
-                webview,
+                webview: None,
                 gate,
                 links: Links::default(),
                 files,
@@ -357,12 +342,60 @@ impl Mail {
                 _activation: activation,
             };
             this.show_split(0, cx);
-            this.look_for_mail_app(cx);
             this.find_announced(cx);
             this.desk_changed(cx);
             this.check_notifications(cx);
+            // macOS takes longer to make a web view than everything else together, so the list is
+            // on the screen first.
+            cx.spawn_in(window, async move |mail, cx| {
+                cx.background_executor().timer(FIRST_PICTURE).await;
+                let _ = update_here(&mail, cx, |mail, window, cx| {
+                    mail.make_page(page_loaded, window, cx);
+                    mail.look_for_mail_app(cx);
+                });
+            })
+            .detach();
             this
         })
+    }
+
+    /// Makes the view for the text of mails, and shows the current one in it.
+    fn make_page(
+        &mut self,
+        page_loaded: async_channel::Sender<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (sources, loads, gate) = (
+            self.mailbox.sources(),
+            self.loads.clone(),
+            self.gate.clone(),
+        );
+        let shown = self.page_shown;
+        self.webview = Some(cx.new(|cx| {
+            let loaded = move |finished| {
+                let _ = page_loaded.try_send(finished);
+            };
+            let view = email_view::build(sources, loads, gate, loaded, window, cx)
+                .expect("failed to create the email webview");
+            let _ = view.set_visible(shown);
+            let _ = view.set_theme(theme::webview_theme(cx));
+            let _ = view.set_zoom(settings::Settings::page_scale(cx).into());
+            view
+        }));
+        self.load_page(cx);
+        cx.notify();
+    }
+
+    /// Nothing right after the start.
+    fn page<'a>(&self, cx: &'a App) -> Option<&'a WebView> {
+        self.webview.as_ref().map(|page| page.read(cx))
+    }
+
+    fn run_in_page(&self, script: &str, cx: &App) {
+        if let Some(page) = self.page(cx) {
+            let _ = page.raw().evaluate_script(script);
+        }
     }
 
     fn check_notifications(&self, cx: &mut Context<Self>) {
@@ -428,20 +461,24 @@ impl Mail {
         if !self.page_shown {
             return;
         }
+        let Some(page) = self.page(cx) else {
+            return;
+        };
         let send = self.positions.clone();
-        let _ = self.webview.read(cx).raw().evaluate_script_with_callback(
-            &email_view::selected(),
-            move |answer| {
-                let _ = send.try_send(answer);
-            },
-        );
+        let tell = move |answer| {
+            let _ = send.try_send(answer);
+        };
+        let _ = page
+            .raw()
+            .evaluate_script_with_callback(&email_view::selected(), tell);
     }
 
     fn receive_selected(&mut self, answer: &str, window: &mut Window, cx: &mut Context<Self>) {
         let answer = answer.trim_matches('"');
         // A click in the page takes the keyboard there. It is only of use to copy something.
-        if answer.ends_with("false") {
-            let page = self.webview.read(cx);
+        if answer.ends_with("false")
+            && let Some(page) = self.page(cx)
+        {
             let _ = page.raw().focus_parent();
             if page.focus_handle(cx).is_focused(window) {
                 self.focus.focus(window, cx);
@@ -452,26 +489,22 @@ impl Mail {
     /// The frames of a conversation cannot size themselves.
     fn fit_page(&self, finished: bool, cx: &App) {
         if matches!(self.loaded, Some((_, parts)) if parts > 1) {
-            let page = self.webview.read(cx);
             let script = match finished {
                 true => email_view::fit_frames(),
                 false => email_view::follow_frames(),
             };
-            let _ = page.raw().evaluate_script(&script);
+            self.run_in_page(&script, cx);
             // The key may have come before the page.
             let message = self.current();
             if finished && message.is_some_and(|it| self.shows_images(it)) {
-                let _ = page.raw().evaluate_script(&email_view::show_images());
+                self.run_in_page(&email_view::show_images(), cx);
             }
         }
     }
 
     fn in_page(&self, script: &str, cx: &App) {
         if self.page_shown && self.in_conversation() {
-            let page = self.webview.read(cx);
-            let _ = page
-                .raw()
-                .evaluate_script(&email_view::in_conversation(script));
+            self.run_in_page(&email_view::in_conversation(script), cx);
             self.ask_selected(cx);
         }
     }
@@ -508,7 +541,7 @@ impl Mail {
 
     fn scroll(&self, script: &str, cx: &App) {
         if self.page_shown {
-            let _ = self.webview.read(cx).raw().evaluate_script(script);
+            self.run_in_page(script, cx);
             self.ask_selected(cx);
         }
     }
@@ -700,8 +733,7 @@ impl Mail {
     fn reload_with_images(&mut self, cx: &mut Context<Self>) {
         if self.in_conversation() {
             self.gate.allow_images();
-            let page = self.webview.read(cx);
-            let _ = page.raw().evaluate_script(&email_view::show_images());
+            self.run_in_page(&email_view::show_images(), cx);
         } else {
             self.load_page(cx);
         }
@@ -757,10 +789,14 @@ impl Mail {
     }
 
     fn show_in_webview(&self, page: &Page, cx: &mut Context<Self>) {
+        let Some(view) = &self.webview else {
+            // `make_page` does it.
+            return;
+        };
         let url = self.gate.open(page);
         self.match_page_background(cx);
         self.loads.borrow_mut().request(&url);
-        self.webview.update(cx, |view, _| view.load_url(&url));
+        view.update(cx, |view, _| view.load_url(&url));
     }
 
     /// Whoever only passes by does not need the text, and each costs a share of what Gmail allows
@@ -854,12 +890,10 @@ impl Mail {
             reason = "colors go from 0 to 1"
         )]
         let byte = |value: f32| (value * 255.).round() as u8;
-        let _ = self.webview.read(cx).raw().set_background_color((
-            byte(color.r),
-            byte(color.g),
-            byte(color.b),
-            255,
-        ));
+        let color = (byte(color.r), byte(color.g), byte(color.b), 255);
+        if let Some(page) = self.page(cx) {
+            let _ = page.raw().set_background_color(color);
+        }
     }
 
     /// Whoever sees the current conversation has read it.
@@ -913,8 +947,9 @@ impl Mail {
     fn show_page(&mut self, cx: &mut Context<Self>) {
         let show = self.shows_message() && self.current().is_some_and(Message::has_body);
         if std::mem::replace(&mut self.page_shown, show) != show {
-            self.webview
-                .update(cx, |view, _| if show { view.show() } else { view.hide() });
+            if let Some(page) = &self.webview {
+                page.update(cx, |view, _| if show { view.show() } else { view.hide() });
+            }
             if !show {
                 self.stop_letters(cx);
                 self.links.forget();
@@ -1560,6 +1595,7 @@ impl Render for Mail {
 
 fn main() {
     selftest::began();
+    mailbox::read_ahead();
     let (opened, addresses) = async_channel::unbounded();
     mailto::application(opened)
         .with_assets(assets::Assets)
@@ -1724,9 +1760,12 @@ fn main() {
             cx.spawn(async move |cx| {
                 let (window, mail) = opening.await.expect("failed to open window");
                 cx.update(|cx| {
+                    menu::show(cx);
                     cx.activate(true);
                     notify::answer_clicks(clicks, window, mail.clone(), cx);
                     mailto::listen(addresses, window, mail.clone(), cx);
+                    #[cfg(feature = "driver")]
+                    samples::report::start_if_requested(&mail, cx);
                     selftest::start_if_requested(window, mail, cx);
                 });
             })

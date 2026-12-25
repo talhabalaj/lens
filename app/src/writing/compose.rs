@@ -30,6 +30,7 @@ use crate::{
     replies::Offer,
     theme::{Colors, Glyph, Layout, Look, Typeset as _, glyph, px},
     tokens::{size, text},
+    toolbar::tip,
 };
 
 /// How long typing goes on before it is saved.
@@ -1475,6 +1476,7 @@ impl Mail {
         let chips = files.iter().enumerate().map(|(ix, file)| {
             div()
                 .id(("written-file", ix))
+                .tooltip(tip(format!("Remove {}", file.name), "", look))
                 .flex()
                 .items_center()
                 .gap(px(8.))
