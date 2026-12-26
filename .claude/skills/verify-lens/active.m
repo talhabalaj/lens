@@ -59,6 +59,9 @@ static IMP replace(Class class, SEL name, IMP with) {
 }
 
 __attribute__((constructor)) static void look_active(void) {
+    // Not into the programs that it starts. macOS sees to that for its own, but not on a Mac without its protection,
+    // such as those of Namespace, and there /bin/sh ends at once with this in it.
+    unsetenv("DYLD_INSERT_LIBRARIES");
     for (NSString *name in @[ @"_hasActiveAppearance", @"hasKeyAppearance", @"hasMainAppearance",
                               @"_hasKeyAppearance", @"_hasMainAppearance",
                               @"_hasActiveAppearanceIgnoringKeyFocus" ])
