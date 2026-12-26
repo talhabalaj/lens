@@ -38,6 +38,7 @@ TABLE = {
     "broken-asks-once": setup(1, 2, ["asks_once"], ["TextIsNoticed", "TextIsAskedFor"]),
     "broken-notice": setup(1, 2, ["notice_no_page"], ["PageHasText"]),
     "broken-results": setup(1, 2, ["results_no_page"], ["PageIsOfThisMail"]),
+    "broken-late": setup(1, 2, ["late_no_page"], ["PageIsOfThisMail"]),
     "broken-again": setup(1, 2, ["again_no_page"], ["PageIsOfThisMail"]),
     "broken-page": setup(1, 2, ["page_stays"], ["PageHasText"]),
 }

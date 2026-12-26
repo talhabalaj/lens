@@ -36,6 +36,7 @@
       "Mail::stay": "LoadCurrent, after ListIsShown and ResultsAreShown",
       "Mail::arrive": "UserArrives",
       "Mail::load_current": "LoadCurrent, UserArrives",
+      "Mail::show_page": "ComesBeside, in SearchIsShown, ResultsAreShown and WindowGetsWider",
       "Mail::load_page": "page' = OnDisk",
       "Mail::want_bodies_soon": "UserArrives sets the timer, TimerEnds",
       "Mail::want_current_bodies": "TimerEnds, UserOpens",
@@ -81,6 +82,7 @@
     "app/src/main.rs Mail::stay": "6a607d36099ede58",
     "app/src/main.rs Mail::arrive": "65a3d00e4342ac18",
     "app/src/main.rs Mail::load_current": "1550ecc398f738b6",
+    "app/src/main.rs Mail::show_page": "d6cced05179cdd4a",
     "app/src/main.rs Mail::load_page": "802fabe91218ccd5",
     "app/src/main.rs Mail::want_bodies_soon": "c3a6ae7d3d484cf5",
     "app/src/main.rs Mail::want_current_bodies": "67a9f2bba06f818d",
@@ -93,6 +95,6 @@
     "mail-core/src/mailbox/store.rs Store::older_without_body": "1908e84b4b09b3a9",
     "mail-core/src/mailbox/store.rs Store::without_body_in": "676c8421cc97acb1"
   },
-  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_commit": "c9edd3fa54bed4c825f51e7ea2a2e450a424a3d3",
   "sync_has_uncommitted_changes": true
 }
