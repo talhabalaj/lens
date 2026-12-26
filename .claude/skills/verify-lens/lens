@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Drives the real Lens against a made-up Gmail on this Mac. Never touches a real mailbox.
 
-  lens start [--name N] [--theme light|dark] [--demo] [--keep] [--attach FILE]
-                          builds, starts and signs in. --keep goes on with the mail of the last run
+  lens start [--name N] [--theme light|dark] [--demo] [--keep] [--attach FILE] [--helper FILE]
+                          builds, starts and signs in. --keep goes on with the mail of the last run.
+                          --helper is run in the place of Claude and Codex, once the settings turn one on
   lens doctor             is this instance worth driving? Only looks
   lens do 'COMMAND' …     to the window: 'key cmd-enter', 'type "Hello"', 'click label:Settings',
                           'find role:listboxoption', 'wait 300', 'resize 390 780'. They go to the newest
@@ -22,7 +23,7 @@
 
 --name (or LENS_RUN) tells several instances apart, also for the other commands. The default is `one`.
 """
-import json, os, shlex, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request
+import json, os, shlex, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +54,17 @@ def flag(args, name):
     if found:
         args.remove(name)
     return found
+
+
+def compiled(name):
+    """The Swift program of this name beside this file. Built once, in one step, as others may do it too."""
+    source, program = HERE / f"{name}.swift", REPO / "target/verify-lens" / name
+    if not program.exists() or program.stat().st_mtime < source.stat().st_mtime:
+        program.parent.mkdir(parents=True, exist_ok=True)
+        new = program.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        subprocess.run(["xcrun", "swiftc", "-O", "-o", new, source], check=True)
+        new.rename(program)
+    return program
 
 
 class Run:
@@ -93,18 +105,18 @@ class Run:
         return json.loads(answer or '{"ok": false, "error": "no answer"}')
 
     def native(self, command):
-        source, program = HERE / "native.swift", REPO / "target/verify-lens/native"
-        if not program.exists() or program.stat().st_mtime < source.stat().st_mtime:
-            program.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["xcrun", "swiftc", "-O", "-o", program, source], check=True)
+        program = compiled("native")
         what, _, rest = command.partition(" ")
         # The first of two is a word, or in quotes.
         words = shlex.split(rest) if what in ("choose", "type") else [rest][: bool(rest)]
         if what in ("choose", "type"):
             words = [words[0], " ".join(words[1:])]
-        done = subprocess.run([program, str(self.state["app"]["pid"]), what, *words], capture_output=True, text=True)
+        ask = [program, str(self.state["app"]["pid"]), what, *words]
+        try:
+            done = subprocess.run(ask, capture_output=True, text=True, timeout=40)
+        except subprocess.TimeoutExpired:
+            done = subprocess.CompletedProcess(ask, 1, "macOS does not answer", "")
         self.note(f"lens native {command!r}", done.stdout or "done")
-        time.sleep(0.5)
         return done
 
     def look_at_newest(self):
@@ -151,7 +163,7 @@ class Run:
         return False, last
 
     def window(self, *which):
-        command = ["swift", HERE / "window-id.swift", str(self.state["app"]["pid"]), *which]
+        command = [compiled("window-id"), str(self.state["app"]["pid"]), *which]
         found = subprocess.run(command, capture_output=True, text=True)
         return found.stdout.strip()
 
@@ -214,6 +226,7 @@ def build():
 def start(run, args):
     theme = option(args, "--theme", "light")
     attach = option(args, "--attach")
+    helper = option(args, "--helper")
     demo, keep = flag(args, "--demo"), flag(args, "--keep")
     if args:
         stop_with(f"What is {args[0]}?")
@@ -231,6 +244,15 @@ def start(run, args):
         run.state["socket"] = run.state["folder"] + "/window"
         run.state["fifo"] = run.state["folder"] + "/gmail"
         run.save()
+    if helper:
+        login = run.folder / "login"
+        login.mkdir(exist_ok=True)
+        settings = run.folder / "mail/settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        known = json.loads(settings.read_text()) if settings.exists() else {}
+        for name in ("claude", "codex"):
+            known.setdefault(name, {}).update(program=str(Path(helper).resolve()), login=str(login))
+        settings.write_text(json.dumps(known))
     env = {key: value for key, value in os.environ.items() if not key.startswith("MAIL_")}
     env |= {
         "GPUI_KIT_DRIVER": "socket:" + run.state["socket"],
@@ -269,20 +291,26 @@ def start(run, args):
 def sign_in(run, log, before, key):
     """As the user does it: Enter in the empty window or ⌘I beside mail, and then “Allow” on the page that
     opens. The login is only kept in memory here, so it is gone after each end."""
-    page = None
+    is_in = False
     for _ in range(20):
         run.drive(f"key {key}", quiet=True)
         for _ in range(10):
-            lines = log.read_bytes()[before:].decode().splitlines()
-            page = next((line[5:] for line in lines if line.startswith("open http://127.0.0.1")), None)
-            if page:
-                break
             time.sleep(0.1)
-        if page:
+            lines = log.read_bytes()[before:].decode().splitlines()
+            pages = [line[5:] for line in lines if line.startswith("open http://127.0.0.1")]
+            if not pages:
+                continue
+            try:
+                # The last one, because a second press takes the place of the first.
+                urllib.request.urlopen(pages[-1], timeout=10).read()
+                is_in = True
+                break
+            except OSError:
+                pass
+        if is_in:
             break
-    if not page:
-        stop_with(f"Lens did not open the page to sign in. See {log}")
-    urllib.request.urlopen(page, timeout=10).read()
+    else:
+        stop_with(f"Lens did not open a page to sign in. See {log}")
     in_inbox = "SELECT count(*) >= 200 FROM message_labels WHERE label_id = 'INBOX'"
     texts = "SELECT count(*) > 20 FROM bodies"
     for sql in (in_inbox, texts):
@@ -406,6 +434,7 @@ def main():
         run.need()
         for command in args:
             done = run.native(command)
+            time.sleep(0.5)
             print(done.stdout, end="")
             if done.returncode:
                 sys.exit(1)

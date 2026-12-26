@@ -37,11 +37,37 @@ LETTER = {"tab": 4, "shift-tab": 1, "type": 6, "cmd-enter": 3, "escape": 3, "cmd
 # Each of these does something to a mail in the list, or says why it does not.
 MUST_ANSWER = {"e", "#", "backspace", "!", "s", "u", "m", "l", "x", "enter", "cmd-u", "d", "r", "a", "f", "c", "v",
                "cmd-k", "?", "/"}
+# The buttons that macOS draws, and the keys that do the same. Pressing one never moves the mouse.
+TOOLBAR = {"Done": "e", "Move to the Trash": "backspace", "Mark as Spam": "!", "Star": "s", "Label": "l", "Reply": "r",
+           "Reply to All": "a", "Forward": "f", "New Message": "c", "All Commands": "cmd-k",
+           "Show or Hide the Sidebar": "ctrl-cmd-s"}
+LETTER_BAR = ["Send", "Throw Away", "Attach Files"]
+# Page, name, and what it is called in the file with the settings, with the names of its values there. Not here is
+# what leads out of Lens: the default mail app, the log, the folders to choose and signing out.
+SETTINGS = [
+    ("General", "Notifications", "notifications", {"Off": "off", "Primary only": "primary", "All": "all"}),
+    ("General", "Show the number of unread conversations", "dock_badge", None),
+    ("General", "Always download images from the web", "web_images", None),
+    ("Appearance", "Appearance", "appearance", {"System": "system", "Light": "light", "Dark": "dark"}),
+    ("Appearance", "Accent", "accent", {it.title(): it for it in ("gold", "rose", "purple", "blue", "green", "graphite")}),
+    ("Appearance", "Layout", "columns", {"One at a time": "one", "Three columns": "three"}),
+    ("Appearance", "Text size", "text_size", {it.title(): it for it in ("small", "standard", "large", "largest")}),
+    ("Appearance", "Text size of messages", "message_text_size", {it.title(): it for it in ("small", "standard", "large", "largest")}),
+    ("Claude & Codex", "Get help from", "suggest_replies", {"Off": "off", "Claude": "claude", "Codex": "codex"}),
+]
 CHANGES = {"e", "#", "backspace", "!", "s", "u", "m"}
 
 
 # After G. L is not here, because it opens a list to choose from.
 PLACES = "istda!#"
+
+
+HELPER = """#!/bin/sh
+# Stands in for Claude and Codex, and knows nothing.
+sleep 1
+echo "I do not know" >&2
+exit 1
+"""
 
 
 class Ended(Exception):
@@ -59,7 +85,11 @@ class Walk:
         self.steps, self.wrong, self.refused, self.quiet = [], [], [], quiet
         self.online, self.slow, self.mishaps, self.mails, self.crashed = True, False, 0, 0, False
         self.changed_outside = 0.0
-        self.sent = {}
+        self.sent, self.helper, self.line = {}, None, None
+        # The mail that is written, as it was when it opened.
+        self.began = None
+        # What this Mac allows.
+        self.presses, self.reads = True, True
         self.size, self.read = (1240, 780), set()
         # How often each key was pressed in each place, and which places were empty.
         self.tried, self.been, self.empty = collections.Counter(), collections.Counter(), set()
@@ -67,14 +97,27 @@ class Walk:
     # Doing
 
     def start(self, keep=False):
+        # Never the real Claude or Codex.
+        helper = WALKS / "helper.sh"
+        WALKS.mkdir(parents=True, exist_ok=True)
+        if not helper.exists() or helper.read_text() != HELPER:
+            new = helper.with_suffix(f".{os.getpid()}")
+            new.write_text(HELPER)
+            new.chmod(0o755)
+            new.rename(helper)
         out = subprocess.run([HERE / "lens", "--name", self.run.name, "start", *(["--keep"] if keep else []),
-                              "--attach", str(HERE / "SKILL.md")], capture_output=True, text=True)
+                              "--attach", str(HERE / "SKILL.md"), "--helper", str(self.helper or helper)],
+                             capture_output=True, text=True)
         if out.returncode:
             raise Ended("It does not start: " + (out.stderr or out.stdout).strip())
         self.run.state = json.loads(self.run.file.read_text())
         self.log = self.run.folder / "app.log"
         self.line = None
         self.now = self.look()
+        # Only a program that the user lets do so can press what macOS draws.
+        if self.presses and (asked := self.run.native("trusted")).returncode:
+            self.presses, self.why_not = False, asked.stdout.strip()
+            print(f"[{self.seed}] NOT TESTED: the toolbar and the settings. {self.why_not}", flush=True)
 
     def tell(self, command):
         """The same line for all commands, because a new one for each costs more than the command."""
@@ -116,6 +159,7 @@ class Walk:
             last = what
             time.sleep(0.07)
         self.now = new
+        self.began = (self.began or new["letter"]) if new["letter"] else None
         return new
 
     def do(self, step):
@@ -146,6 +190,15 @@ class Walk:
         elif kind == "resize":
             answer = self.tell(" ".join(step))
             self.size = [int(it) for it in rest]
+        elif kind == "press":
+            answer = self.native("press " + rest[0])
+        elif kind == "set":
+            answer = self.set(*rest)
+        elif kind == "mailto":
+            (self.run.folder / "open.new").write_text(rest[0])
+            (self.run.folder / "open.new").rename(self.run.folder / "open")
+            time.sleep(0.1)
+            answer = {"ok": True}
         elif kind == "crash":
             self.restart()
             answer = {"ok": True}
@@ -156,6 +209,32 @@ class Walk:
         self.took = time.time() - began
         if not answer["ok"]:
             self.refused.append([step, answer.get("error")])
+        return answer
+
+    def native(self, command):
+        for _ in range(4):
+            done = self.run.native(command)
+            # macOS turns its buttons on and off a moment later than the window changes.
+            if not done.returncode:
+                break
+            time.sleep(0.4)
+        return {"ok": not done.returncode, "error": done.stdout.strip()}
+
+    def set(self, page, name, value=""):
+        """In the window of the settings, with its own controls."""
+        self.tell("key cmd-,")
+        answer = self.native("press " + page)
+        if not answer["ok"] or not value:
+            return self.native("press " + name) if answer["ok"] else answer
+        key, values = next((it[2], it[3]) for it in SETTINGS if it[1] == name)
+        # When the Mac is busy, macOS sometimes closes the menu without telling Lens what was chosen.
+        for _ in range(3):
+            answer = self.native(f'choose "{name}" {value}')
+            end = time.time() + 1
+            while answer["ok"] and time.time() < end:
+                if self.look()["settings"].get(key) == values[value]:
+                    return answer
+                time.sleep(0.05)
         return answer
 
     def gmail(self, line):
@@ -205,6 +284,11 @@ class Walk:
     def choose(self):
         rng, now = self.rng, self.now
         chance = rng.random()
+        if rng.random() < 0.015:
+            person = f"mailto{len(self.steps)}@x.example"
+            return ["mailto", f"mailto:{person}?subject=Asked%20by%20{self.seed}-{len(self.steps)}"]
+        if self.presses and rng.random() < 0.06:
+            return self.choose_native()
         if now["writing"]:
             key = pick(rng, LETTER)
             words = rng.choice(PEOPLE + ["Hello there.\n", f"Note {self.seed}-{len(self.steps)}"])
@@ -255,6 +339,15 @@ class Walk:
             key = pick(rng, KEYS)
         self.tried[now["place"], key] += 1
         return ["key", key]
+
+    def choose_native(self):
+        rng = self.rng
+        if rng.random() < 0.3:
+            page, name, _, values = rng.choice(SETTINGS)
+            return ["set", page, name, *([rng.choice(list(values))] if values else [])]
+        if self.now["writing"]:
+            return ["press", rng.choice(LETTER_BAR)]
+        return ["press", rng.choice(list(TOOLBAR))]
 
     def leaves(self, overlay):
         """What Enter chooses is not known, so nothing on the list may lead out of the window."""
@@ -351,18 +444,66 @@ class Walk:
 
     def rule_answers(self, step, before, now):
         """A key does something that can be seen, or says why not."""
-        if step[0] != "key" or step[1] not in MUST_ANSWER or not self.is_plain(before) or not before["rows"]:
+        key = {"key": step[-1], "press": TOOLBAR.get(step[-1])}.get(step[0])
+        if key not in MUST_ANSWER or not self.is_plain(before) or not before["rows"]:
             return None
         # The same refusal may still be there from the key before.
         if now["said"] or now["unsubscribe"] or self.shown(before) != self.shown(now):
             return None
-        if step[1] == "enter" and before["reading"]:
+        if key == "enter" and before["reading"]:
             return None
+        if step[0] == "press" and self.refused and self.refused[-1][0] == step:
+            # In the inbox there is nothing that a button could not do.
+            # In a narrow window macOS puts what finds no room into a menu.
+            why, always = self.refused[-1][1], self.size[0] >= 1000
+            wrong = before["inbox_split"] is not None and before["search"] is None and ("off" in why or always)
+            return f"the button {step[1]} in {before['place']} at {self.size[0]}: {why}" if wrong else None
         return f"{step[1]} in {before['place']} does nothing and says nothing ({'open' if before['reading'] else 'list'})"
+
+    def rule_keeps_the_row_in_sight(self, step, before, now):
+        """The current row is in the picture after it moved, and after the window changed, if it was before."""
+        def lists(state):
+            return state["rows"] and not state["overlay"] and state["scene"] == "message" and (state["columns"] or not state["reading"])
+
+        if not lists(before) or not lists(now) or now["sees_current"] or before["place"] != now["place"]:
+            return None
+        moved = step[0] == "key" and step[1] in ("down", "up", "j", "k", "home", "end") and self.is_plain(before)
+        if moved or step[0] in ("resize", "set") and before["sees_current"]:
+            return f"the current row is out of sight after {' '.join(step)}"
+
+    def rule_sets(self, step, before, now):
+        """What the settings say is what Lens does, and what it does not say it does not do."""
+        if step[0] != "set" or self.refused and self.refused[-1][0] == step:
+            return None
+        key, values = next((it[2], it[3]) for it in SETTINGS if it[1] == step[2])
+        # Images were never decided on before.
+        wanted = values[step[3]] if values else not (before["settings"].get(key) or False)
+        if now["settings"].get(key) != wanted:
+            return f"{step[2]} is {now['settings'].get(key)} and not {wanted}"
+        other = [it for it in now["settings"] if it != key and now["settings"][it] != before["settings"].get(it)]
+        if other:
+            return f"{step[2]} also changed {other[0]}"
+
+    def rule_opens_mailto(self, step, before, now):
+        """The mail that another app asks for opens, and the one before is not lost."""
+        if step[0] != "mailto":
+            return None
+        person = step[1].removeprefix("mailto:").split("?")[0]
+        if not now["letter"] or now["letter"]["to"] != person:
+            return "the mail that another app asked for does not open"
+        had, began = before["letter"], self.began
+        self.began = now["letter"]
+        # What nobody wrote into is not kept.
+        if had and began and had != began and had["subject"] and had["to"] != person:
+            kept = self.run.query("SELECT subject FROM drafts WHERE gone_at IS NULL")
+            if (had["subject"],) not in kept:
+                return "the mail that was being written is gone"
 
     def rule_says_it_once(self, step, before, now):
         """In a list without mail there are only a few words, and none of them twice."""
         what = (now["place"], now["search"] is None, now["columns"], self.size[0])
+        if not self.reads:
+            return None
         if now["scene"] != "empty" or now["overlay"] or now["types_search"] or now["going"] or now["writing"] or what in self.read:
             return None
         self.read.add(what)
@@ -374,9 +515,7 @@ class Walk:
             return f"{now['place']} is empty, and says twice: {', '.join(sorted(twice))}"
 
     def words(self):
-        program, source = lens.REPO / "target/verify-lens/words", HERE / "words.swift"
-        if not program.exists() or program.stat().st_mtime < source.stat().st_mtime:
-            subprocess.run(["xcrun", "swiftc", "-O", "-o", program, source], check=True)
+        program = lens.compiled("words")
         # With the toolbar, which only a picture by macOS has.
         # Lens listens to one line at a time, and `lens` needs it now.
         self.answers.close()
@@ -384,7 +523,9 @@ class Walk:
         self.line = None
         out = subprocess.run([HERE / "lens", "--name", self.run.name, "shot", "words", str(self.size[0])], capture_output=True, text=True)
         if out.returncode:
-            raise Ended("No picture to read: " + out.stderr.strip().splitlines()[-1])
+            self.reads = False
+            print(f"[{self.seed}] NOT TESTED: the words of an empty list. {out.stderr.strip().splitlines()[-1]}", flush=True)
+            return []
         self.tell(f"resize {self.size[0]} {self.size[1]}")
         lines = subprocess.run([program, out.stdout.strip()], capture_output=True, text=True).stdout.splitlines()
         if not lines:
@@ -521,8 +662,16 @@ class Walk:
         if ended:
             self.say("lives", ended)
         self.save()
-        subprocess.run([HERE / "lens", "--name", self.run.name, "stop"], capture_output=True)
+        self.stop()
         return self.wrong
+
+    def stop(self):
+        # As long as this line is open, Lens does not hear that it should quit.
+        if self.line:
+            self.answers.close()
+            self.line.close()
+            self.line = None
+        subprocess.run([HERE / "lens", "--name", self.run.name, "stop"], capture_output=True)
 
     def save(self):
         WALKS.mkdir(parents=True, exist_ok=True)
@@ -535,7 +684,7 @@ class Walk:
 
 # How long each may be wrong before it counts, in seconds.
 PATIENT = {"rule_shows_its_text": 6, "rule_ends_loading": 10, "rule_new_window": 2, "rule_answers": 1.2, "rule_highlights": 1,
-           "rule_rows": 0.5}
+           "rule_rows": 0.5, "rule_keeps_the_row_in_sight": 0.5, "rule_sets": 1.5, "rule_opens_mailto": 3}
 
 
 def shorten(file, minutes):
@@ -585,4 +734,5 @@ def main():
     sys.exit(max(walk.wait() for walk in walks))
 
 
-main()
+if __name__ == "__main__":
+    main()

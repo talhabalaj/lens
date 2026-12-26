@@ -62,12 +62,24 @@ lens wait "SELECT count(*) FROM outbox" 0 20                         # until it 
 - **What macOS draws** (the toolbar, its search field, the settings) does not hear `lens do`. `lens native list` says what is
   there, and `lens native 'press Star'`, `'choose Appearance Light'`, `'type SearchField room'` use it, without the mouse. Once `lens do
   'key cmd-,' 'wait 700'` has opened the settings, `lens shot NAME settings` takes them. `lens shot NAME now` leaves all of that out.
-  It needs Accessibility for the program that runs it (System Settings, Privacy & Security).
+  It needs Accessibility for the program that runs it (System Settings, Privacy & Security), and an unlocked screen.
 - After a key that changes the window, `wait 300`. For anything that goes to disk or to Gmail, use `lens wait`.
 - The driver of GPUI Kit knows more: `move`, `drag`, `scroll`, `record start FILE.mp4`. An unknown command
   answers with what it expected.
 
 The journeys are in [features/README.md](features/README.md). Read the one for your change before you drive.
+
+## The same ways each time
+
+```sh
+journeys                             # all of them, three at a time, in less than a minute
+journeys mailto_while_writing        # one
+```
+
+Each goes one way through the real window and looks at what came of it: the settings with every value, each button of
+the toolbar, a mail that another app asks for while one is being written, the current row at each size, whom drafts go to,
+and that Claude ends when it is turned off. Add one for each bug that you repair in the window, and see it fail without the
+repair. GitHub runs them on each push, with three walks.
 
 ## At random
 
@@ -77,14 +89,15 @@ wander --replay target/verify-lens/walks/SEED.json   # the same steps again, aft
 wander --shorten target/verify-lens/walks/SEED.json  # which of the steps are needed
 ```
 
-It presses keys, clicks, resizes, loses the network, changes mail at Gmail and kills the app, in an order nobody thought
+It presses keys, clicks, resizes, presses the toolbar, changes the settings, opens `mailto:` addresses, loses the network, changes mail at Gmail and kills the app, in an order nobody thought
 of. After each step it compares what the app reports about itself (`app/src/samples/report.rs`) with rules, such as: a
 key does something or says why not, the page is that of the current mail, `Z` brings back what a key did, an empty list
 says so once, and in the end the mail here is that of Gmail. Exit 1 if a rule is broken, with a picture beside the steps.
 
 Take it after a change to the list, the keys, search or undo. Do not change code while it runs: each walk builds first. A
 walk without a finding proves little by itself, so use several. If you add a rule, show that it can fail: break the app in a
-copy of the repository and walk there. It does not cover the settings, the toolbar, or how anything looks.
+copy of the repository and walk there. It does not cover how anything looks, nor what leads out of Lens: the default mail
+app, the log, the folders to choose and signing out. Where the Mac does not let it press or take pictures it says NOT TESTED.
 
 ## Evidence
 
@@ -110,7 +123,8 @@ What counts as proof:
 What the test setup really skips, seen by looking: links are printed as `open …` in
 `target/verify-lens/runs/NAME/app.log` and not opened, `⌘S` saves in `runs/NAME/saved`, `⌘U` takes the file of
 `--attach`, and notifications are only printed. **Not** skipped: `R`, `A` and `B` start the Claude or Codex of this Mac
-if somebody turned that on in the settings of that instance (it is off at first), and `I` loads pictures from the web.
+if somebody turned that on in the settings of that instance (it is off at first), unless `--helper FILE` names a program for
+its place, as `wander` and `journeys` do. And `I` loads pictures from the web.
 
 ## Cleanup
 
@@ -128,11 +142,13 @@ signs in again, because the login of the made-up Gmail is only in memory.
 
 - `lens`: the command above. Needs Python 3, Xcode's `swift`, and Screen Recording for the program that runs it
   (System Settings, Privacy & Security).
+- `journeys`: the fixed ways. It uses what `wander` knows about the window.
 - `wander`: the walks at random. `words.swift` reads the words in a picture for it.
+- `runs/NAME/open`: what is written into this file opens as if another app asked for it, such as `mailto:bo@x.example`.
 - `active.m`: `lens start` loads it into the test app, so that its windows look as if somebody used them. macOS
   draws glass flat and grey in other windows, and a picture of that says nothing about the design.
 - `native.swift`: used by `lens native`.
-- `window-id.swift`: used by `lens shot`. `swift window-id.swift PID` prints the number of a window, and with a width and a height that of the one with this size.
+- `window-id.swift`: used by `lens shot`. `target/verify-lens/window-id PID` prints the number of a window, and with a width and a height that of the one with this size.
 
 For what cannot be seen by driving, use the skills that try each order of events in a model: `verify-sending` (crashes
 while sending), `verify-texts` (texts that arrive), `verify-changes` (archive, star, undo and the sync), `verify-login`

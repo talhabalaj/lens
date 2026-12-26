@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Goes the same ways through the real window each time, against the made-up Gmail, and says what is wrong.
+
+  journeys [NAME …]     all of them, or these. Three at a time
+
+Each function that begins with `journey_` is one. `wander` looks for what nobody thought of. This keeps what
+was repaired once. Exit 1 if something was wrong. What cannot be tested on this Mac is said, and is not wrong.
+"""
+import concurrent.futures, importlib.machinery, importlib.util, os, subprocess, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("wander", str(HERE / "wander"))
+wander = importlib.util.module_from_spec(importlib.util.spec_from_loader("wander", loader))
+loader.exec_module(wander)
+
+
+class Wrong(Exception):
+    pass
+
+
+class NotHere(Exception):
+    pass
+
+
+class Lens(wander.Walk):
+    def __init__(self, name):
+        super().__init__(name.replace("_", "-"), 0, quiet=True)
+        self.run = wander.lens.Run(f"journey-{name.replace('_', '-')}-{os.getpid()}")
+
+    def keys(self, *keys):
+        """Each a key, or words to type if they begin with a space."""
+        for key in keys:
+            answer = self.do(["type", key[1:]] if key.startswith(" ") else ["key", key])
+            if not answer["ok"]:
+                raise Wrong(f"{key} is refused: {answer.get('error')}")
+            self.settle(0.6)
+
+    def until(self, what, is_so, seconds=6):
+        """Waits for it. `what` says what is wrong if it never is."""
+        end = time.time() + seconds
+        self.settle(0.3)
+        while not is_so(self.now):
+            if time.time() > end:
+                raise Wrong(what)
+            time.sleep(0.05)
+            self.settle(0.3)
+
+    def must(self, step):
+        """Something that macOS draws."""
+        if not self.presses:
+            raise NotHere(self.why_not)
+        answer = self.do(step)
+        if not answer["ok"]:
+            # The screen may have been locked since the start.
+            if (asked := self.run.native("trusted")).returncode:
+                raise NotHere(asked.stdout.strip())
+            raise Wrong(f"{' '.join(step)}: {answer['error']}")
+        self.settle(0.6)
+
+    def write(self, subject, to=""):
+        self.keys("c")
+        self.until("no window to write in", lambda now: now["letter"])
+        if to:
+            self.keys(" " + to, "tab", "tab", " " + subject, "tab", " Some words.")
+        else:
+            self.keys("tab", "tab", " " + subject)
+
+    def drafts(self):
+        return [it[0] for it in self.run.query("SELECT subject FROM drafts WHERE gone_at IS NULL")]
+
+
+def journey_mailto_while_writing(lens):
+    """Another app asks for a mail while one is being written. Both are there afterwards."""
+    lens.write("The first one", "cy@x.example")
+    lens.do(["mailto", "mailto:bo@x.example?subject=The%20second&body=Hello"])
+    lens.until("the second mail does not open", lambda now: now["letter"] and now["letter"]["to"] == "bo@x.example")
+    if (lens.now["letter"]["subject"], len(lens.windows())) != ("The second", 2):
+        raise Wrong(f"it is {lens.now['letter']} in {len(lens.windows())} windows")
+    lens.until("the first mail is not among the drafts", lambda _: "The first one" in lens.drafts())
+    if lens.now["said"] != "Draft saved":
+        raise Wrong(f"nobody says where the first one went, but: {lens.now['said']}")
+
+
+def journey_mailto_over_an_empty_mail(lens):
+    """A mail without a word in it leaves nothing behind."""
+    lens.keys("c")
+    lens.until("no window to write in", lambda now: now["letter"])
+    lens.do(["mailto", "mailto:bo@x.example"])
+    lens.until("the asked one does not open", lambda now: now["letter"] and now["letter"]["to"] == "bo@x.example")
+    if lens.drafts():
+        raise Wrong(f"these drafts were left: {lens.drafts()}")
+
+
+def journey_resizing_keeps_the_row(lens):
+    """The current row stays in the picture at each size, but only if it was there before."""
+    lens.keys("end")
+    for size in ("768 780", "390 780", "375 500", "1000 600", "1240 780", "1240 420", "768 420"):
+        lens.do(["resize", *size.split()])
+        lens.settle()
+        lens.until(f"the current row is out of sight at {size}", lambda now: now["sees_current"], 2)
+    lens.do(["resize", "1240", "780"])
+    lens.keys("home")
+    lens.do(["scroll", "300", "400", "-600"])
+    lens.until("the list does not scroll", lambda now: not now["sees_current"], 3)
+    lens.do(["resize", "1300", "760"])
+    lens.settle()
+    if lens.now["sees_current"]:
+        raise Wrong("it jumps back to the current row, though the user had scrolled away")
+
+
+def journey_drafts_say_who_they_go_to(lens):
+    """Also one from another address, and those with only a copy or a hidden copy."""
+    for subject, keys in {"Only a copy": ["tab", " cy@x.example", "tab"],
+                          "From the other": ["cmd-shift-f", " cy@x.example", "tab", "tab"],
+                          "Hidden only": ["cmd-shift-b", " bo@x.example", "tab"]}.items():
+        lens.keys("c")
+        lens.until("no window to write in", lambda now: now["letter"])
+        lens.keys(*keys, " " + subject)
+        lens.keys("escape")
+        lens.until("the window stays", lambda now: not now["writing"])
+    sql = "SELECT count(*) FROM drafts WHERE gmail_draft IS NULL"
+    ok, left = lens.run.wait(sql, "0", 15)
+    if not ok:
+        raise Wrong(f"{left} drafts never reach Gmail")
+    lens.do(["go", "d"])
+    wanted = {"Only a copy": "To cy@x.example", "From the other": "To cy@x.example", "Hidden only": "To bo@x.example"}
+
+    def shown(now):
+        return {row["subject"]: row["people"] for row in now["rows"] if row["subject"] in wanted}
+
+    try:
+        lens.until("", lambda now: shown(now) == wanted, 10)
+    except Wrong:
+        raise Wrong(f"the drafts say {shown(lens.now)}") from None
+
+
+def journey_every_setting(lens):
+    """Each value of each setting, in the window with the settings."""
+    for page, name, key, values in wander.SETTINGS:
+        # The last one is the one that was set at first, or it would be no change.
+        order = sorted(values, key=lambda it: values[it] == lens.now["settings"].get(key)) if values else ["", ""]
+        for value in order:
+            before = lens.now
+            step = ["set", page, name, *([value] if value else [])]
+            lens.must(step)
+            lens.until(f"{' '.join(step)} does nothing", lambda now: not lens.rule_sets(step, before, now), 3)
+
+
+def journey_settings_outlive_the_mail_they_were_opened_from(lens):
+    lens.write("Half a mail")
+    for size in ("Large", "Standard"):
+        lens.must(["set", "Appearance", "Text size", size])
+        lens.until("the setting does nothing", lambda now: now["settings"]["text_size"] == size.lower(), 3)
+        if lens.now["writing"]:
+            lens.keys("escape")
+            lens.until("the window stays", lambda now: not now["writing"])
+
+
+def journey_turning_help_off_ends_it(lens):
+    """Whatever Claude is doing ends when it is turned off."""
+    lens.must(["set", "Claude & Codex", "Get help from", "Claude"])
+    lens.must(["press", "General"])
+
+    def running():
+        done = subprocess.run(["pgrep", "-f", MARK], capture_output=True, text=True)
+        return set(done.stdout.split())
+
+    # The settings also run it, to see whether it works. That is not what this is about.
+    time.sleep(1)
+    before = running()
+    lens.keys("home")
+    lens.until("the text does not come", lambda now: now["has_body"] and now["page_shown"])
+    lens.keys("b")
+    lens.until("the summary does not start", lambda _: running() - before)
+    reads = running() - before
+    lens.must(["set", "Claude & Codex", "Get help from", "Off"])
+    lens.until("the program still reads the mail", lambda _: not reads & running())
+    lens.until("nobody says that it stopped", lambda now: "settings changed" in (now["brief"] or ""))
+
+
+def journey_the_toolbar_does_what_the_keys_do(lens):
+    for button in wander.TOOLBAR:
+        lens.keys("home")
+        before = lens.now
+        step = ["press", button]
+        lens.must(step)
+        if button == "Show or Hide the Sidebar":
+            is_so = lambda now: now["settings"]["sidebar"] != before["settings"]["sidebar"]
+        else:
+            is_so = lambda now: lens.shown(now) != lens.shown(before)
+        lens.until(f"the button {button} does nothing", is_so, 3)
+        if lens.now["writing"]:
+            lens.until("no window to write in", lambda now: now["letter"])
+            lens.must(["press", "Throw Away"])
+            lens.until("it is not thrown away", lambda now: not now["writing"])
+        elif lens.now["overlay"]:
+            lens.keys("escape")
+        elif button in ("Done", "Move to the Trash", "Mark as Spam", "Star"):
+            key = before["rows"][before["at"]]["key"]
+            lens.keys("z")
+            lens.until(f"Z after {button} does not bring it back", lambda now: key in [it["key"] for it in now["rows"]])
+
+
+MARK = f"sleep 9{os.getpid()}"
+JOURNEYS = {name.removeprefix("journey_"): it for name, it in list(globals().items()) if name.startswith("journey_")}
+
+
+def go(name):
+    began, lens = time.time(), Lens(name)
+    if name == "turning_help_off_ends_it":
+        lens.helper = wander.WALKS / f"slow-{os.getpid()}.sh"
+        wander.WALKS.mkdir(parents=True, exist_ok=True)
+        lens.helper.write_text(f"#!/bin/sh\nexec {MARK}\n")
+        lens.helper.chmod(0o755)
+    says = "ok   "
+    try:
+        lens.start()
+        lens.do(["resize", "1240", "780"])
+        lens.settle()
+        JOURNEYS[name](lens)
+        lens.rule_lives(None, None, None)
+    except NotHere as why:
+        says = f"NOT TESTED ({why})"
+    except (Wrong, wander.Ended, OSError, ValueError) as why:
+        says = f"WRONG: {why or type(why).__name__}"
+        wander.WALKS.mkdir(parents=True, exist_ok=True)
+        picture = wander.WALKS / f"journey-{name}.png"
+        try:
+            lens.tell(f"screenshot '{picture}'")
+            says += f"\n      {picture}"
+        except (OSError, ValueError, AttributeError):
+            pass
+    finally:
+        lens.stop()
+        if lens.helper:
+            subprocess.run(["pkill", "-f", MARK])
+            lens.helper.unlink()
+    print(f"{name}: {says} ({time.time() - began:.0f} s)", flush=True)
+    return not says.startswith("WRONG")
+
+
+def main():
+    names = sys.argv[1:] or list(JOURNEYS)
+    if unknown := [name for name in names if name not in JOURNEYS]:
+        wander.lens.stop_with(f"There is no {unknown[0]}. There are: {', '.join(JOURNEYS)}")
+    wander.lens.build()
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        sys.exit(not all(list(pool.map(go, names))))
+
+
+if __name__ == "__main__":
+    main()

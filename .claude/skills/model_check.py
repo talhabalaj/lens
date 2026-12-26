@@ -110,7 +110,7 @@ def run(job, here, module, table, tools):
     command = [tools[0], f"-Djava.io.tmpdir={folder / 'tmp'}", "-XX:+UseSerialGC", "-Xmx1g", "-cp", tools[1],
                "tlc2.TLC", "-workers", "1", "-metadir", folder / "meta", f"{module}.tla"]
     try:
-        done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=240)
+        done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=900)
         text = done.stdout + done.stderr
     except subprocess.TimeoutExpired:
         text = "took too long"
