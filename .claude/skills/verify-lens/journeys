@@ -194,7 +194,10 @@ def journey_turning_help_off_ends_it(lens):
     lens.keys("home")
     lens.until("the text does not come", lambda now: now["has_body"] and now["page_shown"])
     lens.keys("b")
-    lens.until("the summary does not start", lambda _: running() - before)
+    try:
+        lens.until("", lambda _: running() - before)
+    except Wrong:
+        raise Wrong(f"the summary does not start, and says: {lens.now['brief']}") from None
     reads = running() - before
     lens.must(["set", "Claude & Codex", "Get help from", "Off"])
     lens.until("the program still reads the mail", lambda _: not reads & running())
@@ -251,6 +254,8 @@ def go(name):
         try:
             lens.tell(f"screenshot '{picture}'")
             says += f"\n      {picture}"
+            log = [line for line in lens.log.read_text(errors="replace").splitlines() if not line.startswith("open ")]
+            says += "".join(f"\n      Lens says: {line[:300]}" for line in log[-5:])
         except (OSError, ValueError, LookupError):
             pass
     finally:
