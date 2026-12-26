@@ -52,6 +52,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # TLC only runs again for what changed in a model or its table.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/model-check
+            target/verify-${{ matrix.model }}/runs/*/answered
+            target/verify-${{ matrix.model }}/runs/*/tlc.out
+          key: tlc-${{ matrix.model }}-${{ hashFiles(format('.claude/skills/verify-{0}/check.py', matrix.model), format('.claude/skills/verify-{0}/model/**', matrix.model), '.claude/skills/model_check.py') }}
+          restore-keys: tlc-${{ matrix.model }}-
       - run: python3 .claude/skills/verify-${{ matrix.model }}/check.py
   dependencies:
     runs-on: ubuntu-latest
