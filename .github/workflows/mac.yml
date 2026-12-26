@@ -4,7 +4,16 @@ name: Mac
 on:
   push:
     branches: [main]
-    paths-ignore: &elsewhere ['**/*.md', 'site/**', '.github/workflows/ci.yml', '.github/workflows/site-deploy.yml']
+    # Also not for the models, which ci.yml checks on Linux.
+    paths-ignore: &elsewhere
+      - '**/*.md'
+      - 'site/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/site-deploy.yml'
+      - '.claude/skills/model_check.py'
+      - '.claude/skills/verify-*/check.py'
+      - '.claude/skills/verify-*/covered.json'
+      - '.claude/skills/verify-*/model/**'
   pull_request:
     paths-ignore: *elsewhere
   workflow_dispatch:
@@ -23,6 +32,12 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
+      # What Lens depends on, built. It changes only with Cargo.lock and the toolchain. Before 2.9.2 it threw away
+      # each crate with a hyphen in its name, such as gpui-fast.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # A test that fails says nothing about the dependencies.
+          cache-on-failure: true
       # gpui compiles its Metal shaders at build time; newer Xcode ships the compiler separately.
       - run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - run: cargo fmt --all --check
