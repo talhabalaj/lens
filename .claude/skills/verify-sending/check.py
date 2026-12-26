@@ -3,6 +3,7 @@
 
     .claude/skills/verify-sending/check.py             is the model still about this code, and does it hold?
     .claude/skills/verify-sending/check.py --only NAME runs one line of the table and prints its path
+    .claude/skills/verify-sending/check.py --again     runs TLC also where it answered this very question before
     .claude/skills/verify-sending/check.py --confirm   you read the changed functions and the model fits them
 
 Exit: 0 as expected, 1 the model says something new, 2 cannot run, 3 the code changed since the last sync.

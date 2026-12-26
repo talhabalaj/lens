@@ -46,7 +46,8 @@ It says first whether the covered functions are still the ones the model describ
 | 2 | It could not run. |
 | 3 | As expected, but covered code changed, so the model may be about code that is gone. |
 
-`check.py --only NAME` runs one line of the table and prints the path of each failure.
+`check.py --only NAME` runs one line of the table and prints the path of each failure. A run that finished is
+kept, and only runs again when the model or its line changed. `--again` runs them all.
 
 ## Does my change touch this?
 
