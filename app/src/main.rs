@@ -948,6 +948,11 @@ impl Mail {
 
     /// The page shows only with something to show and nothing else in its place.
     fn show_page(&mut self, cx: &mut Context<Self>) {
+        if self.shows_message() {
+            // A row can also come to be beside the list by itself: as the first result, from Gmail or because
+            // those above it left, or as the window gets wider.
+            self.load_current(cx);
+        }
         let show = self.shows_message() && self.current().is_some_and(Message::has_body);
         if std::mem::replace(&mut self.page_shown, show) != show {
             if let Some(page) = &self.webview {

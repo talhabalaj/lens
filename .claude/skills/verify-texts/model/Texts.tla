@@ -15,6 +15,7 @@ Mistakes == {"list_forgets",      \* a list read before the text came takes the 
              "silent_if_here",    \* asking for a text that is on the disk already says nothing
              "asks_once",         \* coming to a message whose page is loaded already asks for nothing
              "results_no_page",   \* the first result is in front of the user, and the page is of another message
+             "late_no_page",      \* it comes to be the first one in another way than as the answer to the words
              "again_no_page",     \* typing on in a search goes to the first result, and the page stays that of another
              "notice_no_page",    \* a click on a notification opens the message without loading its page
              "page_stays"}        \* the page is only loaded again by the event, and only if it is news
@@ -131,6 +132,14 @@ ReadAgain(touched) ==
     THEN lists' = "asked" /\ stale' = FALSE /\ again' = FALSE
     ELSE lists' = lists /\ stale' = (stale \/ touched) /\ again' = TRUE
 
+(* It may be the first result from now on, beside the list. Mail::show_page then loads it before that is drawn *)
+ComesBeside(now) ==
+    /\ beside' \in {beside, view = "search" /\ ~looked /\ now # "none"}
+    /\ beside => beside'
+    /\ IF beside' /\ loaded # now /\ ~Is("late_no_page")
+       THEN loaded' = now /\ page' = OnDisk /\ timer' = TRUE
+       ELSE LoadCurrent(now) /\ UNCHANGED timer
+
 Keeps(old, new) == IF old = "yes" /\ ~Is("list_forgets") THEN "yes" ELSE new
 
 HearsBody ==
@@ -212,8 +221,9 @@ SearchIsShown ==
              THEN loaded' = "out" /\ page' = "no" /\ UNCHANGED timer
              ELSE UNCHANGED <<loaded, page, timer>>
           /\ UNCHANGED looked
-       \/ /\ row' = IF row = "none" THEN found ELSE row
-          /\ UNCHANGED <<shown, timer>>
+       \/ /\ row' = IF row = "none" THEN found ELSE row  \* `MailList::add`, maybe to an empty list
+          /\ ComesBeside(row')
+          /\ UNCHANGED looked
     /\ UNCHANGED <<gmail, events, view, aside, reads, fresh>>
 
 ResultsAreRead ==
@@ -225,8 +235,14 @@ ResultsAreShown ==
     /\ fresh \in Found
     /\ fresh' = "off"
     /\ row' = IF row = "none" THEN "none" ELSE Keeps(row, fresh)
-    /\ LoadCurrent(row')
-    /\ UNCHANGED <<gmail, events, view, aside, looked, beside, timer, reads, found>>
+    /\ ComesBeside(row')  \* those above it may be gone
+    /\ UNCHANGED <<gmail, events, view, aside, looked, reads, found>>
+
+(* In a narrow window a result is only a row *)
+WindowGetsWider ==
+    /\ view = "search" /\ row # "none" /\ ~looked /\ ~beside
+    /\ ComesBeside(row) /\ beside'
+    /\ UNCHANGED <<gmail, events, view, row, aside, looked, reads, found, fresh>>
 
 SearchCloses ==
     /\ view = "search"
@@ -279,7 +295,7 @@ Next ==
     \/ WantedLooks \/ WantedFails \/ WantedSaves \/ WantedTells \/ SyncTells
     \/ HearsBody \/ HearsChanged \/ ListIsRead \/ ListIsShown \/ UserChangesMail
     \/ SearchOpens \/ SearchOpensAgain \/ SearchLooks \/ SearchIsRead \/ SearchIsShown
-    \/ ResultsAreRead \/ ResultsAreShown \/ SearchCloses
+    \/ ResultsAreRead \/ ResultsAreShown \/ WindowGetsWider \/ SearchCloses
     \/ UserArrives \/ UserLeaves \/ TimerEnds \/ UserOpens \/ NotificationIsOpened
 
 Spec == Init /\ [][Next]_vars
