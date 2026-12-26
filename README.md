@@ -157,11 +157,13 @@ hostile message, presses everything in it and quits. A server of yours on that p
 nothing but four images, and only in the second half, which allows them. WebKit does not use its
 blocked proxy for addresses of this Mac, so pressing links also makes a few empty connections there.
 
-Two more, for people and for coding agents, are in `.claude/skills`. `verify-sending/check.py` tries every order of
-crashes, lost answers and key presses on a model of sending a mail. `verify-lens/lens` drives the real window
-against the made-up Gmail and takes pictures of it.
+More, for people and for coding agents, are in `.claude/skills`. Each `check.py` tries every order of events on a
+model of one part, such as crashes and lost answers while a mail is sent. `verify-lens/lens` drives the real window
+against the made-up Gmail, `journeys` goes the same ways through it each time, and `wander` goes at random.
 
-`.github/workflows/ci.yml` runs the others on every push. `site-deploy.yml` deploys `site/` from `main` once
+On GitHub, `mac.yml` runs what needs a Mac, when more than documentation or the website changed. That Mac is a
+[Namespace](https://namespace.so) one and paid by the minute. `ci.yml` runs the models, `cargo deny` and the checks
+of the website on Linux, on every push. `site-deploy.yml` deploys `site/` from `main` once
 the repository has the variables `CLOUDFLARE_CI_ENABLED=true` and `CLOUDFLARE_ACCOUNT_ID`, and the
 secret `CLOUDFLARE_API_TOKEN`.
 
