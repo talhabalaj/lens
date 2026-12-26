@@ -1,12 +1,36 @@
 """What the skills with a TLA+ model share: is the model still about the code, and what does TLC say?
 Each has a `check.py` with its rules and its table, and calls `main` here.
 """
-import concurrent.futures, hashlib, json, os, re, shutil, subprocess, sys, urllib.request
+import concurrent.futures, contextlib, fcntl, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 TLC = "1.7.4"
 SHA = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+
+# How many run on this computer at the same time. Each may take a processor and 1 GB.
+AT_ONCE = min(6, max(2, (os.cpu_count() or 4) // 2))
+
+
+@contextlib.contextmanager
+def turn():
+    """Waits until fewer than AT_ONCE run, also those of another check.py or another copy of the repository."""
+    places = Path(f"/tmp/lens-tlc-{os.getuid()}")
+    places.mkdir(mode=0o700, exist_ok=True)
+    while True:
+        for number in range(AT_ONCE):
+            place = open(places / str(number), "w")
+            try:
+                # The system lets go of it however this program ends.
+                fcntl.flock(place, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                place.close()
+                continue
+            with place:
+                yield
+            return
+        time.sleep(0.1)
 
 
 def stop(why, code=2):
@@ -117,7 +141,8 @@ def run(job, here, module, table, tools, again):
     command = [tools[0], f"-Djava.io.tmpdir={folder / 'tmp'}", "-XX:+UseSerialGC", "-Xmx1g", "-cp", tools[1],
                "tlc2.TLC", "-workers", "1", "-metadir", folder / "meta", f"{module}.tla"]
     try:
-        done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=900)
+        with turn():
+            done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=900)
         text = done.stdout + done.stderr
     except subprocess.TimeoutExpired:
         text = "took too long"
@@ -167,7 +192,7 @@ def main(doc, here, module, rules, table):
         jobs += [(name, (rule,)) for rule in fail]
         if hold := tuple(rule for rule in rules if rule not in fail):
             jobs.append((name, hold))
-    with concurrent.futures.ThreadPoolExecutor(min(6, max(2, (os.cpu_count() or 4) // 2))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         results = list(pool.map(lambda job: run(job, here, module, table, tools, again), jobs))
     ok, last = True, None
     if known := sum(before for *_, before in results):
