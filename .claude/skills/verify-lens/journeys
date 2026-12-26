@@ -110,6 +110,27 @@ def journey_resizing_keeps_the_row(lens):
         raise Wrong("it jumps back to the current row, though the user had scrolled away")
 
 
+def journey_results_from_gmail_show_their_text(lens):
+    """Nothing is found on this Mac, and Gmail has some a moment later. The first of them is beside the list then."""
+    lens.keys("home", "down", "down")
+    lens.until("the text does not come", lambda now: now["has_body"] and now["page_shown"])
+    # The made-up Gmail also looks through the names of the headers, and Lens does not.
+    lens.keys("/", " message-id")
+    lens.until("Gmail finds nothing", lambda now: now["rows"])
+    lens.until("the page is not the one of the first result",
+               lambda now: now["has_body"] and now["page_shown"] and now["right_page"])
+
+
+def journey_a_wider_window_shows_the_right_text(lens):
+    """In a narrow window the first result is only a row. In a wider one its text is beside it."""
+    lens.do(["resize", "390", "780"])
+    lens.keys("home", "/", " plan")
+    lens.until("nothing is found", lambda now: now["rows"] and now["search"] is not None)
+    lens.do(["resize", "1240", "780"])
+    lens.until("the page is not the one of the first result",
+               lambda now: now["has_body"] and now["page_shown"] and now["right_page"])
+
+
 def journey_drafts_say_who_they_go_to(lens):
     """Also one from another address, and those with only a copy or a hidden copy."""
     for subject, keys in {"Only a copy": ["tab", " cy@x.example", "tab"],
@@ -230,7 +251,7 @@ def go(name):
         try:
             lens.tell(f"screenshot '{picture}'")
             says += f"\n      {picture}"
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, LookupError):
             pass
     finally:
         lens.stop()

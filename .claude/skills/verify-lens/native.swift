@@ -94,19 +94,11 @@ case ("press", 3):
     press(one(arguments[2], ["Button", "CheckBox", "RadioButton", "MenuButton", "MenuItem"]))
 case ("choose", 4):
     let menu = one(arguments[2], ["PopUpButton", "MenuButton"])
-    press(menu)
-    // It opens in its own time, and is empty until then.
-    var items: [AXUIElement] = []
-    for _ in 0..<40 where items.isEmpty {
-        usleep(100_000)
-        items = children(menu).flatMap(children)
-    }
-    guard let item = items.first(where: { names($0).contains(arguments[3]) }) else {
-        // Or the next press would only close it.
-        children(menu).forEach { AXUIElementPerformAction($0, kAXCancelAction as CFString) }
-        fail("It has: " + items.flatMap(names).joined(separator: ", "))
-    }
-    press(item)
+    if get(menu, kAXEnabledAttribute) as? Bool == false { fail("It is off") }
+    // Without opening it, see active.m.
+    let result = AXUIElementSetAttributeValue(menu, kAXValueAttribute as CFString, arguments[3] as CFString)
+    guard result == .success else { fail("Nothing can be chosen there: \(result.rawValue)") }
+    guard get(menu, kAXValueAttribute) as? String == arguments[3] else { fail("It has no “\(arguments[3])”") }
 case ("type", 4):
     let field = one(arguments[2], ["TextField"])
     AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)

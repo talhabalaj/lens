@@ -85,7 +85,7 @@ class Walk:
         self.steps, self.wrong, self.refused, self.quiet = [], [], [], quiet
         self.online, self.slow, self.mishaps, self.mails, self.crashed = True, False, 0, 0, False
         self.changed_outside = 0.0
-        self.sent, self.helper, self.line = {}, None, None
+        self.sent, self.helper, self.line, self.answers = {}, None, None, None
         # The mail that is written, as it was when it opened.
         self.began = None
         # What this Mac allows.
@@ -101,7 +101,7 @@ class Walk:
         helper = WALKS / "helper.sh"
         WALKS.mkdir(parents=True, exist_ok=True)
         if not helper.exists() or helper.read_text() != HELPER:
-            new = helper.with_suffix(f".{os.getpid()}")
+            new = helper.with_suffix(f".{self.run.name}")
             new.write_text(HELPER)
             new.chmod(0o755)
             new.rename(helper)
