@@ -11,7 +11,7 @@ let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[St
 let found = windows.first {
     let bounds = $0["kCGWindowBounds"] as! [String: Any]
     let (wide, high) = (bounds["Width"] as! Double, bounds["Height"] as! Double)
-    return $0["kCGWindowOwnerPID"] as? Int == pid && $0["kCGWindowLayer"] as? Int == 0
+    return $0["kCGWindowOwnerPID"] as? Int == pid
         && wide * high > 90_000 && (width == nil || wide == width) && (height == nil || high == height)
 }
 if let found { print(found["kCGWindowNumber"]!) }

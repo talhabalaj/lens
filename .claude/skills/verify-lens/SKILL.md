@@ -146,7 +146,9 @@ signs in again, because the login of the made-up Gmail is only in memory.
 - `wander`: the walks at random. `words.swift` reads the words in a picture for it.
 - `runs/NAME/open`: what is written into this file opens as if another app asked for it, such as `mailto:bo@x.example`.
 - `active.m`: `lens start` loads it into the test app, so that its windows look as if somebody used them. macOS
-  draws glass flat and grey in other windows, and a picture of that says nothing about the design.
+  draws glass flat and grey in other windows, and a picture of that says nothing about the design. It also keeps them
+  behind the picture of the desktop, out of the Dock and away from the keyboard, so nobody is disturbed while it runs.
+  To watch, `LENS_SHOW=1 lens start`.
 - `native.swift`: used by `lens native`.
 - `window-id.swift`: used by `lens shot`. `target/verify-lens/window-id PID` prints the number of a window, and with a width and a height that of the one with this size.
 
