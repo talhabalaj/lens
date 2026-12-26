@@ -502,6 +502,11 @@ impl Store {
         Ok(())
     }
 
+    /// How many rows this connection has written, to compare with later.
+    pub(crate) fn total_changes(&self) -> u64 {
+        self.db.total_changes()
+    }
+
     /// Stored, and not waiting to be downloaded again.
     pub(crate) fn is_current(&self, id: &str) -> Result<bool> {
         Ok(self

@@ -62,7 +62,7 @@
     "mail-core/src/mailbox/changes.rs Store::put_right": "275d2c8832ef4735",
     "mail-core/src/mailbox/sync.rs sync": "010af279d777f4e9",
     "mail-core/src/mailbox/sync.rs full": "f2e57522b323bf0a",
-    "mail-core/src/mailbox/sync.rs follow": "356b8005c33e0b9c",
+    "mail-core/src/mailbox/sync.rs follow": "07bdf2582ede473f",
     "mail-core/src/mailbox/sync.rs complete": "41f6a998f3e29b48",
     "mail-core/src/mailbox/sync.rs save_if": "9c86d1b16707807e",
     "mail-core/src/mailbox/sync.rs start_over": "e6ce6b2db3788433",
@@ -81,6 +81,6 @@
     "mail-core/src/engine.rs Worker::send_changes": "3d480f965342ba47",
     "mail-core/src/engine.rs Worker::sync": "d625106e8f2e12fc"
   },
-  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_commit": "01bfd0f2f0b9def18e46e9e26066e9e326030338",
   "sync_has_uncommitted_changes": true
 }

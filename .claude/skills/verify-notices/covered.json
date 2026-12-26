@@ -26,7 +26,7 @@
   },
   "digests": {
     "mail-core/src/mailbox/sync.rs sync": "010af279d777f4e9",
-    "mail-core/src/mailbox/sync.rs follow": "356b8005c33e0b9c",
+    "mail-core/src/mailbox/sync.rs follow": "07bdf2582ede473f",
     "mail-core/src/mailbox/sync.rs sorted": "7f82577a2536bac7",
     "mail-core/src/mailbox/sync.rs sort_primary": "f7fe9a2e9864d32d",
     "mail-core/src/mailbox/sync.rs times_asked": "e37cd545a5a3500d",
@@ -41,6 +41,6 @@
     "app/src/macos/notify.rs Mail::find_announced": "bdeea7012e1a9ded",
     "app/src/macos/notify.rs Outside::are_there": "6870859e78f93e54"
   },
-  "sync_commit": "dc880cd4df7c9b79c0aaf6c0fca0e156d39e44d8",
+  "sync_commit": "01bfd0f2f0b9def18e46e9e26066e9e326030338",
   "sync_has_uncommitted_changes": true
 }

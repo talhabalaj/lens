@@ -17,6 +17,7 @@ model checker, walks through all of its states.
 | `OnlyWanted` | When it is told, it is unread, in the inbox, and of the kind that the user chose. | A notification for something read already, or for advertising. |
 | `GoesWhenRead` | A mail that was read has no notification. | The list of notifications is full of old mail. |
 | `NotMissed` | What the user wants to hear of is told, unless it was read before. | They miss a mail. |
+| `ListIsRight` | When nothing waits, the window shows what is on this Mac. | A mail read on the phone stays unread in the list. |
 
 `TypeOK` only says that the model is well formed.
 
