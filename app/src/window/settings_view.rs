@@ -425,17 +425,19 @@ impl Mail {
     }
 
     /// Opens the window with the settings, or brings it to the front.
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.look_for_helper(cx);
         if self.panel.is_none() {
             let (did, changes) = async_channel::unbounded();
             self.panel = Panel::new(did).map(Rc::new);
-            cx.spawn_in(window, async move |mail, cx| {
+            // Not the window they were opened from: one for writing closes, and the settings stay.
+            let home = self.home;
+            cx.spawn(async move |mail, cx| {
                 while let Ok((item, place)) = changes.recv().await {
-                    let set = crate::update_here(&mail, cx, |mail, window, cx| {
-                        mail.set_value(item, place, window, cx);
+                    let set = home.update(cx, |_, window, cx| {
+                        mail.update(cx, |mail, cx| mail.set_value(item, place, window, cx))
                     });
-                    if set.is_err() {
+                    if !matches!(set, Ok(Ok(()))) {
                         return;
                     }
                 }

@@ -159,6 +159,8 @@ struct Mail {
     reading: bool,
     /// How there is room for the message beside the list, if it goes there. See `Mail::columns`.
     beside: Option<Layout>,
+    /// How large the window was in the last frame, and how the rows were laid out.
+    shape: Option<(Size<Pixels>, Layout)>,
     /// The first download goes on, and nobody has begun to read yet.
     first_sync: bool,
     /// Nobody has chosen a conversation since the mail began to arrive, so the newest is current.
@@ -292,6 +294,7 @@ impl Mail {
                 mailbox,
                 reading: false,
                 beside: None,
+                shape: None,
                 scroller: UniformListScrollHandle::new(),
                 hovered: None,
                 motion: None,
@@ -1248,7 +1251,7 @@ impl Mail {
             Command::Notifications => cx.open_url(&mac::notification_settings()),
             Command::Keys => self.open_overlay(command::Kind::Keys, window, cx),
             // The same key closes them.
-            Command::Settings => self.open_settings(window, cx),
+            Command::Settings => self.open_settings(cx),
             Command::Sidebar => {
                 settings::change(cx, |it| it.sidebar = !it.sidebar);
                 cx.notify();
@@ -1385,8 +1388,27 @@ impl Mail {
             .children(news)
     }
 
+    /// How the rows of the list are laid out in a window of this width.
+    pub fn row_layout(&self, width: Pixels) -> Layout {
+        match self.columns() {
+            true => Layout::Narrow,
+            false => Layout::of(width),
+        }
+    }
+
+    /// In another size of the window the rows are elsewhere. The current one stays in the picture,
+    /// unless the user had scrolled away from it.
+    fn keep_current_in_sight(&mut self, size: Size<Pixels>) {
+        let new = (size, self.row_layout(size.width));
+        let old = self.shape.replace(new).filter(|it| *it != new);
+        if old.is_some_and(|(_, rows)| self.sees_current(rows)) {
+            let row = self.list.at();
+            self.scroller.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
     /// Whether the current row was in the list's window, and not scrolled away.
-    fn sees_current(&self, layout: Layout) -> bool {
+    pub fn sees_current(&self, layout: Layout) -> bool {
         let state = self.scroller.0.borrow();
         if state.deferred_scroll_to_item.is_some() {
             return false;
@@ -1414,6 +1436,7 @@ impl Render for Mail {
             let rail = if rail { size::RAIL_W } else { 0. };
             Layout::of(width - theme::px(rail + size::LIST_W))
         });
+        self.keep_current_in_sight(window.viewport_size());
         self.leave_old_brief(window, cx);
         self.note_waiting();
         self.show_page(cx);
@@ -1597,6 +1620,8 @@ fn main() {
     selftest::began();
     mailbox::read_ahead();
     let (opened, addresses) = async_channel::unbounded();
+    #[cfg(feature = "driver")]
+    let asks = opened.clone();
     mailto::application(opened)
         .with_assets(assets::Assets)
         .run(|cx| {
@@ -1765,7 +1790,7 @@ fn main() {
                     notify::answer_clicks(clicks, window, mail.clone(), cx);
                     mailto::listen(addresses, window, mail.clone(), cx);
                     #[cfg(feature = "driver")]
-                    samples::report::start_if_requested(&mail, cx);
+                    samples::report::start_if_requested(&mail, window, asks, cx);
                     selftest::start_if_requested(window, mail, cx);
                 });
             })

@@ -1010,12 +1010,16 @@ fn describe_recipients(recipients: &Recipients, me: &str) -> String {
             .collect();
         join_names(names)
     };
-    match (names(&recipients.to), names(&recipients.cc)) {
-        (Some(to), Some(cc)) => format!("To {to}, copied to {cc}"),
-        (Some(to), None) => format!("To {to}"),
-        (None, Some(cc)) => format!("Copied to {cc}"),
-        (None, None) => String::new(),
+    let all = [
+        names(&recipients.to).map(|to| format!("to {to}")),
+        names(&recipients.cc).map(|cc| format!("copied to {cc}")),
+        names(&recipients.bcc).map(|bcc| format!("hidden copy to {bcc}")),
+    ];
+    let mut all = all.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    if let Some(first) = all.get_mut(..1) {
+        first.make_ascii_uppercase();
     }
+    all
 }
 
 pub fn describe_size(bytes: u64) -> String {
@@ -1089,7 +1093,8 @@ fn shown_parts(store: &Store, parts: Vec<Summary>) -> mail_core::Result<Vec<emai
 }
 
 fn writer<'a>(summary: &'a Summary, me: &str) -> &'a str {
-    if summary.address.eq_ignore_ascii_case(me) || summary.label_ids.iter().any(|id| id == "SENT") {
+    // It may have been written from another address of the user's.
+    if summary.address.eq_ignore_ascii_case(me) || has(summary, "SENT") || has(summary, "DRAFT") {
         YOU
     } else {
         &summary.sender
@@ -1150,6 +1155,23 @@ fn conversation(summaries: Vec<Summary>, me: &str, today: Date) -> Message {
     .with_parts(parts)
 }
 
+fn all_of(recipients: &Recipients) -> impl Iterator<Item = &Person> {
+    let Recipients { to, cc, bcc } = recipients;
+    to.iter().chain(cc).chain(bcc)
+}
+
+/// Mail of the user's own is listed by this.
+fn goes_to(recipients: &Recipients, me: &str) -> String {
+    let names = all_of(recipients).map(|person| {
+        let is_me = person.address.eq_ignore_ascii_case(me);
+        if is_me { "you" } else { &*person.name }.to_owned()
+    });
+    match join_names(names.collect()) {
+        Some(names) => format!("To {names}"),
+        None => "To nobody yet".into(),
+    }
+}
+
 /// A conversation as a place lists it: by the date that put it where it is, and mail of the user's
 /// own by who it goes to.
 fn listed(
@@ -1176,18 +1198,12 @@ fn listed(
     message.time = short_time(date, today, &TimeZone::system()).into();
     if let (Place::Sent | Place::Drafts, Some(id)) = (place, sent) {
         let (recipients, _) = store.details(&id)?;
-        let people = recipients.to.iter().chain(&recipients.cc);
-        let names = people.clone().map(|person| {
-            let is_me = person.address.eq_ignore_ascii_case(me);
-            if is_me { "you" } else { &*person.name }.to_owned()
-        });
-        message.people = match join_names(names.collect()) {
-            Some(names) => format!("To {names}").into(),
-            None => "To nobody yet".into(),
-        };
+        message.people = goes_to(&recipients, me).into();
         if !message.is_conversation() {
             message.sender = message.people.clone();
-            let address = people.map(|person| person.address.clone()).next();
+            let address = all_of(&recipients)
+                .map(|person| person.address.clone())
+                .next();
             message.address = address.unwrap_or_default().into();
         }
     }
@@ -1238,8 +1254,9 @@ fn is_recent(date: Date, today: Date) -> bool {
 mod tests {
     // Not `*`: GPUI has a `test` attribute of its own.
     use super::{
-        File, Kept, Message, Part, Person, Place, Recipients, Shelf, TimeZone, Timestamp, YOU,
-        describe_files, describe_recipients, fixtures, full_time, shelf_of, short_time,
+        File, Kept, Message, Part, Person, Place, Recipients, Shelf, Summary, TimeZone, Timestamp,
+        YOU, describe_files, describe_recipients, fixtures, full_time, goes_to, shelf_of,
+        short_time, writer,
     };
 
     #[test]
@@ -1279,6 +1296,40 @@ mod tests {
         assert!(there(&messages, Place::Starred));
         fixtures::change(&mut messages[0], &Act::Archive);
         assert!(there(&messages, Place::All) && messages[0].done);
+    }
+
+    #[test]
+    fn a_draft_shows_who_it_goes_to_and_not_who_writes_it() {
+        let person = |name: &str| Person {
+            name: name.into(),
+            address: format!("{name}@x.example"),
+        };
+        let part = Summary {
+            address: "me@work.example".into(),
+            sender: "Me at work".into(),
+            label_ids: vec!["DRAFT".into()],
+            ..Summary::default()
+        };
+        assert_eq!(writer(&part, "me@x.example"), YOU);
+        let shown = |recipients| goes_to(&recipients, "me@x.example");
+        let (to, cc, bcc) = (vec![person("Bo")], vec![person("Cy")], vec![person("Di")]);
+        let nobody = Recipients::default();
+        assert_eq!(shown(nobody.clone()), "To nobody yet");
+        assert_eq!(
+            shown(Recipients {
+                cc,
+                ..nobody.clone()
+            }),
+            "To Cy"
+        );
+        assert_eq!(
+            shown(Recipients {
+                bcc: bcc.clone(),
+                ..nobody.clone()
+            }),
+            "To Di"
+        );
+        assert_eq!(shown(Recipients { to, bcc, ..nobody }), "To Bo and Di");
     }
 
     #[test]
@@ -1346,6 +1397,7 @@ mod tests {
             let recipients = Recipients {
                 to: people(to),
                 cc: people(cc),
+                bcc: vec![],
             };
             describe_recipients(&recipients, "Me@x.example")
         };
@@ -1359,6 +1411,15 @@ mod tests {
             "To A, B, C and 2 others"
         );
         assert_eq!(describe(&[], &[]), "");
+        assert_eq!(describe(&[], &["Cy"]), "Copied to Cy");
+        let hidden = Recipients {
+            bcc: people(&["Me", "Bo"]),
+            ..Recipients::default()
+        };
+        assert_eq!(
+            describe_recipients(&hidden, "me@x.example"),
+            "Hidden copy to you and Bo"
+        );
 
         let file = |bytes| File {
             name: "plan.pdf".into(),

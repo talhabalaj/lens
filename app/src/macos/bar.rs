@@ -268,8 +268,13 @@ mod native {
             columns.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
             content.addSubview_positioned_relativeTo(&columns, NSWindowOrderingMode::Below, None);
 
+            // macOS keeps toolbars of the same name alike: what is taken from one leaves the others too.
+            let name = match place {
+                Use::Mail => "mail".to_owned(),
+                Use::Letter => format!("letter-{}", window.windowNumber()),
+            };
             let toolbar =
-                NSToolbar::initWithIdentifier(NSToolbar::alloc(main), &NSString::from_str("mail"));
+                NSToolbar::initWithIdentifier(NSToolbar::alloc(main), &NSString::from_str(&name));
             toolbar.setDelegate(Some(ProtocolObject::from_ref(&*hearer)));
             toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
             toolbar.setAllowsUserCustomization(false);

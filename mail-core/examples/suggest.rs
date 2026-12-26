@@ -55,7 +55,7 @@ fn main() {
                 from: person("Bo", "bo@x.example"),
                 recipients: Recipients {
                     to: vec![person("Sam", "sam@x.example")],
-                    cc: vec![],
+                    ..Recipients::default()
                 },
                 date: jiff::Timestamp::now().as_millisecond(),
                 subject: "Hello".into(),

@@ -249,8 +249,8 @@ struct Access {
 
 /// What to ask for to show a message in the list.
 const SUMMARY: &str = "format=metadata&metadataHeaders=From&metadataHeaders=Subject\
-     &metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Reply-To&metadataHeaders=Message-ID\
-     &metadataHeaders=References&metadataHeaders=In-Reply-To\
+     &metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Reply-To\
+     &metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=In-Reply-To\
      &metadataHeaders=X-Google-Original-Message-ID";
 const SUMMARY_FIELDS: &str = "id,threadId,labelIds,snippet,internalDate,payload/headers";
 

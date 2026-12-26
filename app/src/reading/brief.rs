@@ -177,6 +177,16 @@ impl Mail {
             .take_if(|it| !matches!(it.state, State::Ready(..)));
     }
 
+    /// What it says while there is no summary, for `report`.
+    #[cfg(feature = "driver")]
+    pub fn brief_says(&self) -> Option<String> {
+        self.brief.as_ref().map(|it| match &it.state {
+            State::Thinking(_) => "thinking".into(),
+            State::Ready(..) => "ready".into(),
+            State::Nothing(why) => why.to_string(),
+        })
+    }
+
     /// Helpers were turned off, or it is another one now. An answer stays.
     pub fn give_up_brief(&mut self) {
         let thinks = |it: &mut Briefing| matches!(it.state, State::Thinking(_));

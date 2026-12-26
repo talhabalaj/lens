@@ -716,7 +716,7 @@ impl Store {
                 labels: sample.labels,
                 recipients: Recipients {
                     to: sample.to,
-                    cc: vec![],
+                    ..Recipients::default()
                 },
                 ..Message::default()
             });

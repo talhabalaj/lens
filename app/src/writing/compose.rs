@@ -38,6 +38,8 @@ const SAVE: Duration = Duration::from_millis(250);
 /// How soon quitting again means it.
 const QUIT_AGAIN: Duration = Duration::from_secs(10);
 const STILL_ATTACHING: &str = "A file is still being attached. Send again when it is there.";
+const ATTACHING_BEFORE_NEXT: &str =
+    "A file is still being attached. Ask for the other mail again when it is there.";
 const MOST_SUGGESTIONS: usize = 5;
 /// How far everything keeps from the left edge, and how high a field is, as in Mail.
 const SIDE: f32 = 24.;
@@ -368,6 +370,12 @@ impl Mail {
         }
     }
 
+    /// The mail that is written, for `report`.
+    #[cfg(feature = "driver")]
+    pub fn letter_draft(&self, cx: &App) -> Option<Draft> {
+        self.desk.compose.as_ref().map(|it| it.read(cx))
+    }
+
     /// There is somebody to send it to.
     pub fn has_recipient(&self, cx: &App) -> bool {
         let compose = self.desk.compose.as_ref();
@@ -402,8 +410,33 @@ impl Mail {
         let Some(draft) = mail_core::from_mailto(address, &senders.unwrap_or_default()) else {
             return false;
         };
-        self.begin(draft, vec![], window, cx);
+        if self.make_room(cx) {
+            // It says there that the mail before is saved.
+            let news = self.desk.news.take();
+            self.begin(draft, vec![], window, cx);
+            self.desk.news = news;
+        }
         true
+    }
+
+    /// Puts the mail that is written among the drafts, because another one was asked for. `false` if
+    /// it has to stay open. It says why.
+    fn make_room(&mut self, cx: &mut Context<Self>) -> bool {
+        self.desk.news = None;
+        let Some(compose) = &mut self.desk.compose else {
+            // For a moment there is a window without a mail.
+            return !self.desk.opening;
+        };
+        if compose.attaching > 0 {
+            compose.problem = Some(ATTACHING_BEFORE_NEXT.into());
+            cx.notify();
+        } else {
+            self.close_compose(cx);
+        }
+        if self.desk.compose.is_some() {
+            self.show_letter(cx);
+        }
+        self.desk.compose.is_none()
     }
 
     /// Goes on with a draft, from where there is no window at hand.
@@ -1212,7 +1245,8 @@ impl Mail {
                     return;
                 };
                 compose.attaching -= count;
-                compose.problem.take_if(|it| *it == STILL_ATTACHING);
+                let waits = [STILL_ATTACHING, ATTACHING_BEFORE_NEXT];
+                compose.problem.take_if(|it| waits.contains(&&**it));
                 // The files go beside the words, so those have to be there first.
                 if this.save_written(cx) {
                     this.put_in(files, cx);

@@ -119,6 +119,7 @@ impl From<Resource> for Message {
         let recipients = Recipients {
             to: parse_people(header("To")),
             cc: parse_people(header("Cc")),
+            bcc: parse_people(header("Bcc")),
         };
         let subject = match header("Subject") {
             "" => "(no subject)",
@@ -154,6 +155,9 @@ pub struct Content {
 pub struct Recipients {
     pub to: Vec<Person>,
     pub cc: Vec<Person>,
+    /// Only in mail of the user's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<Person>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

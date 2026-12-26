@@ -117,6 +117,7 @@ const AHEAD: &str = "
         WHERE t.id NOT IN (SELECT message_id FROM found))";
 
 /// What a list shows of one message.
+#[derive(Default)]
 pub struct Summary {
     pub id: String,
     pub thread_id: String,

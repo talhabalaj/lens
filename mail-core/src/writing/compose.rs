@@ -275,7 +275,7 @@ pub fn reply(original: &Original, me: &str, senders: &[Sender], all: bool) -> Dr
                 .iter()
                 .any(|sender| is_own_address(address, &sender.address))
     };
-    let Recipients { to, cc } = &original.recipients;
+    let Recipients { to, cc, .. } = &original.recipients;
     let reply_to = original.headers.as_ref().map(|it| it.reply_to.as_str());
     let mut elsewhere = parse_people(reply_to.unwrap_or_default());
     elsewhere.retain(|person| plain_address(&person.address).is_some());
@@ -356,7 +356,7 @@ pub fn forward(original: &Original, senders: &[Sender]) -> Draft {
         time(original.date, "%-d %B %Y at %H:%M"),
         one_line(&original.subject),
     );
-    let Recipients { to, cc } = &original.recipients;
+    let Recipients { to, cc, .. } = &original.recipients;
     for (name, people) in [("To", to), ("Cc", cc)] {
         if !people.is_empty() {
             about += &format!("{name}: {}\n", write_people(people));
@@ -930,6 +930,7 @@ mod tests {
             recipients: Recipients {
                 to: parse_people(to),
                 cc: parse_people(cc),
+                bcc: vec![],
             },
             subject: "Plan".into(),
             text: Some("One\r\n> old\r\n\r\nTwo".into()),

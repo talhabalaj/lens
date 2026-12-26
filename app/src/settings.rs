@@ -333,6 +333,12 @@ impl Settings {
         format!("{:#}\n", json!(all))
     }
 
+    /// As they are in the file, for `report`.
+    #[cfg(feature = "driver")]
+    pub fn written(&self) -> Value {
+        serde_json::from_str(&self.write()).unwrap_or_default()
+    }
+
     pub fn helper(&self, helper: Helper) -> &HelperChoice {
         match helper {
             Helper::Claude => &self.claude,

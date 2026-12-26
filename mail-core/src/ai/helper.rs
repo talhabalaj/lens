@@ -912,7 +912,7 @@ echo '{"method":"more"}';; esac; done; echo '{"id":2}'"#,
             from,
             recipients: crate::Recipients {
                 to: vec![to],
-                cc: vec![],
+                ..crate::Recipients::default()
             },
             subject: "Lunch".into(),
             text: Some(text.into()),

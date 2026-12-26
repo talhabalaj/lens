@@ -11,6 +11,7 @@ use crate::{
     command::Kind,
     lens::Scene,
     mailbox::{Kept, Message},
+    settings,
 };
 
 const EVERY: Duration = Duration::from_millis(30);
@@ -18,6 +19,7 @@ const EVERY: Duration = Duration::from_millis(30);
 fn row(message: &Message) -> Value {
     json!({
         "key": &*message.key,
+        "people": &*message.people,
         "subject": &*message.subject,
         "unread": message.unread,
         "starred": message.starred,
@@ -30,7 +32,7 @@ fn row(message: &Message) -> Value {
 }
 
 impl Mail {
-    fn report(&self, beat: u64, cx: &App) -> Value {
+    fn report(&self, beat: u64, width: Pixels, cx: &App) -> Value {
         let overlay = self.overlay.as_ref().map(|overlay| {
             json!({
                 "kind": match overlay.kind {
@@ -81,6 +83,7 @@ impl Mail {
             "has_body": self.current().is_some_and(Message::has_body),
             "waits": self.waiting.as_ref().map(|it| it.1.elapsed().as_secs_f32()),
             "overlay": overlay,
+            "brief": self.brief_says(),
             "said": self.slip.is_some().then_some(said).flatten(),
             "unsubscribe": asked.map(|it| it.0.to_string()),
             "asks": self.unsubscribing.is_asking() || self.files.is_asking(),
@@ -89,6 +92,11 @@ impl Mail {
             "going": self.is_going(),
             "can_undo": last,
             "writing": self.is_writing(),
+            "letter": self.letter_draft(cx).map(|it| json!({
+                "to": it.to, "cc": it.cc, "bcc": it.bcc, "subject": it.subject, "body": it.body,
+            })),
+            "sees_current": self.sees_current(self.row_layout(width)),
+            "settings": settings::get(cx).written(),
             "unread": self.unread(),
             "first_sync": self.first_sync,
             "always_images": self.always_images,
@@ -96,17 +104,31 @@ impl Mail {
     }
 }
 
-pub fn start_if_requested(mail: &Entity<Mail>, cx: &mut App) {
+/// `asks` takes addresses as if another app wanted Lens to open them. They come from a file beside the
+/// report, because macOS would only ask the installed Lens.
+pub fn start_if_requested(
+    mail: &Entity<Mail>,
+    window: AnyWindowHandle,
+    asks: async_channel::Sender<Vec<String>>,
+    cx: &mut App,
+) {
     let Some(file) = std::env::var_os("MAIL_REPORT").map(PathBuf::from) else {
         return;
     };
     let mail = mail.downgrade();
     cx.spawn(async move |cx| {
         let new = file.with_extension("new");
+        let open = file.with_file_name("open");
         for beat in 0.. {
-            let Ok(report) = mail.read_with(cx, |mail, cx| mail.report(beat, cx)) else {
-                return;
-            };
+            if let Ok(address) = std::fs::read_to_string(&open) {
+                let _ = std::fs::remove_file(&open);
+                let _ = asks.try_send(vec![address.trim().to_owned()]);
+            }
+            let report = window.update(cx, |_, window, cx| {
+                let width = window.viewport_size().width;
+                mail.read_with(cx, |mail, cx| mail.report(beat, width, cx))
+            });
+            let Ok(Ok(report)) = report else { return };
             // In one step, so that nobody reads half of it.
             if std::fs::write(&new, report.to_string()).is_ok() {
                 let _ = std::fs::rename(&new, &file);
