@@ -24,6 +24,9 @@ const COMPLETE: &str = "complete";
 /// How many more times to ask what is in the primary tab. Twice after a change, because Gmail's
 /// search can be a moment behind.
 const ASK_PRIMARY: &str = "ask_primary";
+/// There while a sync changed mail here and did not get to its end. The next one reports that, though it finds
+/// everything changed already.
+const UNTOLD: &str = "untold";
 /// The new mail that was not in the primary tab when it was reported, by the labels of Gmail one
 /// of the others. The search may say something else in a moment.
 const UNSORTED: &str = "unsorted";
@@ -217,10 +220,7 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
         }
     };
 
-    let mut outcome = Outcome {
-        changed: !history.is_empty(),
-        new: vec![],
-    };
+    let mut outcome = Outcome::default();
     // Not here yet, but perhaps in the inbox now.
     let mut unknown: Vec<String> = vec![];
     let followed = Followed::new(store)?;
@@ -229,12 +229,14 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
     let mut labels = vec![];
     // Also what is here already: a search may have found it, or a sync that failed halfway.
     let mut arrived: Vec<String> = vec![];
-    if outcome.changed {
+    if !history.is_empty() {
         // An answer from before this must not be saved over it: nobody would hear of it again.
         gmail.next_moment();
     }
+    let mut may_move = false;
     // At once, because a message can change twice, and what it was in between is over.
     store.at_once(|| {
+        let before = store.total_changes();
         for entry in history {
             for change in entry.messages_added {
                 arrived.push(change.message.id.clone());
@@ -242,6 +244,10 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
                     unknown.push(change.message.id);
                 }
             }
+            let relabeled = entry.labels_added.iter().chain(&entry.labels_removed);
+            may_move |= relabeled
+                .flat_map(|change| &change.label_ids)
+                .any(|label| label == "INBOX" || label.starts_with("CATEGORY_"));
             for change in entry.labels_added {
                 if store.is_current(&change.message.id)? {
                     store.add_labels(&change.message.id, &change.label_ids)?;
@@ -268,6 +274,11 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
                 elsewhere.retain(|id| *id != change.message.id);
             }
         }
+        // Gmail also tells what was done here. That is here already, and nobody has to read it again.
+        let news = !arrived.is_empty() || !unknown.is_empty() || !elsewhere.is_empty();
+        if news || store.total_changes() > before {
+            store.set_meta(UNTOLD, "1")?;
+        }
         Ok(())
     })?;
     let account = store.account()?;
@@ -292,12 +303,16 @@ fn follow(gmail: &Gmail, store: &mut Store) -> Result<Option<Outcome>> {
     if !elsewhere.is_empty() {
         followed.get(gmail, store, &elsewhere)?;
     }
-    if outcome.changed {
+    outcome.changed = store.meta(UNTOLD)?.is_some();
+    if outcome.changed || may_move {
         let asks = asks_left(store)?.max(2);
         store.set_meta(ASK_PRIMARY, &asks.to_string())?;
     }
     // Last, so that a failure above repeats the work instead of skipping it.
-    store.set_meta(HISTORY, &latest)?;
+    store.at_once(|| {
+        store.clear_meta(UNTOLD)?;
+        store.set_meta(HISTORY, &latest)
+    })?;
     Ok(Some(outcome))
 }
 

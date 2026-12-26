@@ -39,6 +39,8 @@ pub struct State {
     pub searches: Vec<String>,
     /// Refuse to list mail, without a rate limit.
     pub lists_fail: bool,
+    /// Refuse to name the labels.
+    pub labels_fail: bool,
     /// Pretends that the network is this slow.
     pub line: Option<Line>,
     /// Bytes sent to the client.
@@ -456,6 +458,7 @@ impl Fake {
                 200,
                 json!({ "emailAddress": state.account, "historyId": state.history.len().to_string() }),
             ),
+            "/labels" if state.labels_fail => error(500, "backendError"),
             "/labels" => (200, {
                 let user = state.labels.iter();
                 let user = user.map(|(id, name)| json!({ "id": id, "name": name, "type": "user" }));

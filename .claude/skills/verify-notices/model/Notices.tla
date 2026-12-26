@@ -17,6 +17,7 @@ Mistakes == {"told_forgotten",  \* after a restart nobody knows that a mail was 
              "no_unsorted",     \* a mail that is not in the primary tab yet is not looked at again
              "tells_blindly",   \* the window does not look whether the mail is still new
              "tells_twice",     \* nor whether it was told
+             "tells_rows_only", \* a sync only reports what it changed itself, not what a failed one before it did
              "never_withdrawn"} \* the notification of a mail that was read stays
 ASSUME Broken \subseteq Mistakes
 Is(mistake) == mistake \in Broken
@@ -29,7 +30,9 @@ VARIABLES
     history, place,         \* how long Gmail's history is, and up to where Lens has it
     has, new, primary,      \* in the database: the message, whether it is unread there, its tab
     unsorted, left,         \* `unsorted` and `ask_primary` in the table `meta`
+    untold,                 \* the same: a sync changed something here that the window has not heard of
     pc, upto, found,        \* thread mail-sync: what it will report
+    changed,                \* and whether it reports that anything changed
     events,                 \* on their way to the window
     list,                   \* what the window shows: whether there is such an unread mail
     told, announced,        \* Outside. In memory
@@ -37,23 +40,23 @@ VARIABLES
     unwanted,               \* it came for a mail that was read by then, or of another kind
     phone, crashes, lost    \* lost: Lens ended while it had something to tell
 
-vars == <<arrived, unread, sorted, history, place, has, new, primary, unsorted, left, pc, upto, found, events, list,
+vars == <<arrived, unread, sorted, history, place, has, new, primary, unsorted, left, untold, pc, upto, found, changed, events, list,
           told, announced, shown, count, unwanted, phone, crashes, lost>>
 gmail == <<arrived, unread, sorted, history>>
-disk == <<place, has, new, primary, unsorted, left>>
-sync == <<pc, upto, found>>
+disk == <<place, has, new, primary, unsorted, left, untold>>
+sync == <<pc, upto, found, changed>>
 window == <<list, told, announced, shown, count, unwanted>>
 bounds == <<phone, crashes, lost>>
 
 TypeOK ==
-    /\ {arrived, unread, sorted, has, new, primary, unsorted, found, list, told, announced, shown, unwanted, lost} \subseteq BOOLEAN
+    /\ {arrived, unread, sorted, has, new, primary, unsorted, untold, found, changed, list, told, announced, shown, unwanted, lost} \subseteq BOOLEAN
     /\ place <= history /\ left <= ASKS /\ Len(events) <= 3
     /\ pc \in {"idle", "save", "note", "remember", "tab", "sort", "report"}
 
 Init ==
     /\ arrived = FALSE /\ unread = FALSE /\ sorted = FALSE /\ history = 0
-    /\ place = 0 /\ has = FALSE /\ new = FALSE /\ primary = FALSE /\ unsorted = FALSE /\ left = 0
-    /\ pc = "idle" /\ upto = 0 /\ found = FALSE /\ events = <<>>
+    /\ place = 0 /\ has = FALSE /\ new = FALSE /\ primary = FALSE /\ unsorted = FALSE /\ left = 0 /\ untold = FALSE
+    /\ pc = "idle" /\ upto = 0 /\ found = FALSE /\ changed = FALSE /\ events = <<>>
     /\ list = FALSE /\ told = FALSE /\ announced = FALSE /\ shown = FALSE /\ count = 0 /\ unwanted = FALSE
     /\ phone = 0 /\ crashes = 0 /\ lost = FALSE
 
@@ -72,7 +75,7 @@ PhoneReads ==
 UserReads ==
     /\ has /\ new /\ new' = FALSE /\ list' = FALSE
     /\ unread' = FALSE /\ history' = IF unread THEN history + 1 ELSE history
-    /\ UNCHANGED <<arrived, sorted, place, has, primary, unsorted, left, sync, events, told, announced, shown, count, unwanted, bounds>>
+    /\ UNCHANGED <<arrived, sorted, place, has, primary, unsorted, left, untold, sync, events, told, announced, shown, count, unwanted, bounds>>
 
 ----------------------------------------------------------------------------
 (* Thread mail-sync *)
@@ -84,10 +87,11 @@ Room == Len(events) < 2
 SyncAsks ==
     /\ pc = "idle" /\ Room
     /\ place < history \/ left > 0 \/ unsorted   \* or for no reason, which changes nothing
-    /\ pc' = "save" /\ upto' = history /\ found' = FALSE
+    /\ pc' = "save" /\ upto' = history /\ found' = FALSE /\ changed' = FALSE
     /\ place' = IF Is("history_first") THEN history ELSE place
-    /\ UNCHANGED <<gmail, has, new, primary, unsorted, left, events, window, bounds>>
-(* save, add_labels, remove_labels, and Store::news. A request can fail before that *)
+    /\ UNCHANGED <<gmail, has, new, primary, unsorted, left, untold, events, window, bounds>>
+(* save, add_labels, remove_labels, and Store::news. A request can fail before that. `untold` is noted in the     *)
+(* same transaction, and only if a row changed: Gmail also tells what the user did here                          *)
 SyncSaves ==
     /\ pc = "save"
     /\ IF place < upto \/ Is("history_first")
@@ -95,35 +99,38 @@ SyncSaves ==
             /\ found' = (upto > 0 /\ unread /\ IF Is("history_first") THEN ~has ELSE place = 0)
             /\ left' = IF upto > 0 /\ left < 1 THEN 1 ELSE left
        ELSE UNCHANGED <<has, new, found, left>>
+    /\ untold' = ((untold /\ ~Is("tells_rows_only")) \/ has' # has \/ new' # new)
     /\ pc' = "note"
-    /\ UNCHANGED <<gmail, place, primary, unsorted, upto, events, window, bounds>>
+    /\ UNCHANGED <<gmail, place, primary, unsorted, upto, changed, events, window, bounds>>
 SyncFails ==
-    /\ pc \in {"save", "note"} /\ pc' = "idle" /\ found' = FALSE /\ upto' = 0
+    /\ pc \in {"save", "note"} /\ pc' = "idle" /\ found' = FALSE /\ changed' = FALSE /\ upto' = 0
     /\ UNCHANGED <<gmail, disk, events, window, bounds>>
 (* The end of follow: the place in the history. Then what is not told yet, in another transaction *)
 SyncNotes ==
     /\ pc = "note" /\ pc' = "remember" /\ place' = upto
+    /\ changed' = untold /\ untold' = FALSE
     /\ UNCHANGED <<gmail, has, new, primary, unsorted, left, upto, found, events, window, bounds>>
 SyncRemembers ==
     /\ pc = "remember" /\ pc' = "tab"
     /\ IF ~found THEN UNCHANGED <<unsorted, left>> ELSE unsorted' = TRUE /\ left' = ASKS
-    /\ UNCHANGED <<gmail, place, has, new, primary, upto, found, events, window, bounds>>
+    /\ UNCHANGED <<gmail, place, has, new, primary, untold, upto, found, changed, events, window, bounds>>
 (* sort_primary. Not worth failing for *)
 AsksForTab ==
     /\ pc = "tab" /\ pc' = "sort"
     /\ \/ left = 0 /\ UNCHANGED <<primary, left>>
        \/ left > 0 /\ left' = left - 1 /\ primary' = (has /\ sorted /\ IsPrimary)
-    /\ UNCHANGED <<gmail, place, has, new, unsorted, upto, found, events, window, bounds>>
+    /\ changed' = (changed \/ primary' # primary)
+    /\ UNCHANGED <<gmail, place, has, new, unsorted, untold, upto, found, events, window, bounds>>
 (* The function `sorted`, and Store::news again. Found again if it is in its tab by now *)
 SyncSorts ==
     /\ pc = "sort" /\ pc' = "report"
     /\ found' = (found \/ (unsorted /\ primary /\ new /\ ~Is("no_unsorted")))
     /\ unsorted' = (unsorted /\ ~primary /\ left > 0)
-    /\ UNCHANGED <<gmail, place, has, new, primary, left, upto, events, window, bounds>>
-(* Worker::sync: Event::MailChanged, then Event::NewMail *)
+    /\ UNCHANGED <<gmail, place, has, new, primary, left, untold, upto, changed, events, window, bounds>>
+(* Worker::sync: Event::MailChanged if anything changed, then Event::NewMail *)
 SyncReports ==
-    /\ pc = "report" /\ pc' = "idle" /\ upto' = 0 /\ found' = FALSE
-    /\ events' = events \o (IF found THEN <<"changed", "new">> ELSE <<"changed">>)
+    /\ pc = "report" /\ pc' = "idle" /\ upto' = 0 /\ found' = FALSE /\ changed' = FALSE
+    /\ events' = events \o (IF changed THEN <<"changed">> ELSE <<>>) \o (IF found THEN <<"new">> ELSE <<>>)
     /\ UNCHANGED <<gmail, disk, window, bounds>>
 
 ----------------------------------------------------------------------------
@@ -155,7 +162,7 @@ Withdraws ==
 LensEnds ==
     /\ crashes < MaxCrashes /\ crashes' = crashes + 1
     /\ lost' = (lost \/ (pc \in {"tab", "remember", "sort", "report"} /\ found) \/ \E i \in 1..Len(events): events[i] = "new")
-    /\ pc' = "idle" /\ upto' = 0 /\ found' = FALSE /\ events' = <<>> /\ list' = (has /\ new)
+    /\ pc' = "idle" /\ upto' = 0 /\ found' = FALSE /\ changed' = FALSE /\ events' = <<>> /\ list' = (has /\ new)
     /\ announced' = shown /\ told' = (shown /\ ~Is("told_forgotten"))
     /\ UNCHANGED <<gmail, disk, shown, count, unwanted, phone>>
 
@@ -168,6 +175,9 @@ Spec == Init /\ [][Next]_vars
 
 ----------------------------------------------------------------------------
 Quiet == pc = "idle" /\ events = <<>> /\ place = history /\ left = 0 /\ ~unsorted
+
+(* The window shows what is here. A sync that failed says so later, but the next one that works must *)
+ListIsRight == Quiet => list = (has /\ new)
 
 (* A mail is told once *)
 ToldOnce == count <= 1

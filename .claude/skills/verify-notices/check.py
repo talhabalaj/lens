@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.dont_write_bytecode = True
 from model_check import main
 
-RULES = ["TypeOK", "ToldOnce", "OnlyWanted", "GoesWhenRead", "NotMissed"]
+RULES = ["TypeOK", "ToldOnce", "OnlyWanted", "GoesWhenRead", "NotMissed", "ListIsRight"]
 
 
 def setup(everything, primary, crashes, broken, fail):
@@ -40,6 +40,7 @@ TABLE = {
     "broken-no-unsorted": setup(False, True, 0, ["no_unsorted"], ["NotMissed"]),
     "broken-tells-blindly": setup(False, True, 0, ["tells_blindly"], ["OnlyWanted"]),
     "broken-tells-twice": setup(True, True, 0, ["tells_twice"], ["ToldOnce"]),
+    "broken-tells-rows-only": setup(False, True, 0, ["tells_rows_only"], ["GoesWhenRead", "ListIsRight"]),
     "broken-never-withdrawn": setup(False, True, 0, ["never_withdrawn"], ["GoesWhenRead"]),
 }
 

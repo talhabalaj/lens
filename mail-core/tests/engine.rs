@@ -495,6 +495,69 @@ fn marks_opened_mail_read_in_gmail() {
     assert!(is_unread(&run, "m5"));
 }
 
+/// Syncs, and tells whether the window had to read its lists again, and how often Gmail listed mail.
+fn cost_of_a_sync(fake: &Fake, run: &Running) -> (bool, usize) {
+    let lists = |fake: &Fake| fake.state().calls.get("/me/messages").copied();
+    let before = lists(fake).unwrap_or_default();
+    while run.events.try_recv().is_ok() {}
+    run.engine.sync();
+    let reads = std::cell::Cell::new(false);
+    run.wait_for(|event| match event {
+        Event::MailChanged => {
+            reads.set(true);
+            None
+        }
+        Event::Status(Status::UpToDate) => Some(()),
+        _ => None,
+    });
+    (reads.get(), lists(fake).unwrap_or_default() - before)
+}
+
+#[test]
+fn what_was_done_here_is_no_news_when_gmail_tells_it() {
+    let fake = mailbox(10);
+    let mut run = run(&fake, &database("echo"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.bodies();
+    // Until it has asked often enough about the primary tab.
+    while cost_of_a_sync(&fake, &run) != (false, 0) {}
+
+    run.store.mark_read("m3").unwrap();
+    run.engine.send_changes();
+    let start = Instant::now();
+    while fake.state().messages[3]["labelIds"] != serde_json::json!(["INBOX"]) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cost_of_a_sync(&fake, &run), (false, 0));
+
+    // The same from a phone is news.
+    fake.state().relabel("m4", &["INBOX"]);
+    assert_eq!(cost_of_a_sync(&fake, &run), (true, 1));
+    assert!(!is_unread(&run, "m4"));
+}
+
+#[test]
+fn news_of_a_sync_that_failed_is_told_by_the_next() {
+    let fake = mailbox(10);
+    let run = run(&fake, &database("untold"), Some(REFRESH));
+    assert_eq!(run.settle(), Status::UpToDate);
+    assert_eq!(run.settle(), Status::UpToDate);
+    run.bodies();
+    while cost_of_a_sync(&fake, &run) != (false, 0) {}
+
+    // Read and labeled on a phone. That is saved here, and then Gmail does not say what the label is called.
+    fake.state().labels_fail = true;
+    fake.state().relabel("m4", &["INBOX", "Label_9"]);
+    run.engine.sync();
+    run.wait_for(|event| matches!(event, Event::Status(Status::Failed(_))).then_some(()));
+    assert!(!is_unread(&run, "m4"));
+    // Nothing is left to change here, and the window has not heard of it yet.
+    fake.state().labels_fail = false;
+    assert!(cost_of_a_sync(&fake, &run).0);
+}
+
 #[test]
 fn asks_to_sign_in_again_for_permission_to_mark_read() {
     let fake = mailbox(10);
