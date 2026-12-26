@@ -1,0 +1,42 @@
+name: Mac
+# This Mac is paid by the minute. So it is one job, not for documentation or the website, and a newer push ends
+# the older run.
+on:
+  push:
+    branches: [main]
+    paths-ignore: &elsewhere ['**/*.md', 'site/**', '.github/workflows/ci.yml', '.github/workflows/site-deploy.yml']
+  pull_request:
+    paths-ignore: *elsewhere
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: nscloud-macos-goldengate-arm64-4x7
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # gpui compiles its Metal shaders at build time; newer Xcode ships the compiler separately.
+      - run: xcrun -f metal >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace
+      # The real window against a made-up Gmail.
+      - name: The same ways through the window
+        if: success() || failure()
+        run: .claude/skills/verify-lens/journeys
+      - name: Three walks at random
+        if: success() || failure()
+        run: .claude/skills/verify-lens/wander --seconds 60
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: walks
+          path: target/verify-lens/walks
